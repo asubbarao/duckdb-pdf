@@ -30,6 +30,21 @@ SELECT pdf_text('__TEST_DIR__/winansi_copy.pdf') = 'Æon – Größe' || chr(10)
 ----
 true
 
+# Title and author are metadata text strings, not drawn text: any character in the
+# Basic Multilingual Plane is stored and reads back exactly, CJK included.
+statement ok
+COPY (SELECT 'body' AS line) TO '__TEST_DIR__/winansi_meta.pdf' (FORMAT pdf, title 'Café – “Quote” 東京 Łódź', author 'José García O’Brien');
+
+query II
+SELECT title, author FROM pdf_info('__TEST_DIR__/winansi_meta.pdf');
+----
+Café – “Quote” 東京 Łódź	José García O’Brien
+
+statement error
+COPY (SELECT 'body' AS line) TO '__TEST_DIR__/winansi_meta_bad.pdf' (FORMAT pdf, title 'Report 😀');
+----
+title character 8, '😀' (U+1F600), is outside the Basic Multilingual Plane
+
 # A character outside cp1252 is an error naming it, never mojibake.
 statement error
 SELECT write_pdf('Łódź Logistics');

@@ -7350,13 +7350,40 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 
 	HPDF_STATUS st;
 
-	// Set metadata (for COPY options; write_pdf defaults are empty -> no change)
-	if (!opts.title.empty()) {
-		HPDF_SetInfoAttr(pdf, HPDF_INFO_TITLE, opts.title.c_str());
+	// Title and author are PDF text strings, which hold any Unicode as UTF-16BE. libharu writes them that way
+	// through its UTF-8 encoder, but only within the BMP: it turns anything above U+FFFF into a space, so that
+	// raises instead.
+	if (!opts.title.empty() || !opts.author.empty()) {
+		if (HPDF_UseUTFEncodings(pdf) != HPDF_OK || HPDF_SetCurrentEncoder(pdf, "UTF-8") != HPDF_OK) {
+			throw IOException("write_pdf: libharu could not select its UTF-8 encoder (error %u:%u).", err_ctx.error_no,
+			                  err_ctx.detail_no);
+		}
 	}
-	if (!opts.author.empty()) {
-		HPDF_SetInfoAttr(pdf, HPDF_INFO_AUTHOR, opts.author.c_str());
-	}
+	auto set_info = [&](HPDF_InfoType type, const string &value, const char *field) {
+		if (value.empty()) {
+			return;
+		}
+		for (idx_t pos = 0, char_index = 1; pos < value.size(); char_index++) {
+			utf8proc_int32_t cp;
+			const auto *bytes = reinterpret_cast<const utf8proc_uint8_t *>(value.data() + pos);
+			const auto len = utf8proc_iterate(bytes, static_cast<utf8proc_ssize_t>(value.size() - pos), &cp);
+			if (len <= 0) {
+				throw InvalidInputException("write_pdf: %s is not valid UTF-8 at byte %llu.", field, pos);
+			}
+			if (cp > 0xFFFF) {
+				throw InvalidInputException("write_pdf: %s character %llu, '%s' (U+%04X), is outside the Basic "
+				                            "Multilingual Plane, which the PDF writer cannot store.",
+				                            field, char_index, value.substr(pos, len), static_cast<uint32_t>(cp));
+			}
+			pos += len;
+		}
+		if (HPDF_SetInfoAttr(pdf, type, value.c_str()) != HPDF_OK) {
+			throw IOException("write_pdf: could not set the %s (libharu error %u:%u).", field, err_ctx.error_no,
+			                  err_ctx.detail_no);
+		}
+	};
+	set_info(HPDF_INFO_TITLE, opts.title, "title");
+	set_info(HPDF_INFO_AUTHOR, opts.author, "author");
 
 	// Resolve page size (support letter/a4/legal); use HPDF_* enums for SetSize, known dims for layout math
 	string ps = StringUtil::Lower(opts.page_size);
