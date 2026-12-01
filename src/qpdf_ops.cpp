@@ -14,6 +14,7 @@
 // libraries may run concurrently with each other, just not with themselves.
 //===--------------------------------------------------------------------===//
 #include "qpdf_ops.hpp"
+#include "winansi.hpp"
 
 #include <qpdf/Buffer.hh>
 #include <qpdf/Constants.h>
@@ -1400,6 +1401,7 @@ std::string AddHelvetica(QPDFObjectHandle resources) {
 	font.replaceKey("/Type", QPDFObjectHandle::newName("/Font"));
 	font.replaceKey("/Subtype", QPDFObjectHandle::newName("/Type1"));
 	font.replaceKey("/BaseFont", QPDFObjectHandle::newName("/Helvetica"));
+	font.replaceKey("/Encoding", QPDFObjectHandle::newName("/WinAnsiEncoding"));
 	fonts.replaceKey(key, font);
 	return key;
 }
@@ -1513,12 +1515,17 @@ std::vector<EmbeddedImage> ReadImages(const std::string &pdf_bytes, const std::s
 
 void Watermark(const std::string &input, const std::string &output, const std::string &text, double opacity) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
+	std::string winansi_text;
+	auto error = pdf_winansi::Utf8ToWinAnsi(text, "watermark text", winansi_text);
+	if (!error.empty()) {
+		throw std::runtime_error("pdf_stamp: " + error);
+	}
 	QPDF doc;
 	doc.processFile(input.c_str());
 	QPDFPageDocumentHelper doc_pages(doc);
 
-	const std::string escaped = EscapePdfLiteral(text);
-	const double len = static_cast<double>(std::max<size_t>(text.size(), size_t(1)));
+	const std::string escaped = EscapePdfLiteral(winansi_text);
+	const double len = static_cast<double>(std::max<size_t>(winansi_text.size(), size_t(1)));
 	const double cos45 = 0.70710678, sin45 = 0.70710678; // 45° diagonal
 
 	for (auto &page : doc_pages.getAllPages()) {
@@ -1581,6 +1588,11 @@ void Watermark(const std::string &input, const std::string &output, const std::s
 void Bates(const std::string &input, const std::string &output, const std::string &prefix, long long start_number,
            std::vector<std::string> *stamped_labels) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
+	std::string winansi_prefix;
+	auto error = pdf_winansi::Utf8ToWinAnsi(prefix, "Bates prefix", winansi_prefix);
+	if (!error.empty()) {
+		throw std::runtime_error("pdf_stamp: " + error);
+	}
 	QPDF doc;
 	doc.processFile(input.c_str());
 	QPDFPageDocumentHelper doc_pages(doc);
@@ -1599,12 +1611,13 @@ void Bates(const std::string &input, const std::string &output, const std::strin
 			digits = "0" + digits;
 		}
 		std::string label = prefix + (number < 0 ? "-" : "") + digits;
-		std::string escaped = EscapePdfLiteral(label);
+		std::string winansi_label = winansi_prefix + (number < 0 ? "-" : "") + digits;
+		std::string escaped = EscapePdfLiteral(winansi_label);
 
 		QPDFObjectHandle resources = EnsurePageResources(page);
 		std::string font_key = AddHelvetica(resources);
 
-		double text_w = 0.5 * font_size * static_cast<double>(label.size());
+		double text_w = 0.5 * font_size * static_cast<double>(winansi_label.size());
 		double tx = b.urx - margin - text_w;
 		double ty = b.lly + margin;
 
