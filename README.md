@@ -216,7 +216,7 @@ SELECT decode(pdf_render('document.pdf', 1, {format: 'svg'}));
 ```
 
 `pdf_text(input [, options]) -> VARCHAR` accepts paths and BLOBs. The default
-format is text, with layout reading. Text layout accepts auto, reading, physical
+format is text, with layout auto. Text layout accepts auto, reading, physical
 or raw. HTML/XML/JSON also accept password; layout is text-only. Markdown uses
 font/table geometry, performs no OCR and currently requires a path without a
 password option.

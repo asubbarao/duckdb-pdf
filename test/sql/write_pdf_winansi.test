@@ -11,8 +11,8 @@ SELECT pdf_text(write_pdf('Café Müller & Søn – “Quote” Ñandú LLC; O�
 Café Müller & Søn – “Quote” Ñandú LLC; O’Brien; José García
 
 # Every printable character WinAnsiEncoding adds above ASCII, 0x80-0x9F and 0xA1-0xFF,
-# one PDF per run. (pdf_text drops a space between single-glyph tokens, ASCII too, so the
-# runs carry no spaces.) A failure lists the code points missing from the read-back and
+# one PDF per run. (The auto layout preserves word gaps, so these runs carry no spaces.)
+# A failure lists the code points missing from the read-back and
 # the ones it added, which a console that cannot show the characters still prints.
 query III
 SELECT got = want,
@@ -28,8 +28,8 @@ true	[]	[]
 true	[]	[]
 true	[]	[]
 
-# Lines written with \n read back with \n on every platform (poppler's own text ends
-# lines with \r\n on Windows). Line ends are spelled out so a failure shows them.
+# Auto layout returns line breaks as \n on every platform. Line ends are spelled out
+# so a failure shows them; the explicit physical-layout check below stays separate.
 query I
 SELECT replace(replace(pdf_text(write_pdf('first line' || chr(10) || 'second line')), chr(13), '<CR>'), chr(10), '<LF>');
 ----
@@ -45,7 +45,7 @@ statement ok
 COPY (SELECT 'Señora Gómez' AS line) TO '__TEST_DIR__/winansi_copy.pdf' (FORMAT pdf, header 'Æon – Größe', footer 'Página {page}');
 
 query I
-SELECT pdf_text('__TEST_DIR__/winansi_copy.pdf') = 'Æon – Größe' || chr(10) || chr(10) || 'Señora Gómez' || chr(10) || chr(10) || 'Página 1';
+SELECT pdf_text('__TEST_DIR__/winansi_copy.pdf') = 'Æon – Größe' || chr(10) || 'Señora Gómez' || chr(10) || 'Página 1';
 ----
 true
 
