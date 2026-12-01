@@ -11,13 +11,26 @@ SELECT pdf_text(write_pdf('Café Müller & Søn – “Quote” Ñandú LLC; O�
 Café Müller & Søn – “Quote” Ñandú LLC; O’Brien; José García
 
 # Every printable character WinAnsiEncoding adds above ASCII, 0x80-0x9F and 0xA1-0xFF,
-# one run per line. (pdf_text drops a space between single-glyph tokens, ASCII too,
-# so the runs carry no spaces.)
+# one PDF per run. (pdf_text drops a space between single-glyph tokens, ASCII too, so the
+# runs carry no spaces.) A failure lists the code points missing from the read-back and
+# the ones it added, which a console that cannot show the characters still prints.
+query III
+SELECT got = want,
+       [unicode(c) FOR c IN string_split(want, '') IF NOT contains(got, c)] AS missing,
+       [unicode(c) FOR c IN string_split(got, '') IF NOT contains(want, c)] AS added
+FROM (SELECT want, pdf_text(write_pdf(want)) AS got
+      FROM (VALUES ('€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ'), ('¡¢£¤¥¦§¨©ª«¬®¯°±²³´µ¶·¸¹º»¼½¾¿'),
+                   ('ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞß'), ('àáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ')) AS runs(want))
+ORDER BY want;
+----
+true	[]	[]
+true	[]	[]
+true	[]	[]
+true	[]	[]
+
+# Lines written with \n read back with \n.
 query I
-SELECT pdf_text(write_pdf('€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ' || chr(10) || '¡¢£¤¥¦§¨©ª«¬®¯°±²³´µ¶·¸¹º»¼½¾¿' || chr(10)
-                        || 'ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞß' || chr(10) || 'àáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ'))
-     = '€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ' || chr(10) || '¡¢£¤¥¦§¨©ª«¬®¯°±²³´µ¶·¸¹º»¼½¾¿' || chr(10)
-       || 'ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞß' || chr(10) || 'àáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ';
+SELECT pdf_text(write_pdf('first line' || chr(10) || 'second line')) = 'first line' || chr(10) || 'second line';
 ----
 true
 
