@@ -7227,7 +7227,8 @@ static void ToPdfOutFun(DataChunk &args, ExpressionState &state, Vector &result)
 //   write_pdf(content) -> writes to temp .pdf (TempDir + UUID), returns path
 //   write_pdf(content, output_path) -> writes to given path, returns it
 // NULL (content or output_path) propagates to NULL result (via executor).
-// Rendering: Letter (612x792), 0.75in=54pt margins, Helvetica 10pt, \n-split +
+// Rendering: Letter (612x792), 0.75in=54pt margins, Helvetica 10pt in
+// WinAnsiEncoding (text outside cp1252 raises InvalidInputException), \n-split +
 // word-wrap + auto-paginate. Tabs expanded to 4 spaces. Empty content yields
 // one blank (valid) page. On any libharu or I/O failure: IOException (no silent
 // truncation).
@@ -7313,6 +7314,72 @@ static std::vector<string> WrapLine(HPDF_Page page, const string &line, double m
 	return out;
 }
 
+// The built-in Helvetica is a standard-14 font, so the only way to print beyond ASCII
+// without embedding a font is a single-byte encoding. WinAnsiEncoding (cp1252) covers
+// Western European names and typographic punctuation; anything outside it raises
+// rather than printing as mojibake.
+static uint8_t Cp1252Byte(uint32_t cp) {
+	if (cp < 0x80 || (cp >= 0xA0 && cp <= 0xFF)) {
+		return static_cast<uint8_t>(cp);
+	}
+	switch (cp) {
+	case 0x20AC: return 0x80;
+	case 0x201A: return 0x82;
+	case 0x0192: return 0x83;
+	case 0x201E: return 0x84;
+	case 0x2026: return 0x85;
+	case 0x2020: return 0x86;
+	case 0x2021: return 0x87;
+	case 0x02C6: return 0x88;
+	case 0x2030: return 0x89;
+	case 0x0160: return 0x8A;
+	case 0x2039: return 0x8B;
+	case 0x0152: return 0x8C;
+	case 0x017D: return 0x8E;
+	case 0x2018: return 0x91;
+	case 0x2019: return 0x92;
+	case 0x201C: return 0x93;
+	case 0x201D: return 0x94;
+	case 0x2022: return 0x95;
+	case 0x2013: return 0x96;
+	case 0x2014: return 0x97;
+	case 0x02DC: return 0x98;
+	case 0x2122: return 0x99;
+	case 0x0161: return 0x9A;
+	case 0x203A: return 0x9B;
+	case 0x0153: return 0x9C;
+	case 0x017E: return 0x9E;
+	case 0x0178: return 0x9F;
+	default: return 0;
+	}
+}
+
+static string Utf8ToWinAnsi(const string &s, const char *field) {
+	string out;
+	out.reserve(s.size());
+	idx_t pos = 0;
+	idx_t char_index = 0;
+	while (pos < s.size()) {
+		utf8proc_int32_t cp;
+		const auto *bytes = reinterpret_cast<const utf8proc_uint8_t *>(s.data() + pos);
+		const auto len = utf8proc_iterate(bytes, static_cast<utf8proc_ssize_t>(s.size() - pos), &cp);
+		char_index++;
+		if (len <= 0) {
+			throw InvalidInputException("write_pdf: %s is not valid UTF-8 at byte %llu.", field, pos);
+		}
+		auto byte = Cp1252Byte(static_cast<uint32_t>(cp));
+		if (byte == 0 && cp != 0) {
+			throw InvalidInputException(
+			    "write_pdf: %s character %llu, '%s' (U+%04X), is not in WinAnsiEncoding (cp1252), the only "
+			    "encoding the built-in Helvetica font prints.",
+			    field, char_index, s.substr(pos, len), static_cast<uint32_t>(cp));
+		}
+		out.push_back(static_cast<char>(byte));
+		pos += len;
+	}
+	return out;
+}
+
 struct PdfWriteOptions {
 	string title;
 	string author;
@@ -7377,10 +7444,12 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 	const double BOTTOM = MARGIN;
 	const double LINE_H = opts.font_size + 4.0; // preserve 14pt leading at default 10pt
 
-	HPDF_Font font = HPDF_GetFont(pdf, "Helvetica", NULL);
+	HPDF_Font font = HPDF_GetFont(pdf, "Helvetica", "WinAnsiEncoding");
 	if (!font) {
-		throw IOException("write_pdf: HPDF_GetFont('Helvetica') failed.");
+		throw IOException("write_pdf: HPDF_GetFont('Helvetica', 'WinAnsiEncoding') failed.");
 	}
+	const string header = Utf8ToWinAnsi(opts.header, "header");
+	const string footer = Utf8ToWinAnsi(opts.footer, "footer");
 
 	// Header/footer font size (font_size-2, min 6) used inside margin bands
 	auto draw_centered = [&](HPDF_Page p, const string &text, double y, double fs) {
@@ -7414,18 +7483,18 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 		}
 		HPDF_Page_SetFontAndSize(pg, font, opts.font_size);
 		// draw header inside top margin band (if any)
-		if (!opts.header.empty()) {
+		if (!header.empty()) {
 			double hfsz = std::max(6.0, opts.font_size - 2.0);
-			draw_centered(pg, opts.header, PAGE_H - (MARGIN / 2.0), hfsz);
+			draw_centered(pg, header,PAGE_H - (MARGIN / 2.0), hfsz);
 			HPDF_Page_SetFontAndSize(pg, font, opts.font_size); // restore for body text
 		}
 	};
 
 	auto draw_footer = [&](HPDF_Page pg) {
-		if (opts.footer.empty())
+		if (footer.empty())
 			return;
 		double hfsz = std::max(6.0, opts.font_size - 2.0);
-		string ftext = opts.footer;
+		string ftext = footer;
 		// clean optional {page} placeholder support
 		size_t pos = 0;
 		while ((pos = ftext.find("{page}", pos)) != string::npos) {
@@ -7441,7 +7510,7 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 
 	double y = TOP;
 
-	string expanded = ExpandTabs(content);
+	string expanded = ExpandTabs(Utf8ToWinAnsi(content, "content"));
 	std::istringstream lines(expanded);
 	string line;
 	bool emitted_any = false;

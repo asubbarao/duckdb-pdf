@@ -1,0 +1,47 @@
+# name: test/sql/write_pdf_winansi.test
+# description: write_pdf prints every cp1252 character and reads back exactly; text outside cp1252 raises
+# group: [sql]
+
+require pdf
+
+# Accented names, en dash and curly quotes: the INF-2294 letter case.
+query I
+SELECT pdf_text(write_pdf('Café Müller & Søn – “Quote” Ñandú LLC; O’Brien; José García'));
+----
+Café Müller & Søn – “Quote” Ñandú LLC; O’Brien; José García
+
+# Every printable character WinAnsiEncoding adds above ASCII, 0x80-0x9F and 0xA1-0xFF,
+# one run per line. (pdf_text drops a space between single-glyph tokens, ASCII too,
+# so the runs carry no spaces.)
+query I
+SELECT pdf_text(write_pdf('€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ' || chr(10) || '¡¢£¤¥¦§¨©ª«¬®¯°±²³´µ¶·¸¹º»¼½¾¿' || chr(10)
+                        || 'ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞß' || chr(10) || 'àáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ'))
+     = '€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ' || chr(10) || '¡¢£¤¥¦§¨©ª«¬®¯°±²³´µ¶·¸¹º»¼½¾¿' || chr(10)
+       || 'ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞß' || chr(10) || 'àáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ';
+----
+true
+
+# COPY (FORMAT pdf) shares the renderer, header and footer included.
+statement ok
+COPY (SELECT 'Señora Gómez' AS line) TO '__TEST_DIR__/winansi_copy.pdf' (FORMAT pdf, header 'Æon – Größe', footer 'Página {page}');
+
+query I
+SELECT pdf_text('__TEST_DIR__/winansi_copy.pdf') = 'Æon – Größe' || chr(10) || chr(10) || 'Señora Gómez' || chr(10) || chr(10) || 'Página 1';
+----
+true
+
+# A character outside cp1252 is an error naming it, never mojibake.
+statement error
+SELECT write_pdf('Łódź Logistics');
+----
+content character 1, 'Ł' (U+0141), is not in WinAnsiEncoding (cp1252)
+
+statement error
+SELECT write_pdf('東京 Carrier');
+----
+(U+6771)
+
+statement error
+COPY (SELECT 'ok' AS line) TO '__TEST_DIR__/winansi_bad_header.pdf' (FORMAT pdf, header 'Ωmega');
+----
+header character 1, 'Ω' (U+03A9)

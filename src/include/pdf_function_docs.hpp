@@ -89,7 +89,8 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "Inspect with pdf_objects kind signatures.",
      "SELECT * FROM pdf_sign('document.pdf', 'signed.pdf', 'cert.pem', 'key.pem');"},
     {"write_pdf", "content,output_path",
-     "Write text to PDF using the in-process writer. Omit output_path to create a temporary PDF and return its path.",
+     "Write text to PDF using the in-process writer. Omit output_path to create a temporary PDF and return its path. "
+     "Text prints in Helvetica with WinAnsiEncoding (cp1252); a character outside it raises an error.",
      "SELECT write_pdf('Hello', 'hello.pdf');"},
     {"to_pdf", "input_path,output_path",
      "Convert a local Office document. macOS tries the matching Microsoft app, then its Apple equivalent, then "
