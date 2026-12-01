@@ -1800,13 +1800,13 @@ void SignDetached(const std::string &input, const std::string &output, const std
 		sig_dict.replaceKey("/M", QPDFObjectHandle::newString(std::string(m_buf)));
 	}
 	if (!signer_name.empty()) {
-		sig_dict.replaceKey("/Name", QPDFObjectHandle::newString(signer_name));
+		sig_dict.replaceKey("/Name", QPDFObjectHandle::newUnicodeString(signer_name));
 	}
 	if (!reason.empty()) {
-		sig_dict.replaceKey("/Reason", QPDFObjectHandle::newString(reason));
+		sig_dict.replaceKey("/Reason", QPDFObjectHandle::newUnicodeString(reason));
 	}
 	if (!location.empty()) {
-		sig_dict.replaceKey("/Location", QPDFObjectHandle::newString(location));
+		sig_dict.replaceKey("/Location", QPDFObjectHandle::newUnicodeString(location));
 	}
 	auto sig_obj = doc.makeIndirectObject(sig_dict);
 
@@ -1820,7 +1820,7 @@ void SignDetached(const std::string &input, const std::string &output, const std
 	widget.replaceKey("/Type", QPDFObjectHandle::newName("/Annot"));
 	widget.replaceKey("/Subtype", QPDFObjectHandle::newName("/Widget"));
 	widget.replaceKey("/FT", QPDFObjectHandle::newName("/Sig"));
-	widget.replaceKey("/T", QPDFObjectHandle::newString(field_name));
+	widget.replaceKey("/T", QPDFObjectHandle::newUnicodeString(field_name));
 	widget.replaceKey("/V", sig_obj);
 	widget.replaceKey("/P", page0);
 	widget.replaceKey("/F", QPDFObjectHandle::newInteger(132)); // Print | Locked
