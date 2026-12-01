@@ -28,11 +28,17 @@ true	[]	[]
 true	[]	[]
 true	[]	[]
 
-# Lines written with \n read back with \n.
+# Lines written with \n read back with \n on every platform (poppler's own text ends
+# lines with \r\n on Windows). Line ends are spelled out so a failure shows them.
 query I
-SELECT pdf_text(write_pdf('first line' || chr(10) || 'second line')) = 'first line' || chr(10) || 'second line';
+SELECT replace(replace(pdf_text(write_pdf('first line' || chr(10) || 'second line')), chr(13), '<CR>'), chr(10), '<LF>');
 ----
-true
+first line<LF>second line
+
+query I
+SELECT replace(replace(pdf_text(write_pdf('a line' || chr(10) || 'another'), {format: 'text', layout: 'physical'}), chr(13), '<CR>'), chr(10), '<LF>');
+----
+a line<LF>another
 
 # COPY (FORMAT pdf) shares the renderer, header and footer included.
 statement ok

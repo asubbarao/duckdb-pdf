@@ -196,6 +196,20 @@ static string UStringToUtf8(const poppler::ustring &u) {
 	return string(b.begin(), b.end());
 }
 
+// A page's text with "\n" line ends on every platform: poppler ends lines with "\r\n" on Windows.
+static string PopplerPageText(const poppler::page &page, poppler::page::text_layout_enum layout) {
+	const string text = UStringToUtf8(page.text(poppler::rectf(), layout));
+	string out;
+	out.reserve(text.size());
+	for (size_t i = 0; i < text.size(); i++) {
+		if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') {
+			continue;
+		}
+		out.push_back(text[i]);
+	}
+	return out;
+}
+
 // Character measurements count code points: std::string::size() is bytes, which
 // overstates accented, symbol and non-Latin text and shrinks every width ratio.
 static int64_t Utf8CodepointCount(const string &text) {
@@ -3413,7 +3427,7 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 					                    ? LayoutPageText(LayoutWordsFromBoxes(MergeSpacelessBoxes(
 					                                         page->text_list(poppler::page::text_list_include_font))),
 					                                     width)
-					                    : UStringToUtf8(page->text(poppler::rectf(), layout));
+					                    : PopplerPageText(*page, layout);
 					has_text_layer = pdf_ocr::HasGlyphs(native);
 					text = native;
 					const bool verify_layer = bind.opt.ocr_verify_layer && AlphanumericTokens(native).size() >= 10;
@@ -4823,7 +4837,7 @@ static bool LinesLoadPage(ReadPdfLinesState &g, const PdfOptions &opt) {
 		string text = auto_layout ? LayoutPageText(LayoutWordsFromBoxes(MergeSpacelessBoxes(
 		                                               page->text_list(poppler::page::text_list_include_font))),
 		                                           page->page_rect().width())
-		                          : UStringToUtf8(page->text(poppler::rectf(), layout));
+		                          : PopplerPageText(*page, layout);
 		bool has_native = pdf_ocr::HasGlyphs(text);
 		if (opt.force_ocr || (opt.auto_ocr && AutoOcrWantsPageText(page.get(), text))) {
 			auto recognized = OcrPageResult(page.get(), opt, !opt.force_ocr || has_native);
@@ -4839,9 +4853,7 @@ static bool LinesLoadPage(ReadPdfLinesState &g, const PdfOptions &opt) {
 				g.lines.push_back(text.substr(start));
 				break;
 			}
-			// poppler ends lines with "\r\n" on Windows (TextOutputDev::defaultEndOfLine).
-			const size_t end = nl > start && text[nl - 1] == '\r' ? nl - 1 : nl;
-			g.lines.push_back(text.substr(start, end - start));
+			g.lines.push_back(text.substr(start, nl - start));
 			start = nl + 1;
 		}
 		// Drop trailing empty/whitespace-only lines so a page does not emit a
@@ -6134,7 +6146,7 @@ static string DocToText(poppler::document &doc, const string &layout_str) {
 		if (!page) {
 			continue;
 		}
-		string page_text = TrimPdfPageText(UStringToUtf8(page->text(poppler::rectf(), layout)));
+		string page_text = TrimPdfPageText(PopplerPageText(*page, layout));
 		if (page_text.empty()) {
 			continue;
 		}
@@ -8549,7 +8561,7 @@ static void PdfSplitBlankExecute(ClientContext &context, const string &input, co
 			if (!page) {
 				continue; // unreadable page: never treat as a separator
 			}
-			string text = UStringToUtf8(page->text(poppler::rectf(), poppler::page::physical_layout));
+			string text = PopplerPageText(*page, poppler::page::physical_layout);
 			bool text_blank = !pdf_ocr::HasGlyphs(text);
 			is_separator[i] = text_blank && PageRendersNearWhite(page.get(), blank_threshold);
 		}
