@@ -7513,7 +7513,7 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 		// draw header inside top margin band (if any)
 		if (!header.empty()) {
 			double hfsz = std::max(6.0, opts.font_size - 2.0);
-			draw_centered(pg, header,PAGE_H - (MARGIN / 2.0), hfsz);
+			draw_centered(pg, header, PAGE_H - (MARGIN / 2.0), hfsz);
 			HPDF_Page_SetFontAndSize(pg, font, opts.font_size); // restore for body text
 		}
 	};
