@@ -1,0 +1,81 @@
+# name: test/sql/write_pdf_winansi.test
+# description: write_pdf prints every cp1252 character and reads back exactly; text outside cp1252 raises
+# group: [sql]
+
+require pdf
+
+# Accented names, en dash and curly quotes: the INF-2294 letter case.
+query I
+SELECT pdf_text(write_pdf('Café Müller & Søn – “Quote” Ñandú LLC; O’Brien; José García'));
+----
+Café Müller & Søn – “Quote” Ñandú LLC; O’Brien; José García
+
+# Every printable character WinAnsiEncoding adds above ASCII, 0x80-0x9F and 0xA1-0xFF,
+# one PDF per run. (pdf_text drops a space between single-glyph tokens, ASCII too, so the
+# runs carry no spaces.) A failure lists the code points missing from the read-back and
+# the ones it added, which a console that cannot show the characters still prints.
+query III
+SELECT got = want,
+       [unicode(c) FOR c IN string_split(want, '') IF NOT contains(got, c)] AS missing,
+       [unicode(c) FOR c IN string_split(got, '') IF NOT contains(want, c)] AS added
+FROM (SELECT want, pdf_text(write_pdf(want)) AS got
+      FROM (VALUES ('€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ'), ('¡¢£¤¥¦§¨©ª«¬®¯°±²³´µ¶·¸¹º»¼½¾¿'),
+                   ('ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞß'), ('àáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ')) AS runs(want))
+ORDER BY want;
+----
+true	[]	[]
+true	[]	[]
+true	[]	[]
+true	[]	[]
+
+# Lines written with \n read back with \n on every platform (poppler's own text ends
+# lines with \r\n on Windows). Line ends are spelled out so a failure shows them.
+query I
+SELECT replace(replace(pdf_text(write_pdf('first line' || chr(10) || 'second line')), chr(13), '<CR>'), chr(10), '<LF>');
+----
+first line<LF>second line
+
+query I
+SELECT replace(replace(pdf_text(write_pdf('a line' || chr(10) || 'another'), {format: 'text', layout: 'physical'}), chr(13), '<CR>'), chr(10), '<LF>');
+----
+a line<LF>another
+
+# COPY (FORMAT pdf) shares the renderer, header and footer included.
+statement ok
+COPY (SELECT 'Señora Gómez' AS line) TO '__TEST_DIR__/winansi_copy.pdf' (FORMAT pdf, header 'Æon – Größe', footer 'Página {page}');
+
+query I
+SELECT pdf_text('__TEST_DIR__/winansi_copy.pdf') = 'Æon – Größe' || chr(10) || chr(10) || 'Señora Gómez' || chr(10) || chr(10) || 'Página 1';
+----
+true
+
+# Title and author are metadata text strings, not drawn text: any character in the
+# Basic Multilingual Plane is stored and reads back exactly, CJK included.
+statement ok
+COPY (SELECT 'body' AS line) TO '__TEST_DIR__/winansi_meta.pdf' (FORMAT pdf, title 'Café – “Quote” 東京 Łódź', author 'José García O’Brien');
+
+query II
+SELECT title, author FROM pdf_info('__TEST_DIR__/winansi_meta.pdf');
+----
+Café – “Quote” 東京 Łódź	José García O’Brien
+
+statement error
+COPY (SELECT 'body' AS line) TO '__TEST_DIR__/winansi_meta_bad.pdf' (FORMAT pdf, title 'Report 😀');
+----
+title character 8, '😀' (U+1F600), is outside the Basic Multilingual Plane
+
+# A character outside cp1252 is an error naming it, never mojibake.
+statement error
+SELECT write_pdf('Łódź Logistics');
+----
+content character 1, 'Ł' (U+0141), is not in WinAnsiEncoding (cp1252)
+
+statement error
+SELECT write_pdf('東京 Carrier');
+----
+(U+6771)
+
+statement error
+COPY (SELECT 'ok' AS line) TO '__TEST_DIR__/winansi_bad_header.pdf' (FORMAT pdf, header 'Ωmega');
+----
+header character 1, 'Ω' (U+03A9)

@@ -1,0 +1,42 @@
+# name: test/sql/pdf_stamp_winansi.test
+# description: pdf_stamp writes and extracts WinAnsi text in both modes
+# group: [sql]
+
+require pdf
+
+statement ok
+COPY (SELECT 'Stamp source marker' AS t) TO '{TEST_DIR}/stamp_winansi_src.pdf' (FORMAT pdf);
+
+# Watermark text round-trips exactly through the invisible horizontal text copy.
+statement ok
+SELECT pdf_stamp('{TEST_DIR}/stamp_winansi_src.pdf', '{TEST_DIR}/stamp_winansi_watermark.pdf',
+                 {mode: 'watermark', text: 'Café Müller – “Draft” O’Brien'});
+
+query I
+SELECT contains(pdf_text('{TEST_DIR}/stamp_winansi_watermark.pdf'), 'Café Müller – “Draft” O’Brien');
+----
+true
+
+# Bates prefix text round-trips exactly before its zero-padded page number.
+statement ok
+SELECT pdf_stamp('{TEST_DIR}/stamp_winansi_src.pdf', '{TEST_DIR}/stamp_winansi_bates.pdf',
+                 {mode: 'bates', prefix: 'Señal–', start: 1});
+
+query I
+SELECT contains(pdf_text('{TEST_DIR}/stamp_winansi_bates.pdf'), 'Señal–000001');
+----
+true
+
+# The first unsupported character is named in a watermark error.
+statement error
+SELECT pdf_stamp('{TEST_DIR}/stamp_winansi_src.pdf', '{TEST_DIR}/stamp_winansi_bad_watermark.pdf',
+                 {mode: 'watermark', text: 'Łódź'});
+----
+pdf_stamp: watermark text character 1, 'Ł'
+
+# The first unsupported character is named in a Bates prefix error.
+statement error
+SELECT pdf_stamp('{TEST_DIR}/stamp_winansi_src.pdf', '{TEST_DIR}/stamp_winansi_bad_bates.pdf',
+                 {mode: 'bates', prefix: '東京', start: 1});
+----
+pdf_stamp: Bates prefix character 1, '東'

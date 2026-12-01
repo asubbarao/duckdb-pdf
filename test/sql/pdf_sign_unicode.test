@@ -1,0 +1,28 @@
+# name: test/sql/pdf_sign_unicode.test
+# description: pdf_sign writes Unicode metadata and field names as PDF text strings
+# group: [sql]
+
+require pdf
+
+query II
+SELECT ends_with(output, '/signed_unicode.pdf'),
+       field_name = 'Café Müller – “Quote” O’Brien Łódź 東京'
+FROM pdf_sign('test/data/hello.pdf', '{TEST_DIR}/signed_unicode.pdf',
+              'test/data/sign_cert.pem', 'test/data/sign_key.pem',
+              reason := 'Café Müller – “Quote” O’Brien Łódź 東京',
+              location := 'Café Müller – “Quote” O’Brien Łódź 東京',
+              signer_name := 'Café Müller – “Quote” O’Brien Łódź 東京',
+              field_name := 'Café Müller – “Quote” O’Brien Łódź 東京');
+----
+true	true
+
+query IIIIII
+SELECT field_name = 'Café Müller – “Quote” O’Brien Łódź 東京',
+       signer_name = 'Café Müller – “Quote” O’Brien Łódź 東京',
+       reason = 'Café Müller – “Quote” O’Brien Łódź 東京',
+       location = 'Café Müller – “Quote” O’Brien Łódź 東京',
+       covers_whole_file,
+       verified
+FROM pdf_objects('{TEST_DIR}/signed_unicode.pdf', kind := 'signatures');
+----
+true	true	true	true	true	true

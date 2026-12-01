@@ -66,6 +66,7 @@
 // per worker thread / language, Clear between pages (not per-row re-Init).
 #include "ocr_ops.hpp"
 #include "utf8proc.hpp"
+#include "winansi.hpp"
 // Apple Vision barcode detection (image_barcodes); plain std types only.
 #include "vision_ocr.hpp"
 
@@ -193,6 +194,20 @@ struct PopplerDocGuard {
 static string UStringToUtf8(const poppler::ustring &u) {
 	poppler::byte_array b = u.to_utf8();
 	return string(b.begin(), b.end());
+}
+
+// A page's text with "\n" line ends on every platform: poppler ends lines with "\r\n" on Windows.
+static string PopplerPageText(const poppler::page &page, poppler::page::text_layout_enum layout) {
+	const string text = UStringToUtf8(page.text(poppler::rectf(), layout));
+	string out;
+	out.reserve(text.size());
+	for (size_t i = 0; i < text.size(); i++) {
+		if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') {
+			continue;
+		}
+		out.push_back(text[i]);
+	}
+	return out;
 }
 
 // Character measurements count code points: std::string::size() is bytes, which
@@ -3412,7 +3427,7 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 					                    ? LayoutPageText(LayoutWordsFromBoxes(MergeSpacelessBoxes(
 					                                         page->text_list(poppler::page::text_list_include_font))),
 					                                     width)
-					                    : UStringToUtf8(page->text(poppler::rectf(), layout));
+					                    : PopplerPageText(*page, layout);
 					has_text_layer = pdf_ocr::HasGlyphs(native);
 					text = native;
 					const bool verify_layer = bind.opt.ocr_verify_layer && AlphanumericTokens(native).size() >= 10;
@@ -4822,7 +4837,7 @@ static bool LinesLoadPage(ReadPdfLinesState &g, const PdfOptions &opt) {
 		string text = auto_layout ? LayoutPageText(LayoutWordsFromBoxes(MergeSpacelessBoxes(
 		                                               page->text_list(poppler::page::text_list_include_font))),
 		                                           page->page_rect().width())
-		                          : UStringToUtf8(page->text(poppler::rectf(), layout));
+		                          : PopplerPageText(*page, layout);
 		bool has_native = pdf_ocr::HasGlyphs(text);
 		if (opt.force_ocr || (opt.auto_ocr && AutoOcrWantsPageText(page.get(), text))) {
 			auto recognized = OcrPageResult(page.get(), opt, !opt.force_ocr || has_native);
@@ -4838,9 +4853,7 @@ static bool LinesLoadPage(ReadPdfLinesState &g, const PdfOptions &opt) {
 				g.lines.push_back(text.substr(start));
 				break;
 			}
-			// poppler ends lines with "\r\n" on Windows (TextOutputDev::defaultEndOfLine).
-			const size_t end = nl > start && text[nl - 1] == '\r' ? nl - 1 : nl;
-			g.lines.push_back(text.substr(start, end - start));
+			g.lines.push_back(text.substr(start, nl - start));
 			start = nl + 1;
 		}
 		// Drop trailing empty/whitespace-only lines so a page does not emit a
@@ -6133,7 +6146,7 @@ static string DocToText(poppler::document &doc, const string &layout_str) {
 		if (!page) {
 			continue;
 		}
-		string page_text = TrimPdfPageText(UStringToUtf8(page->text(poppler::rectf(), layout)));
+		string page_text = TrimPdfPageText(PopplerPageText(*page, layout));
 		if (page_text.empty()) {
 			continue;
 		}
@@ -7227,7 +7240,8 @@ static void ToPdfOutFun(DataChunk &args, ExpressionState &state, Vector &result)
 //   write_pdf(content) -> writes to temp .pdf (TempDir + UUID), returns path
 //   write_pdf(content, output_path) -> writes to given path, returns it
 // NULL (content or output_path) propagates to NULL result (via executor).
-// Rendering: Letter (612x792), 0.75in=54pt margins, Helvetica 10pt, \n-split +
+// Rendering: Letter (612x792), 0.75in=54pt margins, Helvetica 10pt in
+// WinAnsiEncoding (text outside cp1252 raises InvalidInputException), \n-split +
 // word-wrap + auto-paginate. Tabs expanded to 4 spaces. Empty content yields
 // one blank (valid) page. On any libharu or I/O failure: IOException (no silent
 // truncation).
@@ -7313,6 +7327,15 @@ static std::vector<string> WrapLine(HPDF_Page page, const string &line, double m
 	return out;
 }
 
+static string Utf8ToWinAnsi(const string &s, const char *field) {
+	string out;
+	auto error = pdf_winansi::Utf8ToWinAnsi(s, field, out);
+	if (!error.empty()) {
+		throw InvalidInputException("write_pdf: " + error);
+	}
+	return out;
+}
+
 struct PdfWriteOptions {
 	string title;
 	string author;
@@ -7339,13 +7362,40 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 
 	HPDF_STATUS st;
 
-	// Set metadata (for COPY options; write_pdf defaults are empty -> no change)
-	if (!opts.title.empty()) {
-		HPDF_SetInfoAttr(pdf, HPDF_INFO_TITLE, opts.title.c_str());
+	// Title and author are PDF text strings, which hold any Unicode as UTF-16BE. libharu writes them that way
+	// through its UTF-8 encoder, but only within the BMP: it turns anything above U+FFFF into a space, so that
+	// raises instead.
+	if (!opts.title.empty() || !opts.author.empty()) {
+		if (HPDF_UseUTFEncodings(pdf) != HPDF_OK || HPDF_SetCurrentEncoder(pdf, "UTF-8") != HPDF_OK) {
+			throw IOException("write_pdf: libharu could not select its UTF-8 encoder (error %u:%u).", err_ctx.error_no,
+			                  err_ctx.detail_no);
+		}
 	}
-	if (!opts.author.empty()) {
-		HPDF_SetInfoAttr(pdf, HPDF_INFO_AUTHOR, opts.author.c_str());
-	}
+	auto set_info = [&](HPDF_InfoType type, const string &value, const char *field) {
+		if (value.empty()) {
+			return;
+		}
+		for (idx_t pos = 0, char_index = 1; pos < value.size(); char_index++) {
+			utf8proc_int32_t cp;
+			const auto *bytes = reinterpret_cast<const utf8proc_uint8_t *>(value.data() + pos);
+			const auto len = utf8proc_iterate(bytes, static_cast<utf8proc_ssize_t>(value.size() - pos), &cp);
+			if (len <= 0) {
+				throw InvalidInputException("write_pdf: %s is not valid UTF-8 at byte %llu.", field, pos);
+			}
+			if (cp > 0xFFFF) {
+				throw InvalidInputException("write_pdf: %s character %llu, '%s' (U+%04X), is outside the Basic "
+				                            "Multilingual Plane, which the PDF writer cannot store.",
+				                            field, char_index, value.substr(pos, len), static_cast<uint32_t>(cp));
+			}
+			pos += len;
+		}
+		if (HPDF_SetInfoAttr(pdf, type, value.c_str()) != HPDF_OK) {
+			throw IOException("write_pdf: could not set the %s (libharu error %u:%u).", field, err_ctx.error_no,
+			                  err_ctx.detail_no);
+		}
+	};
+	set_info(HPDF_INFO_TITLE, opts.title, "title");
+	set_info(HPDF_INFO_AUTHOR, opts.author, "author");
 
 	// Resolve page size (support letter/a4/legal); use HPDF_* enums for SetSize, known dims for layout math
 	string ps = StringUtil::Lower(opts.page_size);
@@ -7377,10 +7427,12 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 	const double BOTTOM = MARGIN;
 	const double LINE_H = opts.font_size + 4.0; // preserve 14pt leading at default 10pt
 
-	HPDF_Font font = HPDF_GetFont(pdf, "Helvetica", NULL);
+	HPDF_Font font = HPDF_GetFont(pdf, "Helvetica", "WinAnsiEncoding");
 	if (!font) {
-		throw IOException("write_pdf: HPDF_GetFont('Helvetica') failed.");
+		throw IOException("write_pdf: HPDF_GetFont('Helvetica', 'WinAnsiEncoding') failed.");
 	}
+	const string header = Utf8ToWinAnsi(opts.header, "header");
+	const string footer = Utf8ToWinAnsi(opts.footer, "footer");
 
 	// Header/footer font size (font_size-2, min 6) used inside margin bands
 	auto draw_centered = [&](HPDF_Page p, const string &text, double y, double fs) {
@@ -7414,18 +7466,18 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 		}
 		HPDF_Page_SetFontAndSize(pg, font, opts.font_size);
 		// draw header inside top margin band (if any)
-		if (!opts.header.empty()) {
+		if (!header.empty()) {
 			double hfsz = std::max(6.0, opts.font_size - 2.0);
-			draw_centered(pg, opts.header, PAGE_H - (MARGIN / 2.0), hfsz);
+			draw_centered(pg, header, PAGE_H - (MARGIN / 2.0), hfsz);
 			HPDF_Page_SetFontAndSize(pg, font, opts.font_size); // restore for body text
 		}
 	};
 
 	auto draw_footer = [&](HPDF_Page pg) {
-		if (opts.footer.empty())
+		if (footer.empty())
 			return;
 		double hfsz = std::max(6.0, opts.font_size - 2.0);
-		string ftext = opts.footer;
+		string ftext = footer;
 		// clean optional {page} placeholder support
 		size_t pos = 0;
 		while ((pos = ftext.find("{page}", pos)) != string::npos) {
@@ -7441,7 +7493,7 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 
 	double y = TOP;
 
-	string expanded = ExpandTabs(content);
+	string expanded = ExpandTabs(Utf8ToWinAnsi(content, "content"));
 	std::istringstream lines(expanded);
 	string line;
 	bool emitted_any = false;
@@ -8509,7 +8561,7 @@ static void PdfSplitBlankExecute(ClientContext &context, const string &input, co
 			if (!page) {
 				continue; // unreadable page: never treat as a separator
 			}
-			string text = UStringToUtf8(page->text(poppler::rectf(), poppler::page::physical_layout));
+			string text = PopplerPageText(*page, poppler::page::physical_layout);
 			bool text_blank = !pdf_ocr::HasGlyphs(text);
 			is_separator[i] = text_blank && PageRendersNearWhite(page.get(), blank_threshold);
 		}
