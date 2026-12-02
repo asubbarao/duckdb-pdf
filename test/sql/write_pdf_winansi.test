@@ -11,9 +11,8 @@ SELECT pdf_text(write_pdf('Café Müller & Søn – “Quote” Ñandú LLC; O�
 Café Müller & Søn – “Quote” Ñandú LLC; O’Brien; José García
 
 # Every printable character WinAnsiEncoding adds above ASCII, 0x80-0x9F and 0xA1-0xFF,
-# one PDF per run. (The auto layout preserves word gaps, so these runs carry no spaces.)
-# A failure lists the code points missing from the read-back and
-# the ones it added, which a console that cannot show the characters still prints.
+# one PDF per run. A failure lists the code points missing from the read-back and the
+# ones it added, which a console that cannot show the characters still prints.
 query III
 SELECT got = want,
        [unicode(c) FOR c IN string_split(want, '') IF NOT contains(got, c)] AS missing,
