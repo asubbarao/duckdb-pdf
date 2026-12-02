@@ -2829,6 +2829,16 @@ static std::pair<double, double> PageDisplayDimensions(poppler::page &page) {
 	return {rect.width(), rect.height()};
 }
 
+static string LayoutAwarePageText(poppler::page &page, bool auto_layout, poppler::page::text_layout_enum layout,
+                                  double page_width) {
+	if (auto_layout) {
+		return LayoutPageText(
+		    LayoutWordsFromBoxes(MergeSpacelessBoxes(page.text_list(poppler::page::text_list_include_font))),
+		    page_width);
+	}
+	return PopplerPageText(page, layout);
+}
+
 // Word-level OCR with the same preprocessing + confidence-retry semantics as
 // OcrPage. On retry the higher-confidence pass wins, so the returned words carry
 // the confidences of whichever attempt was kept.
@@ -3423,11 +3433,7 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 				// has_text_layer flag always reflects the PDF itself, not the
 				// extraction path chosen by the caller.
 				if (g.needs_native_text) {
-					string native = auto_layout
-					                    ? LayoutPageText(LayoutWordsFromBoxes(MergeSpacelessBoxes(
-					                                         page->text_list(poppler::page::text_list_include_font))),
-					                                     width)
-					                    : PopplerPageText(*page, layout);
+					string native = LayoutAwarePageText(*page, auto_layout, layout, width);
 					has_text_layer = pdf_ocr::HasGlyphs(native);
 					text = native;
 					const bool verify_layer = bind.opt.ocr_verify_layer && AlphanumericTokens(native).size() >= 10;
@@ -6134,10 +6140,11 @@ static void ReadPdfTablesScan(ClientContext &context, TableFunctionInput &data_p
 //===--------------------------------------------------------------------===//
 // pdf_to_text(path[, layout]) — whole-document text as a single VARCHAR.
 // Library-backed (poppler-cpp); no external process. layout is one of
-// 'reading' (default) | 'physical' | 'raw'.
+// 'auto' (pdf_text default) | 'reading' | 'physical' | 'raw'.
 //===--------------------------------------------------------------------===//
 static string DocToText(poppler::document &doc, const string &layout_str) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	const bool auto_layout = LayoutIsAuto(layout_str);
 	auto layout = LayoutFromString(layout_str, false);
 	string out;
 	int n = doc.pages();
@@ -6146,7 +6153,8 @@ static string DocToText(poppler::document &doc, const string &layout_str) {
 		if (!page) {
 			continue;
 		}
-		string page_text = TrimPdfPageText(PopplerPageText(*page, layout));
+		string page_text =
+		    TrimPdfPageText(LayoutAwarePageText(*page, auto_layout, layout, PageDisplayDimensions(*page).first));
 		if (page_text.empty()) {
 			continue;
 		}

@@ -1,0 +1,53 @@
+# name: test/sql/pdf_text_auto_layout.test
+# description: pdf_text text defaults to the read_pdf auto layout
+# group: [sql]
+
+require pdf
+
+statement ok
+PRAGMA enable_verification
+
+# One-character words keep the gaps between words in the geometry-based layout.
+query I
+SELECT pdf_text(write_pdf('x y z')) = 'x y z'
+   AND pdf_text(write_pdf('x y z'), {layout: 'auto'}) = 'x y z'
+   AND pdf_text(write_pdf('x y z'), {layout: 'reading'}) = 'xyz';
+----
+true
+
+query I
+SELECT pdf_text(write_pdf('a b c d e f g h')) = 'a b c d e f g h';
+----
+true
+
+# The UTF-8 sample used by INF keeps its accents, dash, quotes and apostrophe.
+query I
+SELECT pdf_text(write_pdf('Café Müller & Søn – “Quote” Ñandú LLC; O’Brien; José García')) =
+       'Café Müller & Søn – “Quote” Ñandú LLC; O’Brien; José García';
+----
+true
+
+# Text from pdf_text equals read_pdf's page text for native-text fixtures, in page order.
+query I
+WITH pages AS (
+    SELECT 'test/data/hello.pdf' AS path, page, text FROM read_pdf('test/data/hello.pdf')
+    UNION ALL
+    SELECT 'test/data/two_pages.pdf', page, text FROM read_pdf('test/data/two_pages.pdf')
+    UNION ALL
+    SELECT 'test/data/blank_split.pdf', page, text FROM read_pdf('test/data/blank_split.pdf')
+    UNION ALL
+    SELECT 'test/data/two_columns_crossing.pdf', page, text FROM read_pdf('test/data/two_columns_crossing.pdf')
+    UNION ALL
+    SELECT 'test/data/rotated_margin_stamp.pdf', page, text FROM read_pdf('test/data/rotated_margin_stamp.pdf')
+    UNION ALL
+    SELECT 'test/data/ocr_layer_matching.pdf', page, text
+    FROM read_pdf('test/data/ocr_layer_matching.pdf')
+), expected AS (
+    SELECT path, string_agg(text, chr(10) ORDER BY page) FILTER (WHERE length(trim(text)) > 0) AS text
+    FROM pages
+    GROUP BY path
+)
+SELECT bool_and(pdf_text(path) IS NOT DISTINCT FROM text)
+FROM expected;
+----
+true
