@@ -7318,8 +7318,41 @@ static std::vector<string> WrapLine(HPDF_Page page, const string &line, double m
 		out.emplace_back();
 		return out;
 	}
+	// A word wider than the page on its own: split it across lines at the width
+	// boundary. Without this the word is emitted as one line that runs off the
+	// page, and poppler clips the overflow on read-back, so the text is silently
+	// lost (a 2000-character token round-tripped as 112 characters). The input
+	// is WinAnsi by this point, so byte offsets are character offsets.
+	auto split_wide_word = [&](const string &word) {
+		string rest = word;
+		while (HPDF_Page_TextWidth(page, rest.c_str()) > max_width) {
+			// Largest prefix that fits; advances are positive so width grows with
+			// the prefix and binary search applies. At least one byte per line.
+			size_t lo = 1, hi = rest.size(), best = 1;
+			while (lo <= hi) {
+				size_t mid = lo + (hi - lo) / 2;
+				if (HPDF_Page_TextWidth(page, rest.substr(0, mid).c_str()) <= max_width) {
+					best = mid;
+					lo = mid + 1;
+				} else {
+					hi = mid - 1;
+				}
+			}
+			out.push_back(rest.substr(0, best));
+			rest = rest.substr(best);
+		}
+		return rest;
+	};
 	string cur;
 	for (const auto &word : words) {
+		if (HPDF_Page_TextWidth(page, word.c_str()) > max_width) {
+			if (!cur.empty()) {
+				out.push_back(cur);
+				cur.clear();
+			}
+			cur = split_wide_word(word);
+			continue;
+		}
 		string trial = cur.empty() ? word : (cur + " " + word);
 		double tw = HPDF_Page_TextWidth(page, trial.c_str());
 		if (tw > max_width && !cur.empty()) {

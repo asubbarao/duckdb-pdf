@@ -109,3 +109,23 @@ query I
 SELECT page_count = 1 FROM read_pdf('__TEST_DIR__/empty.pdf', auto_ocr := false);
 ----
 true
+
+# ── a single word wider than the page is split across lines, not run off it ──
+# WrapLine used to split only on whitespace, so a 2000-character token was
+# emitted as one line past the right edge and poppler clipped the overflow on
+# read-back: 2000 characters in, 112 out, no error.
+
+query I
+SELECT length(replace(pdf_text(write_pdf(repeat('x', 2000))), chr(10), '')) = 2000;
+----
+true
+
+# The long word survives whole next to short words, too. Count the y's rather
+# than the total length: the spaces that fall on a line break are dropped by
+# wrapping, as with any word wrap, so the exact total depends on chunking.
+query I
+WITH doc AS (SELECT pdf_text(write_pdf('short ' || repeat('y', 500) || ' tail')) AS t)
+SELECT length(t) - length(replace(t, 'y', '')) = 500
+   AND contains(t, 'short') AND contains(t, 'tail') FROM doc;
+----
+true
