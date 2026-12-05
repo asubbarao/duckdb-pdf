@@ -7395,6 +7395,13 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 				                            "Multilingual Plane, which the PDF writer cannot store.",
 				                            field, char_index, value.substr(pos, len), static_cast<uint32_t>(cp));
 			}
+			if (cp == 0) {
+				// HPDF_SetInfoAttr takes a C string, so a NUL silently truncates the
+				// title/author at that point on write.
+				throw InvalidInputException("write_pdf: %s character %llu is NUL (U+0000), which cannot be "
+				                            "stored in a PDF text string.",
+				                            field, char_index);
+			}
 			pos += len;
 		}
 		if (HPDF_SetInfoAttr(pdf, type, value.c_str()) != HPDF_OK) {

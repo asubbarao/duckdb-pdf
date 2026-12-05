@@ -58,6 +58,21 @@ inline std::string Utf8ToWinAnsi(const std::string &s, const char *field, std::s
 			cp = (cp << 6) | (next & 0x3F);
 		}
 		const uint8_t byte = Cp1252Byte(cp);
+		if (cp < 0x20 && cp != 0x09 && cp != 0x0A && cp != 0x0D) {
+			// A NUL byte truncates the C string the writer hands to libharu/qpdf, so
+			// everything after it is silently lost; other C0 controls have no
+			// Helvetica glyph and are silently dropped or substituted on read-back.
+			// Tab, LF and CR survive (tab expansion / line splitting), so they stay.
+			char hex[16];
+			snprintf(hex, sizeof(hex), "U+%04X", static_cast<unsigned>(cp));
+			return std::string(field) + " character " + std::to_string(char_index) + " (" + hex +
+			       "), is a control character that WinAnsiEncoding (cp1252) cannot print.";
+		}
+		if (cp == 0x7F) {
+			// DEL has a cp1252 byte but no Helvetica glyph; it reads back as a bullet.
+			return std::string(field) + " character " + std::to_string(char_index) +
+			       " (U+007F), is a control character that WinAnsiEncoding (cp1252) cannot print.";
+		}
 		if (byte == 0 && cp != 0) {
 			char hex[16];
 			snprintf(hex, sizeof(hex), "U+%04X", static_cast<unsigned>(cp));

@@ -40,3 +40,10 @@ SELECT pdf_stamp('{TEST_DIR}/stamp_winansi_src.pdf', '{TEST_DIR}/stamp_winansi_b
                  {mode: 'bates', prefix: '東京', start: 1});
 ----
 pdf_stamp: Bates prefix character 1, '東'
+
+# A NUL byte in stamp text used to land as a raw NUL in the PDF literal.
+statement error
+SELECT pdf_stamp('{TEST_DIR}/stamp_winansi_src.pdf', '{TEST_DIR}/stamp_winansi_nul_watermark.pdf',
+                 {mode: 'watermark', text: 'SECRET' || chr(0) || 'HIDDEN'});
+----
+pdf_stamp: watermark text character 7 (U+0000), is a control character
