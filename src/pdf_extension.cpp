@@ -7443,11 +7443,20 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 	const string footer = Utf8ToWinAnsi(opts.footer, "footer");
 
 	// Header/footer font size (font_size-2, min 6) used inside margin bands
-	auto draw_centered = [&](HPDF_Page p, const string &text, double y, double fs) {
+	auto draw_centered = [&](HPDF_Page p, const string &text, double y, double fs, const char *field) {
 		if (text.empty())
 			return;
 		HPDF_Page_SetFontAndSize(p, font, fs);
 		double tw = HPDF_Page_TextWidth(p, text.c_str());
+		if (tw > PAGE_W) {
+			// The band holds one centered line: over-wide text starts off the
+			// left edge and poppler clips the overflow on read-back, silently
+			// losing it (a 600-character header round-tripped as 106). The
+			// band has no room to wrap into, so reject it like any other
+			// unprintable input.
+			throw InvalidInputException("write_pdf: %s text is wider than the page (%.0f points wide, page is %.0f); shorten it.",
+			                            field, tw, PAGE_W);
+		}
 		double x = (PAGE_W - tw) / 2.0;
 		HPDF_STATUS bst = HPDF_Page_BeginText(p);
 		if (bst != HPDF_OK) {
@@ -7476,7 +7485,7 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 		// draw header inside top margin band (if any)
 		if (!header.empty()) {
 			double hfsz = std::max(6.0, opts.font_size - 2.0);
-			draw_centered(pg, header, PAGE_H - (MARGIN / 2.0), hfsz);
+			draw_centered(pg, header, PAGE_H - (MARGIN / 2.0), hfsz, "header");
 			HPDF_Page_SetFontAndSize(pg, font, opts.font_size); // restore for body text
 		}
 	};
@@ -7492,7 +7501,7 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 			ftext.replace(pos, 6, std::to_string(page_num));
 			pos += 1;
 		}
-		draw_centered(pg, ftext, MARGIN / 2.0, hfsz);
+		draw_centered(pg, ftext, MARGIN / 2.0, hfsz, "footer");
 		HPDF_Page_SetFontAndSize(pg, font, opts.font_size); // restore (harmless if no body after)
 	};
 

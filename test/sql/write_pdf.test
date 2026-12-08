@@ -109,3 +109,28 @@ query I
 SELECT page_count = 1 FROM read_pdf('__TEST_DIR__/empty.pdf', auto_ocr := false);
 ----
 true
+
+# ── an over-wide header/footer is rejected, not silently clipped ──
+# The header/footer band holds one centered line: over-wide text starts off
+# the left edge and poppler clips the overflow on read-back, so a
+# 600-character header round-tripped as 106 characters with no error.
+
+statement error
+COPY (SELECT 'body' AS line) TO '__TEST_DIR__/wide_header.pdf' (FORMAT pdf, header repeat('H', 600));
+----
+write_pdf: header text is wider than the page
+
+statement error
+COPY (SELECT 'body' AS line) TO '__TEST_DIR__/wide_footer.pdf' (FORMAT pdf, footer repeat('F', 600));
+----
+write_pdf: footer text is wider than the page
+
+# A header that fits the page round-trips whole.
+statement ok
+COPY (SELECT 'body' AS line) TO '__TEST_DIR__/fit_header.pdf' (FORMAT pdf, header repeat('H', 100));
+
+query I
+SELECT contains(pdf_text('__TEST_DIR__/fit_header.pdf'), repeat('H', 100))
+   AND contains(pdf_text('__TEST_DIR__/fit_header.pdf'), 'body');
+----
+true
