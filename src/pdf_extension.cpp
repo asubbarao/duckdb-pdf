@@ -7454,8 +7454,9 @@ static void RenderTextToPdf(const string &content, const string &output_path,
 			// losing it (a 600-character header round-tripped as 106). The
 			// band has no room to wrap into, so reject it like any other
 			// unprintable input.
-			throw InvalidInputException("write_pdf: %s text is wider than the page (%.0f points wide, page is %.0f); shorten it.",
-			                            field, tw, PAGE_W);
+			throw InvalidInputException(
+			    "write_pdf: %s text is wider than the page (%.0f points wide, page is %.0f); shorten it.", field, tw,
+			    PAGE_W);
 		}
 		double x = (PAGE_W - tw) / 2.0;
 		HPDF_STATUS bst = HPDF_Page_BeginText(p);
