@@ -985,7 +985,13 @@ static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, 
 		}
 	}
 	// A line of turned text is the same test turned with it: words of one rotation in
-	// one band whose boxes overlap across the direction they are read.
+	// one band whose boxes overlap across the direction they are read. Upside-down
+	// text (rotation 2) runs horizontally, so it groups by height like upright text;
+	// quarter-turned text (1, 3) runs vertically, so it groups by column. And two
+	// vertical runs that share an x but sit far apart along the reading direction
+	// are two lines, not one — a rotated two-column page maps both columns onto the
+	// same x — so a quarter-turned word also has to sit next to the line it joins:
+	// no further along the reading direction than its own width (about one em).
 	std::sort(turned.begin(), turned.end(), [&](size_t a, size_t b) {
 		if (bands[a] != bands[b]) {
 			return bands[a] < bands[b];
@@ -993,7 +999,11 @@ static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, 
 		if (words[a].rotation != words[b].rotation) {
 			return words[a].rotation < words[b].rotation;
 		}
-		if (words[a].x0 != words[b].x0) {
+		if (words[a].rotation == 2) {
+			if (words[a].y0 != words[b].y0) {
+				return words[a].y0 < words[b].y0;
+			}
+		} else if (words[a].x0 != words[b].x0) {
 			return words[a].x0 < words[b].x0;
 		}
 		return LayoutReadingKey(words[a]) < LayoutReadingKey(words[b]);
@@ -1005,9 +1015,20 @@ static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, 
 		              w.rotation == words[fragments.back().members.front()].rotation;
 		if (joined) {
 			const auto &fragment = fragments.back();
-			const double overlap = MinValue<double>(w.x1, fragment.x1) - MaxValue<double>(w.x0, fragment.x0);
-			const double narrower = MinValue<double>(w.x1 - w.x0, fragment.x1 - fragment.x0);
-			joined = narrower > 0.0 && overlap >= LAYOUT_LINE_OVERLAP_MIN_RATIO * narrower;
+			if (w.rotation == 2) {
+				const double overlap = MinValue<double>(w.y1, fragment.y1) - MaxValue<double>(w.y0, fragment.y0);
+				const double shorter = MinValue<double>(w.y1 - w.y0, fragment.y1 - fragment.y0);
+				joined = shorter > 0.0 && overlap >= LAYOUT_LINE_OVERLAP_MIN_RATIO * shorter;
+			} else {
+				const double overlap = MinValue<double>(w.x1, fragment.x1) - MaxValue<double>(w.x0, fragment.x0);
+				const double narrower = MinValue<double>(w.x1 - w.x0, fragment.x1 - fragment.x0);
+				joined = narrower > 0.0 && overlap >= LAYOUT_LINE_OVERLAP_MIN_RATIO * narrower;
+				if (joined) {
+					// Reading direction is top to bottom for 1, bottom to top for 3.
+					const double gap = w.rotation == 1 ? w.y0 - fragment.y1 : fragment.y0 - w.y1;
+					joined = gap <= w.x1 - w.x0;
+				}
+			}
 		}
 		if (joined) {
 			auto &fragment = fragments.back();
@@ -1124,7 +1145,10 @@ static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, 
 	}
 	std::sort(group_order.begin(), group_order.end(), [&](size_t a, size_t b) {
 		// Turned text is its own flow — margin stamps, axis labels, a sideways table
-		// header — read after the page's upright text, by band and then left to right.
+		// header — read after the page's upright text. Within it, lines follow the
+		// direction the page turns: a quarter turn's columns run right to left (1)
+		// or left to right (3), and upside-down lines run bottom to top (2).
+		// Within one column the order follows the reading key.
 		if (groups[a].rotated != groups[b].rotated) {
 			return !groups[a].rotated;
 		}
@@ -1132,10 +1156,21 @@ static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, 
 			if (groups[a].band != groups[b].band) {
 				return groups[a].band < groups[b].band;
 			}
-			if (groups[a].x0 != groups[b].x0) {
-				return groups[a].x0 < groups[b].x0;
+			const int ra = words[groups[a].members.front()].rotation;
+			const int rb = words[groups[b].members.front()].rotation;
+			if (ra != rb) {
+				return ra < rb;
 			}
-			return groups[a].y0 < groups[b].y0;
+			if (ra == 2) {
+				if (groups[a].y0 != groups[b].y0) {
+					return groups[a].y0 > groups[b].y0;
+				}
+				return groups[a].x1 > groups[b].x1;
+			}
+			if (groups[a].x0 != groups[b].x0) {
+				return ra == 1 ? groups[a].x0 > groups[b].x0 : groups[a].x0 < groups[b].x0;
+			}
+			return ra == 1 ? groups[a].y0 < groups[b].y0 : groups[a].y1 > groups[b].y1;
 		}
 		auto section = [&](size_t group_index) {
 			if (groups[group_index].spanning) {
