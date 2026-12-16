@@ -57,3 +57,30 @@ SELECT count(*) FILTER (contains(text, 'left-column-line-') AND contains(text, '
 FROM read_pdf('__TEST_DIR__/rot_2col.pdf', grain := 'line');
 ----
 true
+
+# ...and it reads column-major, like the unrotated page: the columns of a fully
+# turned page separate along the display axis the band detector never looked
+# at, so it read row-major — and upside-down it fused each row's two lines
+# into one. Band detection now runs in reading coordinates for a fully turned
+# page, so all three rotations read exactly like the unrotated page.
+statement ok
+SELECT pdf_pages('test/data/two_columns_crossing.pdf', '__TEST_DIR__/rot_2col_180.pdf', {rotate: 180}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('test/data/two_columns_crossing.pdf', '__TEST_DIR__/rot_2col_270.pdf', {rotate: 270}) IS NOT NULL;
+
+query I
+SELECT pdf_text('__TEST_DIR__/rot_2col.pdf') = pdf_text('test/data/two_columns_crossing.pdf')
+   AND pdf_text('__TEST_DIR__/rot_2col_180.pdf') = pdf_text('test/data/two_columns_crossing.pdf')
+   AND pdf_text('__TEST_DIR__/rot_2col_270.pdf') = pdf_text('test/data/two_columns_crossing.pdf');
+----
+true
+
+# The word grain agrees: left-column words sit in column 0 and right-column
+# words in column 1 on the rotated pages, not all in column 0.
+query I
+SELECT count(*) FILTER (contains(word, 'left-column-line-') AND column_index <> 0) = 0
+   AND count(*) FILTER (contains(word, 'right-column-line-') AND column_index <> 1) = 0
+FROM read_pdf_words('__TEST_DIR__/rot_2col_180.pdf');
+----
+true
