@@ -141,3 +141,27 @@ SELECT (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('__T
     = (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('test/data/small2col_b.pdf'));
 ----
 true
+
+# The element grain shares the layout engine, so its line grouping flips the
+# same way: before the fix the small-type page grouped one line per column
+# at 0/180 but merged each row's right column into the next row's left column
+# at 90/270, and the ledger page did the opposite.
+query I
+SELECT (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('__TEST_DIR__/ledger_90.pdf'))
+    = (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('test/data/ledger2col_b.pdf'))
+   AND (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('__TEST_DIR__/ledger_180.pdf'))
+    = (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('test/data/ledger2col_b.pdf'))
+   AND (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('__TEST_DIR__/ledger_270.pdf'))
+    = (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('test/data/ledger2col_b.pdf'));
+----
+true
+
+query I
+SELECT (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('__TEST_DIR__/small_90.pdf'))
+    = (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('test/data/small2col_b.pdf'))
+   AND (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('__TEST_DIR__/small_180.pdf'))
+    = (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('test/data/small2col_b.pdf'))
+   AND (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('__TEST_DIR__/small_270.pdf'))
+    = (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('test/data/small2col_b.pdf'));
+----
+true
