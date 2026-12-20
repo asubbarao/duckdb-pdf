@@ -4707,8 +4707,7 @@ static WordGrouping GroupLayoutWords(const std::vector<LayoutWord> &words, const
 	return out;
 }
 
-static WordGrouping GroupWordsNative(const std::vector<MergedTextBox> &boxes, double page_width,
-                                     double page_height) {
+static WordGrouping GroupWordsNative(const std::vector<MergedTextBox> &boxes, double page_width, double page_height) {
 	auto words = LayoutWordsFromBoxes(boxes);
 	std::vector<size_t> origin;
 	origin.reserve(boxes.size());
@@ -4785,9 +4784,8 @@ static bool WordsLoadPage(ReadPdfWordsState &g, const PdfOptions &opt) {
 			g.page_label = std::move(poppler_label);
 		}
 		g.page_is_ocr = LoadWordsForPage(page.get(), opt, g.boxes, g.ocr_boxes);
-		auto grouping =
-		    g.page_is_ocr ? GroupWordsOcr(g.ocr_boxes, g.page_width, g.page_height)
-	                  : GroupWordsNative(g.boxes, g.page_width, g.page_height);
+		auto grouping = g.page_is_ocr ? GroupWordsOcr(g.ocr_boxes, g.page_width, g.page_height)
+		                              : GroupWordsNative(g.boxes, g.page_width, g.page_height);
 		g.line_ids = std::move(grouping.line);
 		g.column_ids = std::move(grouping.column);
 	}
@@ -5644,8 +5642,8 @@ static void ElementsProcessFile(ClientContext &context, const string &path, cons
 			}
 		}
 		if (!words.empty()) {
-			page_lines.push_back({p + 1, ElemBuildLines(std::move(words), dimensions.first, dimensions.second),
-			                      page_is_ocr});
+			page_lines.push_back(
+			    {p + 1, ElemBuildLines(std::move(words), dimensions.first, dimensions.second), page_is_ocr});
 		}
 	}
 	double body_size = ElemModalFontSize(doc_hist);
@@ -6260,8 +6258,8 @@ static string DocToText(poppler::document &doc, const string &layout_str) {
 			continue;
 		}
 		auto dimensions = PageDisplayDimensions(*page);
-		string page_text = TrimPdfPageText(
-		    LayoutAwarePageText(*page, auto_layout, layout, dimensions.first, dimensions.second));
+		string page_text =
+		    TrimPdfPageText(LayoutAwarePageText(*page, auto_layout, layout, dimensions.first, dimensions.second));
 		if (page_text.empty()) {
 			continue;
 		}
