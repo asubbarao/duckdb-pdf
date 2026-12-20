@@ -84,3 +84,60 @@ SELECT count(*) FILTER (contains(word, 'left-column-line-') AND column_index <> 
 FROM read_pdf_words('__TEST_DIR__/rot_2col_180.pdf');
 ----
 true
+
+# The band floor is 12% of the page width, so it has to be measured in the
+# frame the band analysis runs in. A fully turned page is analyzed in reading
+# coordinates, but the floor was computed against the display width — 792pt
+# on a quarter turn instead of the media width (612pt letter, 1224pt ledger).
+# The split decision flipped with rotation, in opposite directions by page
+# shape: a ledger two-column page split at 90/270 but not at 0/180, and a
+# small-type letter page split at 0/180 but not at 90/270. Both fixtures
+# straddle the two floors, so after the fix every rotation reads exactly like
+# the unrotated page.
+statement ok
+SELECT pdf_pages('test/data/ledger2col_b.pdf', '__TEST_DIR__/ledger_90.pdf', {rotate: 90}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('test/data/ledger2col_b.pdf', '__TEST_DIR__/ledger_180.pdf', {rotate: 180}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('test/data/ledger2col_b.pdf', '__TEST_DIR__/ledger_270.pdf', {rotate: 270}) IS NOT NULL;
+
+query I
+SELECT pdf_text('__TEST_DIR__/ledger_90.pdf') = pdf_text('test/data/ledger2col_b.pdf')
+   AND pdf_text('__TEST_DIR__/ledger_180.pdf') = pdf_text('test/data/ledger2col_b.pdf')
+   AND pdf_text('__TEST_DIR__/ledger_270.pdf') = pdf_text('test/data/ledger2col_b.pdf');
+----
+true
+
+query I
+SELECT (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('__TEST_DIR__/ledger_90.pdf'))
+    = (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('test/data/ledger2col_b.pdf'))
+   AND (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('__TEST_DIR__/ledger_270.pdf'))
+    = (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('test/data/ledger2col_b.pdf'));
+----
+true
+
+statement ok
+SELECT pdf_pages('test/data/small2col_b.pdf', '__TEST_DIR__/small_90.pdf', {rotate: 90}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('test/data/small2col_b.pdf', '__TEST_DIR__/small_180.pdf', {rotate: 180}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('test/data/small2col_b.pdf', '__TEST_DIR__/small_270.pdf', {rotate: 270}) IS NOT NULL;
+
+query I
+SELECT pdf_text('__TEST_DIR__/small_90.pdf') = pdf_text('test/data/small2col_b.pdf')
+   AND pdf_text('__TEST_DIR__/small_180.pdf') = pdf_text('test/data/small2col_b.pdf')
+   AND pdf_text('__TEST_DIR__/small_270.pdf') = pdf_text('test/data/small2col_b.pdf');
+----
+true
+
+query I
+SELECT (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('__TEST_DIR__/small_90.pdf'))
+    = (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('test/data/small2col_b.pdf'))
+   AND (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('__TEST_DIR__/small_270.pdf'))
+    = (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('test/data/small2col_b.pdf'));
+----
+true

@@ -808,7 +808,16 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 // cleared; the band ids index the original words, so they map straight back.
 // Gutters are not passed through in reading coordinates: the callers' spanning
 // test only looks at upright fragments, and a fully turned page has none.
+//
+// The band floor is 12% of the page width, so it must be measured in the
+// frame the analysis runs in: the reading width for a fully turned page —
+// the display height on a quarter turn, the display width upside down —
+// not the display width the callers pass for upright pages. A ledger page
+// (1224pt media width) split at /Rotate 90/270 but not at 0/180, and a
+// small-type letter page did the opposite, because the floor was computed
+// against 792pt in one case and 612/1224pt in the other.
 static std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, double page_width,
+                                              double page_height,
                                               std::vector<std::pair<double, double>> *accepted_gutters = nullptr) {
 	std::vector<int32_t> band_of(words.size(), 0);
 	if (accepted_gutters) {
@@ -851,7 +860,17 @@ static std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &wor
 			}
 			w.rotation = 0;
 		}
-		return LayoutColumnBands(reading, page_width, nullptr);
+		// The recursive analysis runs in reading coordinates, so its band
+		// floor needs the reading width: the display height on a quarter
+		// turn (the page is that wide in the reading frame), the display
+		// width upside down (same dimensions either way). Without this the
+		// floor is 12% of the display width and the split decision flips
+		// with the page's rotation.
+		double reading_width = page_width;
+		if (page_height > 0.0 && (rotation == 1 || rotation == 3)) {
+			reading_width = page_height;
+		}
+		return LayoutColumnBands(reading, reading_width, 0.0, nullptr);
 	}
 	std::vector<double> sizes;
 	for (const auto &w : words) {
@@ -1291,12 +1310,12 @@ static size_t TrailingLineHyphenBytes(const string &line) {
 // A line ending in a hyphen is joined to the next line of the same column with
 // the hyphen dropped, as poppler does within a text flow; the last line of a
 // column or of the page keeps its hyphen, as there. read_pdf_words is untouched.
-static string LayoutPageText(const std::vector<LayoutWord> &words, double page_width) {
+static string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, double page_height) {
 	if (words.empty()) {
 		return string();
 	}
 	std::vector<std::pair<double, double>> gutters;
-	auto bands = LayoutColumnBands(words, page_width, &gutters);
+	auto bands = LayoutColumnBands(words, page_width, page_height, &gutters);
 	std::vector<bool> spanning;
 	auto lines = LayoutLineIds(words, bands, gutters, &spanning);
 	int32_t max_line = 0;
@@ -2914,11 +2933,11 @@ static std::pair<double, double> PageDisplayDimensions(poppler::page &page) {
 }
 
 static string LayoutAwarePageText(poppler::page &page, bool auto_layout, poppler::page::text_layout_enum layout,
-                                  double page_width) {
+                                  double page_width, double page_height) {
 	if (auto_layout) {
 		return LayoutPageText(
 		    LayoutWordsFromBoxes(MergeSpacelessBoxes(page.text_list(poppler::page::text_list_include_font))),
-		    page_width);
+		    page_width, page_height);
 	}
 	return PopplerPageText(page, layout);
 }
@@ -3517,7 +3536,7 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 				// has_text_layer flag always reflects the PDF itself, not the
 				// extraction path chosen by the caller.
 				if (g.needs_native_text) {
-					string native = LayoutAwarePageText(*page, auto_layout, layout, width);
+					string native = LayoutAwarePageText(*page, auto_layout, layout, width, height);
 					has_text_layer = pdf_ocr::HasGlyphs(native);
 					text = native;
 					const bool verify_layer = bind.opt.ocr_verify_layer && AlphanumericTokens(native).size() >= 10;
@@ -4674,12 +4693,12 @@ struct WordGrouping {
 // the result is scattered back out to `total` entries so callers can index it
 // by their own box index.
 static WordGrouping GroupLayoutWords(const std::vector<LayoutWord> &words, const std::vector<size_t> &origin,
-                                     size_t total, double page_width) {
+                                     size_t total, double page_width, double page_height) {
 	WordGrouping out;
 	out.line.assign(total, 0);
 	out.column.assign(total, 0);
 	std::vector<std::pair<double, double>> gutters;
-	auto bands = LayoutColumnBands(words, page_width, &gutters);
+	auto bands = LayoutColumnBands(words, page_width, page_height, &gutters);
 	auto lines = LayoutLineIds(words, bands, gutters);
 	for (size_t i = 0; i < origin.size(); i++) {
 		out.line[origin[i]] = lines[i];
@@ -4688,17 +4707,18 @@ static WordGrouping GroupLayoutWords(const std::vector<LayoutWord> &words, const
 	return out;
 }
 
-static WordGrouping GroupWordsNative(const std::vector<MergedTextBox> &boxes, double page_width) {
+static WordGrouping GroupWordsNative(const std::vector<MergedTextBox> &boxes, double page_width,
+                                     double page_height) {
 	auto words = LayoutWordsFromBoxes(boxes);
 	std::vector<size_t> origin;
 	origin.reserve(boxes.size());
 	for (size_t i = 0; i < boxes.size(); i++) {
 		origin.push_back(i);
 	}
-	return GroupLayoutWords(words, origin, boxes.size(), page_width);
+	return GroupLayoutWords(words, origin, boxes.size(), page_width, page_height);
 }
 
-static WordGrouping GroupWordsOcr(const std::vector<OcrWord> &ocr, double page_width) {
+static WordGrouping GroupWordsOcr(const std::vector<OcrWord> &ocr, double page_width, double page_height) {
 	std::vector<LayoutWord> words;
 	std::vector<size_t> origin;
 	words.reserve(ocr.size());
@@ -4717,7 +4737,7 @@ static WordGrouping GroupWordsOcr(const std::vector<OcrWord> &ocr, double page_w
 		words.push_back(std::move(w));
 		origin.push_back(i);
 	}
-	return GroupLayoutWords(words, origin, ocr.size(), page_width);
+	return GroupLayoutWords(words, origin, ocr.size(), page_width, page_height);
 }
 
 static void WordsOpenFile(ClientContext &context, const ReadPdfWordsBindData &bind, ReadPdfWordsState &g) {
@@ -4766,7 +4786,8 @@ static bool WordsLoadPage(ReadPdfWordsState &g, const PdfOptions &opt) {
 		}
 		g.page_is_ocr = LoadWordsForPage(page.get(), opt, g.boxes, g.ocr_boxes);
 		auto grouping =
-		    g.page_is_ocr ? GroupWordsOcr(g.ocr_boxes, g.page_width) : GroupWordsNative(g.boxes, g.page_width);
+		    g.page_is_ocr ? GroupWordsOcr(g.ocr_boxes, g.page_width, g.page_height)
+	                  : GroupWordsNative(g.boxes, g.page_width, g.page_height);
 		g.line_ids = std::move(grouping.line);
 		g.column_ids = std::move(grouping.column);
 	}
@@ -4926,7 +4947,7 @@ static bool LinesLoadPage(ReadPdfLinesState &g, const PdfOptions &opt) {
 		// a multi-column page.
 		string text = auto_layout ? LayoutPageText(LayoutWordsFromBoxes(MergeSpacelessBoxes(
 		                                               page->text_list(poppler::page::text_list_include_font))),
-		                                           page->page_rect().width())
+		                                           page->page_rect().width(), page->page_rect().height())
 		                          : PopplerPageText(*page, layout);
 		bool has_native = pdf_ocr::HasGlyphs(text);
 		if (opt.force_ocr || (opt.auto_ocr && AutoOcrWantsPageText(page.get(), text))) {
@@ -5384,7 +5405,7 @@ static void ElemDemoteRunningHeaders(std::vector<PdfElementRow> &rows, const std
 // into one line — the limitation the segmentation contract above documented.
 // This function only adds the element-specific payload: the joined text and the
 // line's dominant font size.
-static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double page_width) {
+static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double page_width, double page_height) {
 	std::vector<LayoutWord> geom;
 	geom.reserve(words.size());
 	for (const auto &w : words) {
@@ -5399,7 +5420,7 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 		geom.push_back(std::move(g));
 	}
 	std::vector<std::pair<double, double>> gutters;
-	auto bands = LayoutColumnBands(geom, page_width, &gutters);
+	auto bands = LayoutColumnBands(geom, page_width, page_height, &gutters);
 	auto line_ids = LayoutLineIds(geom, bands, gutters);
 	int32_t line_count = 0;
 	for (int32_t l : line_ids) {
@@ -5623,7 +5644,8 @@ static void ElementsProcessFile(ClientContext &context, const string &path, cons
 			}
 		}
 		if (!words.empty()) {
-			page_lines.push_back({p + 1, ElemBuildLines(std::move(words), dimensions.first), page_is_ocr});
+			page_lines.push_back({p + 1, ElemBuildLines(std::move(words), dimensions.first, dimensions.second),
+			                      page_is_ocr});
 		}
 	}
 	double body_size = ElemModalFontSize(doc_hist);
@@ -6237,8 +6259,9 @@ static string DocToText(poppler::document &doc, const string &layout_str) {
 		if (!page) {
 			continue;
 		}
-		string page_text =
-		    TrimPdfPageText(LayoutAwarePageText(*page, auto_layout, layout, PageDisplayDimensions(*page).first));
+		auto dimensions = PageDisplayDimensions(*page);
+		string page_text = TrimPdfPageText(
+		    LayoutAwarePageText(*page, auto_layout, layout, dimensions.first, dimensions.second));
 		if (page_text.empty()) {
 			continue;
 		}
@@ -7872,6 +7895,7 @@ static string DocToMarkdown(ClientContext &context, const string &path) {
 
 	std::vector<std::vector<MdWord>> pages_words(n);
 	std::vector<double> page_widths(n, 0.0);
+	std::vector<double> page_heights(n, 0.0);
 	std::vector<double> all_font_sizes;
 	for (int p = 0; p < n; p++) {
 		unique_ptr<poppler::page> page(doc->create_page(p));
@@ -7879,6 +7903,7 @@ static string DocToMarkdown(ClientContext &context, const string &path) {
 			continue;
 		}
 		page_widths[p] = page->page_rect().width();
+		page_heights[p] = page->page_rect().height();
 		std::vector<MdWord> page_words;
 		for (auto &b : MergeSpacelessBoxes(page->text_list(poppler::page::text_list_include_font))) {
 			MdWord w;
@@ -8060,7 +8085,7 @@ static string DocToMarkdown(ClientContext &context, const string &path) {
 			geom.push_back(std::move(g));
 		}
 		std::vector<std::pair<double, double>> md_gutters;
-		auto md_bands = LayoutColumnBands(geom, page_widths[p], &md_gutters);
+		auto md_bands = LayoutColumnBands(geom, page_widths[p], page_heights[p], &md_gutters);
 		auto md_lines = LayoutLineIds(geom, md_bands, md_gutters);
 		int32_t md_line_count = 0;
 		for (int32_t l : md_lines) {
@@ -8812,6 +8837,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 				throw IOException("pdf_ocr: could not read page %d", page_idx + 1);
 			}
 			width = page->page_rect().width();
+			double height = page->page_rect().height();
 			auto native_boxes = MergeSpacelessBoxes(page->text_list(poppler::page::text_list_include_font));
 			auto layout_words = LayoutWordsFromBoxes(native_boxes);
 			for (const auto &word : layout_words) {
@@ -8819,7 +8845,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 					native_words++;
 				}
 			}
-			had_text_layer = pdf_ocr::HasGlyphs(LayoutPageText(layout_words, width));
+			had_text_layer = pdf_ocr::HasGlyphs(LayoutPageText(layout_words, width, height));
 			// A page stamped with a page number or Bates label over a scan, or
 			// one whose text layer is unreadable, reads as text, so the skip
 			// below would leave the page un-OCR'd. The read_pdf grains already
