@@ -588,7 +588,7 @@ static bool LayoutIsAlphabeticWord(const string &text) {
 // LayoutLineIds is defined after the band code that calls it.
 // `spanning_lines`, when given, receives one flag per line id (index id - 1):
 // whether that line crosses a column gutter.
-static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, std::vector<int32_t> &bands,
+static std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<int32_t> &bands,
                                           const std::vector<std::pair<double, double>> &gutters = {},
                                           std::vector<bool> *spanning_lines = nullptr);
 // Words set this much larger than the body font are display type — titles and
@@ -793,6 +793,40 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 	return {{best.first, best.second}};
 }
 
+// Map a fully turned page's words into reading coordinates: the frame the text
+// reads in, where the band axis runs across the columns and the line axis down
+// the lines. The copies are upright in that frame by construction, so their
+// rotation is cleared; the order is unchanged, so band and line ids index the
+// original words.
+static std::vector<LayoutWord> LayoutToReadingCoords(const std::vector<LayoutWord> &words, int rotation) {
+	std::vector<LayoutWord> reading = words;
+	for (auto &w : reading) {
+		const double x0 = w.x0, y0 = w.y0, x1 = w.x1, y1 = w.y1;
+		switch (rotation) {
+		case 1: // quarter turn: columns separate in y, lines stack in -x
+			w.x0 = y0;
+			w.x1 = y1;
+			w.y0 = -x1;
+			w.y1 = -x0;
+			break;
+		case 2: // upside down: both axes mirror
+			w.x0 = -x1;
+			w.x1 = -x0;
+			w.y0 = -y1;
+			w.y1 = -y0;
+			break;
+		default: // 270: columns separate in -y, lines stack in x
+			w.x0 = -y1;
+			w.x1 = -y0;
+			w.y0 = x0;
+			w.y1 = x1;
+			break;
+		}
+		w.rotation = 0;
+	}
+	return reading;
+}
+
 // Split a page into reading columns. Returns a 0-based band id per input word,
 // parallel to `words`; an all-zero result means one column.
 //
@@ -835,31 +869,7 @@ static std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &wor
 		}
 	}
 	if (fully_turned) {
-		std::vector<LayoutWord> reading = words;
-		for (auto &w : reading) {
-			const double x0 = w.x0, y0 = w.y0, x1 = w.x1, y1 = w.y1;
-			switch (rotation) {
-			case 1: // quarter turn: columns separate in y, lines stack in -x
-				w.x0 = y0;
-				w.x1 = y1;
-				w.y0 = -x1;
-				w.y1 = -x0;
-				break;
-			case 2: // upside down: both axes mirror
-				w.x0 = -x1;
-				w.x1 = -x0;
-				w.y0 = -y1;
-				w.y1 = -y0;
-				break;
-			default: // 270: columns separate in -y, lines stack in x
-				w.x0 = -y1;
-				w.x1 = -y0;
-				w.y0 = x0;
-				w.y1 = x1;
-				break;
-			}
-			w.rotation = 0;
-		}
+		std::vector<LayoutWord> reading = LayoutToReadingCoords(words, rotation);
 		// The recursive analysis runs in reading coordinates, so its band
 		// floor needs the reading width: the display height on a quarter
 		// turn (the page is that wide in the reading frame), the display
@@ -992,12 +1002,31 @@ static std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &wor
 
 // 1-based line ids in reading order: columns left to right, lines top to bottom
 // within a column. Parallel to `words`.
-static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, std::vector<int32_t> &bands,
+static std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<int32_t> &bands,
                                           const std::vector<std::pair<double, double>> &gutters,
                                           std::vector<bool> *spanning_lines) {
 	std::vector<int32_t> line_of(words.size(), 0);
 	if (words.empty()) {
 		return line_of;
+	}
+	// A fully turned page groups its lines in the frame it reads in, not the
+	// display frame: the bands already come from reading coordinates, but the
+	// grouping below ran on the display boxes, so a quarter-turned row split
+	// into one line per column while the upright page merged it
+	// (pdf_text_rotated_pages.test:106). Map the words first — rotation
+	// cleared, so the upright grouping applies — and the line ids still index
+	// the original words, as the bands do. Mixed-rotation pages are untouched:
+	// their turned words are margin stamps and axis labels, not the body.
+	int rotation = words.front().rotation & 3;
+	bool fully_turned = rotation != 0;
+	for (const auto &w : words) {
+		if ((w.rotation & 3) != rotation) {
+			fully_turned = false;
+			break;
+		}
+	}
+	if (fully_turned) {
+		words = LayoutToReadingCoords(words, rotation);
 	}
 	struct LineGroup {
 		std::vector<size_t> members;
