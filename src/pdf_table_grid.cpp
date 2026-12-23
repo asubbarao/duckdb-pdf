@@ -3,6 +3,8 @@
 #include "pdf_elements.hpp"
 #include "pdf_ruled_tables.hpp"
 
+#include <limits>
+
 namespace duckdb {
 namespace pdf {
 
@@ -382,6 +384,53 @@ static bool IsRunningText(const std::vector<std::vector<string>> &grid) {
 	return sentences * 100 > cells * 60;
 }
 
+// Bullets beside their items. A bullet from a symbol font can be any character, but it is
+// the same one each time.
+static bool IsBulletList(const std::vector<std::vector<string>> &grid) {
+	string bullet;
+	for (auto &row : grid) {
+		const auto &mark = row.front();
+		if (mark.empty()) {
+			continue;
+		}
+		if (Utf8CodepointCount(mark) != 1 || std::isalnum(static_cast<unsigned char>(mark[0])) ||
+		    (!bullet.empty() && mark != bullet)) {
+			return false;
+		}
+		bullet = mark;
+	}
+	return grid.front().size() == 2 && !bullet.empty();
+}
+
+// Prose beside a chart or a list lines up with it like a column. Most of its lines go on
+// with a sentence that began above, and reach the right edge, as descriptions do not.
+static bool HasProseColumn(const std::vector<std::vector<ProvCell>> &grid) {
+	for (size_t c = 0; c < grid.front().size(); c++) {
+		double left = std::numeric_limits<double>::max(), right = 0.0;
+		for (auto &row : grid) {
+			if (!row[c].text.empty()) {
+				left = std::min(left, row[c].xMin);
+				right = std::max(right, row[c].xMax);
+			}
+		}
+		size_t entries = 0, continued = 0, full = 0;
+		for (auto &row : grid) {
+			const auto &text = row[c].text;
+			if (text.empty()) {
+				continue;
+			}
+			entries++;
+			continued +=
+			    std::count(text.begin(), text.end(), ' ') >= 5 && std::islower(static_cast<unsigned char>(text[0]));
+			full += row[c].xMax > right - 0.1 * (right - left);
+		}
+		if (continued >= 3 && continued * 2 > entries && full * 3 > entries * 2) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // The labels of a drawing and the parts of a formula leave columns with one entry each.
 static bool HasStrayColumns(const std::vector<std::vector<string>> &grid) {
 	size_t stray = 0;
@@ -489,7 +538,8 @@ static bool PassesTabularGate(const std::vector<std::vector<string>> &grid,
 		return false;
 	}
 
-	if (HasStrayColumns(grid) || IsRunningText(grid) || IsTableOfContents(grid)) {
+	if (HasStrayColumns(grid) || IsRunningText(grid) || IsTableOfContents(grid) || IsBulletList(grid) ||
+	    HasProseColumn(*evidence)) {
 		return false;
 	}
 

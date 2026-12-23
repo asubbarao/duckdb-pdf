@@ -35,3 +35,9 @@ SELECT table_index, array_to_string(cells, '|') FROM read_pdf('test/data/horizon
 3	2 years|3,114|42 years|2,317
 3	3 years|3,124|43 years|2,327
 3	4 years|3,134|44 years|2,337
+
+# Neither bullets beside their items nor the numbers of a chart beside prose are a table.
+query I
+SELECT count() FROM read_pdf('test/data/horizontal_rules.pdf', grain := 'table') WHERE page >= 3;
+----
+0
