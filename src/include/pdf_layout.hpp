@@ -29,6 +29,9 @@ struct LayoutWord {
 	double font_size = 0.0; // 0 when unknown (OCR); only used to spot display type
 	// poppler text_box::rotation(): quarter turns, 0 for upright text. OCR words are 0.
 	int rotation = 0;
+	// Whether the page draws a space character right before or after the word.
+	bool space_drawn_before = false;
+	bool space_drawn_after = false;
 	string text;
 };
 
@@ -40,8 +43,11 @@ struct MergedTextBox {
 	string text;
 	string font_name;
 	double font_size = 0.0;
+	double baseline = 0.0; // with has_font only; see pdf_page::Word
 	bool has_font = false;
 	bool has_space_after = true;
+	bool space_drawn_before = false;
+	bool space_drawn_after = false;
 	int rotation = 0;
 };
 
@@ -53,6 +59,9 @@ struct MergedTextBox {
 double LayoutReadingKey(int rotation, double x0, double y0, double x1, double y1);
 
 double LayoutReadingKey(const LayoutWord &w);
+
+// Whether a space belongs between two neighbouring words of a line.
+bool LayoutSpaceBetween(const LayoutWord &word, const LayoutWord &next);
 
 // A word joins a line when it overlaps that line vertically by at least this
 // fraction of the shorter of the two heights.
@@ -114,6 +123,7 @@ string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, d
 
 // poppler text_list() -> the layout engine's word grain. Boxes that carry no
 // glyphs are dropped so they cannot anchor a phantom line.
+LayoutWord LayoutWordFromBox(const MergedTextBox &box);
 std::vector<LayoutWord> LayoutWordsFromBoxes(const std::vector<MergedTextBox> &boxes);
 
 string LayoutAwarePageText(const PdfPage &page, bool auto_layout, poppler::page::text_layout_enum layout,

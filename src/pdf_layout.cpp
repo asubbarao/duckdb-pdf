@@ -17,6 +17,19 @@ double LayoutReadingKey(int rotation, double x0, double y0, double x1, double y1
 	}
 }
 
+static double LayoutReadingEnd(const LayoutWord &w) {
+	switch (w.rotation & 3) {
+	case 0:
+		return w.x1;
+	case 1:
+		return w.y1;
+	case 2:
+		return -w.x0;
+	default:
+		return -w.y0;
+	}
+}
+
 double LayoutReadingKey(const LayoutWord &w) {
 	return LayoutReadingKey(w.rotation, w.x0, w.y0, w.x1, w.y1);
 }
@@ -44,7 +57,10 @@ std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes
 		current.has_font = true;
 		current.font_name = std::move(box.font_name);
 		current.font_size = box.font_size;
+		current.baseline = box.baseline;
 		current.has_space_after = box.has_space_after;
+		current.space_drawn_before = box.space_drawn_before;
+		current.space_drawn_after = box.space_drawn_after;
 		current.rotation = box.rotation;
 		if (!merged.empty()) {
 			auto &previous = merged.back();
@@ -60,6 +76,7 @@ std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes
 				previous.y0 = MinValue<double>(previous.y0, current.y0);
 				previous.x1 = MaxValue<double>(previous.x1, current.x1);
 				previous.y1 = MaxValue<double>(previous.y1, current.y1);
+				previous.space_drawn_after = current.space_drawn_after;
 				previous.has_space_after = current.has_space_after; // a word of three runs keeps merging
 				continue;
 			}
@@ -893,6 +910,23 @@ static size_t TrailingLineHyphenBytes(const string &line) {
 	return 0;
 }
 
+// A page that draws no space character leaves a gap where words part. Within a formula
+// the gaps are smaller: up to a sixth of the font size beside an operator or a comma,
+// and a hair after an index. Between words even a tightly set line keeps a fifth.
+static constexpr double LAYOUT_SPACE_MIN_GAP_RATIO = 0.15;
+
+bool LayoutSpaceBetween(const LayoutWord &word, const LayoutWord &next) {
+	if (word.rotation != next.rotation || word.font_size <= 0.0 || next.font_size <= 0.0) {
+		return true;
+	}
+	const double gap = LayoutReadingKey(next) - LayoutReadingEnd(word);
+	const double size = MaxValue(word.font_size, next.font_size);
+	if (gap > LAYOUT_SPACE_MIN_GAP_RATIO * size || gap < -0.5 * size) {
+		return true;
+	}
+	return word.space_drawn_after || next.space_drawn_before;
+}
+
 string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, double page_height) {
 	if (words.empty()) {
 		return string();
@@ -925,7 +959,7 @@ string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, d
 		}
 		string line;
 		for (size_t k = 0; k < idxs.size(); k++) {
-			if (k > 0) {
+			if (k > 0 && LayoutSpaceBetween(words[idxs[k - 1]], words[idxs[k]])) {
 				line += " ";
 			}
 			line += words[idxs[k]].text;
@@ -943,19 +977,57 @@ string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, d
 	return out;
 }
 
+// The height of a word's box comes from its font, and symbol fonts claim up to twice
+// their size, enough to reach the next line. Letters stand on the baseline, so their
+// height is known without the font's word for it.
+static constexpr double LAYOUT_GLYPH_ASCENT = 0.75;
+static constexpr double LAYOUT_GLYPH_DESCENT = 0.22;
+
+static void TrimToGlyphs(const MergedTextBox &box, LayoutWord &word) {
+	const double up = LAYOUT_GLYPH_ASCENT * box.font_size;
+	const double down = LAYOUT_GLYPH_DESCENT * box.font_size;
+	switch (box.rotation & 3) {
+	case 0:
+		word.y0 = box.baseline - up;
+		word.y1 = box.baseline + down;
+		break;
+	case 1:
+		word.x0 = box.baseline - down;
+		word.x1 = box.baseline + up;
+		break;
+	case 2:
+		word.y0 = box.baseline - down;
+		word.y1 = box.baseline + up;
+		break;
+	default:
+		word.x0 = box.baseline - up;
+		word.x1 = box.baseline + down;
+		break;
+	}
+}
+
+LayoutWord LayoutWordFromBox(const MergedTextBox &box) {
+	LayoutWord word;
+	word.x0 = box.x0;
+	word.y0 = box.y0;
+	word.x1 = box.x1;
+	word.y1 = box.y1;
+	if (box.has_font && box.font_size > 0.0) {
+		TrimToGlyphs(box, word);
+		word.font_size = box.font_size;
+	}
+	word.rotation = box.rotation;
+	word.space_drawn_before = box.space_drawn_before;
+	word.space_drawn_after = box.space_drawn_after;
+	word.text = box.text;
+	return word;
+}
+
 std::vector<LayoutWord> LayoutWordsFromBoxes(const std::vector<MergedTextBox> &boxes) {
 	std::vector<LayoutWord> words;
 	words.reserve(boxes.size());
-	for (const auto &b : boxes) {
-		LayoutWord w;
-		w.x0 = b.x0;
-		w.y0 = b.y0;
-		w.x1 = b.x1;
-		w.y1 = b.y1;
-		w.font_size = b.has_font ? b.font_size : 0.0;
-		w.rotation = b.rotation;
-		w.text = b.text;
-		words.push_back(std::move(w));
+	for (const auto &box : boxes) {
+		words.push_back(LayoutWordFromBox(box));
 	}
 	return words;
 }

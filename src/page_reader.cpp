@@ -12,7 +12,9 @@
 #include "XRef.h"
 #include "goo/GooString.h"
 
+#include <algorithm>
 #include <deque>
+#include <iterator>
 #include <optional>
 #include <set>
 #include <type_traits>
@@ -64,6 +66,49 @@ void ForEachWord(LIST &list, FUNCTION function) {
 		}
 	}
 }
+
+// Collects a page's words, and remembers which of the drawn characters were spaces:
+// Poppler ends a word at a space and then forgets it.
+class WordOutput : public TextOutputDev {
+public:
+	WordOutput()
+	    : TextOutputDev(nullptr, /*physLayout=*/false, /*fixedPitch=*/0, /*rawOrder=*/false, /*append=*/false) {
+	}
+
+	void drawChar(GfxState *state, double x, double y, double dx, double dy, double origin_x, double origin_y,
+	              CharCode code, int bytes, const Unicode *unicode, int length) override {
+		drawn.push_back({position, length == 1 && (unicode[0] == 0x20 || unicode[0] == 0xA0)});
+		position += bytes;
+		TextOutputDev::drawChar(state, x, y, dx, dy, origin_x, origin_y, code, bytes, unicode, length);
+	}
+	void incCharCount(int count) override {
+		position += count;
+		TextOutputDev::incCharCount(count);
+	}
+
+	// A character's position counts the bytes of text drawn before it, as TextWord does.
+	bool SpaceBefore(int character) const {
+		auto at = Find(character);
+		return at != drawn.begin() && at != drawn.end() && std::prev(at)->is_space;
+	}
+	bool SpaceAfter(int character) const {
+		auto at = Find(character);
+		return at != drawn.end() && std::next(at) != drawn.end() && std::next(at)->is_space;
+	}
+
+private:
+	struct DrawnCharacter {
+		int position;
+		bool is_space;
+	};
+	std::vector<DrawnCharacter>::const_iterator Find(int character) const {
+		auto at = std::lower_bound(drawn.begin(), drawn.end(), character,
+		                           [](const DrawnCharacter &c, int wanted) { return c.position < wanted; });
+		return at != drawn.end() && at->position == character ? at : drawn.end();
+	}
+	std::vector<DrawnCharacter> drawn; // by position
+	int position = 0;
+};
 
 } // namespace
 
@@ -169,7 +214,7 @@ std::vector<Word> PageReader::Words(int page_index) {
 	state->KeepFonts(page->getResourceDict());
 	// The same settings as poppler-cpp's page::text_list(): reading order, 72 dpi, no
 	// extra rotation.
-	TextOutputDev output(nullptr, /*physLayout=*/false, /*fixedPitch=*/0, /*rawOrder=*/false, /*append=*/false);
+	WordOutput output;
 	doc.displayPageSlice(&output, page_index + 1, 72, 72, /*rotate=*/0, /*useMediaBox=*/false, /*crop=*/false,
 	                     /*printing=*/false, -1, -1, -1, -1);
 	auto list = output.makeWordList();
@@ -181,8 +226,11 @@ std::vector<Word> PageReader::Words(int page_index) {
 		word.text = TakeText(source.getText());
 		source.getBBox(&word.x0, &word.y0, &word.x1, &word.y1);
 		word.font_size = source.getFontSize();
+		word.baseline = source.getBaseline();
 		word.rotation = source.getRotation();
 		word.has_space_after = source.hasSpaceAfter();
+		word.space_drawn_before = output.SpaceBefore(source.getCharPos());
+		word.space_drawn_after = output.SpaceAfter(source.getCharPos() + source.getCharLen());
 		if (source.getLength() > 0) {
 			if (const GooString *name = source.getFontName(0)) {
 				word.font_name = name->toStr();

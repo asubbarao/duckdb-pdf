@@ -368,17 +368,21 @@ static void ElemDemoteRunningHeaders(std::vector<PdfElementRow> &rows, const std
 // line's dominant font size.
 static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double page_width, double page_height) {
 	std::vector<LayoutWord> geom;
+	std::vector<LayoutWord> boxes; // the whole boxes, for the gaps between lines
 	geom.reserve(words.size());
+	boxes.reserve(words.size());
 	for (const auto &w : words) {
-		LayoutWord g;
-		g.x0 = w.x0;
-		g.y0 = w.y0;
-		g.x1 = w.x1;
-		g.y1 = w.y1;
-		g.font_size = w.has_size_signal ? w.size_signal : (w.has_font ? w.font_size : 0.0);
-		g.rotation = w.rotation;
-		g.text = w.text;
+		LayoutWord g = LayoutWordFromBox(w);
+		if (w.has_size_signal) {
+			g.font_size = w.size_signal;
+		}
+		LayoutWord box = g;
+		box.x0 = w.x0;
+		box.y0 = w.y0;
+		box.x1 = w.x1;
+		box.y1 = w.y1;
 		geom.push_back(std::move(g));
+		boxes.push_back(std::move(box));
 	}
 	std::vector<std::pair<double, double>> gutters;
 	auto bands = LayoutColumnBands(geom, page_width, page_height, &gutters);
@@ -394,7 +398,7 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 		}
 	}
 	const int rotation = LayoutPageRotation(geom);
-	const auto reading = rotation == 0 ? geom : LayoutToReadingCoords(geom, rotation);
+	const auto reading = rotation == 0 ? boxes : LayoutToReadingCoords(boxes, rotation);
 	std::vector<ElemLine> lines(static_cast<size_t>(line_count));
 	for (size_t li = 0; li < members.size(); li++) {
 		auto &idxs = members[li];
@@ -419,7 +423,7 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 				line.x1 = MaxValue<double>(line.x1, w.x1);
 				line.y1 = MaxValue<double>(line.y1, w.y1);
 			}
-			if (!line.text.empty()) {
+			if (k > 0 && LayoutSpaceBetween(geom[idxs[k - 1]], geom[idxs[k]])) {
 				line.text += " ";
 			}
 			line.text += w.text;
@@ -554,12 +558,14 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 		// median line height providing the page's body-size baseline.
 		words.reserve(ocr_boxes.size());
 		for (auto &b : ocr_boxes) {
-			ElemWord w;
-			w.text = std::move(b.text);
-			w.x0 = b.x0;
-			w.y0 = b.y0;
-			w.x1 = b.x1;
-			w.y1 = b.y1;
+			MergedTextBox box;
+			box.text = std::move(b.text);
+			box.x0 = b.x0;
+			box.y0 = b.y0;
+			box.x1 = b.x1;
+			box.y1 = b.y1;
+			box.space_drawn_after = true; // Tesseract splits words at spaces only
+			ElemWord w(std::move(box));
 			w.size_signal = b.y1 - b.y0;
 			w.has_size_signal = w.size_signal > 0.0;
 			words.push_back(std::move(w));
@@ -567,20 +573,10 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 	} else {
 		words.reserve(boxes.size());
 		for (auto &b : boxes) {
-			ElemWord w;
-			w.text = std::move(b.text);
-			w.x0 = b.x0;
-			w.y0 = b.y0;
-			w.x1 = b.x1;
-			w.y1 = b.y1;
-			w.rotation = b.rotation;
-			w.has_font = b.has_font;
-			w.font_name = b.has_font ? std::move(b.font_name) : string();
-			w.font_size = b.has_font ? b.font_size : 0.0;
-			if (w.has_font) {
-				ElemFontTally(out.font_sizes, w.font_size, Utf8CodepointCount(w.text));
+			if (b.has_font) {
+				ElemFontTally(out.font_sizes, b.font_size, Utf8CodepointCount(b.text));
 			}
-			words.push_back(std::move(w));
+			words.emplace_back(std::move(b));
 		}
 	}
 	if (!words.empty()) {

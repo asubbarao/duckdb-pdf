@@ -20,10 +20,10 @@ characters that match the hand-corrected text from
 
 | Tool | Median time | Accuracy |
 |---|---:|---:|
-| duckdb-pdf, 4 threads | 0.15 s (0.73 s before) | 0.901 |
+| duckdb-pdf, 4 threads | 0.15 s (0.73 s before) | 0.937 |
 | pypdfium2 | 0.18 s | 0.967 |
 | PyMuPDF | 0.20 s | 0.955 |
-| duckdb-pdf, 1 thread | 0.43 s (2.76 s before) | 0.901 |
+| duckdb-pdf, 1 thread | 0.43 s (2.76 s before) | 0.937 |
 | pdftotext | 0.78 s | 0.921 |
 | pypdf | 1.80 s | 0.952 |
 | pdfplumber | 11.03 s | 0.755 |
@@ -69,8 +69,8 @@ accurate than it should be. Accuracy comes next.
 
 | ID | Item | Why | Status |
 |---|---|---|---|
-| A1 | Do not insert a space where the PDF has none | 2,900 of the 14,200 wrong characters on GeoTopo are spaces inside `x1` or `R2`, set as subscripts | planned |
-| A2 | Keep two lines apart when a superscript stretches the first | Words of the next line are read into the middle of the line above | planned |
+| A1 | Do not insert a space where the PDF has none | 2,900 of the 14,200 wrong characters on GeoTopo are spaces inside `x1` or `R2`, set as subscripts | done (accuracy 0.901 to 0.937 with A2) |
+| A2 | Keep two lines apart when a superscript stretches the first | Words of the next line are read into the middle of the line above | done |
 | T1 | Read ruling lines the way they are painted | The current reader ignores saved graphics states, form XObjects, the crop box and page rotation, and counts clip paths as lines | planned |
 | T2 | One grid per table, not per page | All rules on a page are pooled, so two ruled tables on one page break each other | planned |
 | T3 | Fill spanning cells and split unruled rows inside ruled boxes | Common in government tables; costs both precision and recall | planned |

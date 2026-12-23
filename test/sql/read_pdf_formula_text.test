@@ -1,0 +1,32 @@
+# name: test/sql/read_pdf_formula_text.test
+# description: Text without space characters, indices and tall symbol fonts (test/data/gen_formula_text.py)
+# group: [sql]
+
+require pdf
+
+# No space inside f(x1,x2), none lost between words, and the tall symbol that ends the
+# first line does not pull the second line into it.
+query I
+SELECT text FROM read_pdf('test/data/formula_text.pdf', grain := 'line');
+----
+f(x1,x2) holds here A
+and there too
+kept apart
+
+query I
+SELECT array_to_string(string_split(text, chr(10))[1:3], ' | ') FROM read_pdf('test/data/formula_text.pdf');
+----
+f(x1,x2) holds here A | and there too | kept apart
+
+query I
+SELECT text FROM read_pdf('test/data/formula_text.pdf', grain := 'element');
+----
+f(x1,x2) holds here A and there too
+kept apart
+
+query II
+SELECT line, string_agg(word, ' ' ORDER BY x0) FROM read_pdf_words('test/data/formula_text.pdf') GROUP BY line ORDER BY line;
+----
+1	f(x1 ,x2 ) holds here A
+2	and there too
+3	kept apart

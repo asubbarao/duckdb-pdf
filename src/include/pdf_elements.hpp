@@ -2,6 +2,7 @@
 #pragma once
 
 #include "page_scan.hpp"
+#include "pdf_layout.hpp"
 
 namespace duckdb {
 namespace pdf {
@@ -25,14 +26,10 @@ bool ElemIsListMarkerLine(const string &line_text);
 // Unicode bullets become "- "; numbered markers keep their digits, ZWSP gone.
 string ElemMarkdownListLine(const string &plain);
 
-struct ElemWord {
-	double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
-	int rotation = 0;
-	string text;
-	string font_name;
-	double font_size = 0.0;
-	bool has_font = false;
-	double size_signal = 0.0;
+struct ElemWord : MergedTextBox {
+	explicit ElemWord(MergedTextBox box) : MergedTextBox(std::move(box)) {
+	}
+	double size_signal = 0.0; // OCR box height, standing in for the font size it lacks
 	bool has_size_signal = false;
 };
 

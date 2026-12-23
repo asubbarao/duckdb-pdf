@@ -25,8 +25,12 @@ struct Word {
 	std::string text;
 	std::string font_name;
 	double font_size = 0.0;
-	int rotation = 0; // quarter turns clockwise, 0 for upright text
-	bool has_space_after = true;
+	double baseline = 0.0;       // y of the baseline; its x for quarter-turned text
+	int rotation = 0;            // quarter turns clockwise, 0 for upright text
+	bool has_space_after = true; // Poppler's guess from the distance to the next word
+	// Whether the page draws a space character right before or after the word.
+	bool space_drawn_before = false;
+	bool space_drawn_after = false;
 };
 
 // Opens the document at the first call. One thread at a time may use a
