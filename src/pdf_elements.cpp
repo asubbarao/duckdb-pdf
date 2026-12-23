@@ -560,7 +560,7 @@ struct ElemTableSide {
 	double alphabetic = 0.0; // share of its words
 };
 
-static ElemTableSide ElemReadTableSide(const std::vector<MergedTextBox> &boxes, const PageTable &table, double from,
+static ElemTableSide ElemReadTableSide(const std::vector<pdf_page::Word> &boxes, const PageTable &table, double from,
                                        double to) {
 	std::vector<LayoutWord> words;
 	size_t alphabetic = 0;
@@ -583,7 +583,7 @@ static ElemTableSide ElemReadTableSide(const std::vector<MergedTextBox> &boxes, 
 }
 
 // Lines of two reading columns stand beside each other like the cells of a table.
-static bool ElemIsTextInColumns(const std::vector<MergedTextBox> &boxes, const PageTable &table,
+static bool ElemIsTextInColumns(const std::vector<pdf_page::Word> &boxes, const PageTable &table,
                                 const std::vector<std::pair<double, double>> &gutters) {
 	for (auto &gutter : gutters) {
 		const double middle = 0.5 * (gutter.first + gutter.second);
@@ -622,7 +622,7 @@ static bool ElemIsClearTable(const PageTable &table) {
 
 // Frames around the links of a paragraph look like a small ruled table, but the lines run
 // on across its border.
-static bool ElemCutsLines(const std::vector<MergedTextBox> &boxes, const PageTable &table) {
+static bool ElemCutsLines(const std::vector<pdf_page::Word> &boxes, const PageTable &table) {
 	size_t cuts = 0;
 	for (size_t i = 1; i < boxes.size(); i++) {
 		const auto &a = boxes[i - 1], &b = boxes[i];
@@ -636,7 +636,7 @@ static bool ElemCutsLines(const std::vector<MergedTextBox> &boxes, const PageTab
 
 // The tables of a page of running text. Reading columns are searched one by one, unless a
 // table goes across them.
-static std::vector<PageTable> ElemFindTables(const std::vector<MergedTextBox> &boxes,
+static std::vector<PageTable> ElemFindTables(const std::vector<pdf_page::Word> &boxes,
                                              const std::vector<pdf_page::Rule> &rules, double page_width,
                                              double page_height) {
 	std::vector<PageTable> tables;
@@ -648,7 +648,7 @@ static std::vector<PageTable> ElemFindTables(const std::vector<MergedTextBox> &b
 		}
 	}
 	for (int32_t band = 0; !gutters.empty() && band <= static_cast<int32_t>(gutters.size()); band++) {
-		std::vector<MergedTextBox> column;
+		std::vector<pdf_page::Word> column;
 		for (size_t i = 0; i < boxes.size(); i++) {
 			auto &box = boxes[i];
 			if (bands[i] == band && std::none_of(tables.begin(), tables.end(), [&](const PageTable &table) {
@@ -673,7 +673,7 @@ static std::vector<PageTable> ElemTakeOutTables(std::vector<ElemWord> &words, co
 	if (std::all_of(words.begin(), words.end(), [](const ElemWord &w) { return w.rotation != 0; })) {
 		return {};
 	}
-	const std::vector<MergedTextBox> boxes(words.begin(), words.end());
+	const std::vector<pdf_page::Word> boxes(words.begin(), words.end());
 	auto tables = ElemFindTables(boxes, rules, page_width, page_height);
 	for (size_t t = 0; t < tables.size(); t++) {
 		auto &table = tables[t];
@@ -681,7 +681,7 @@ static std::vector<PageTable> ElemTakeOutTables(std::vector<ElemWord> &words, co
 		    std::remove_if(words.begin(), words.end(),
 		                   [&](const ElemWord &w) { return w.table < 0 && table.Contains(w.x0, w.y0, w.x1, w.y1); }),
 		    words.end());
-		MergedTextBox box;
+		pdf_page::Word box;
 		box.x0 = table.x0;
 		box.y0 = table.y0;
 		box.x1 = table.x1;
@@ -697,8 +697,8 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 	auto dimensions = PageDisplayDimensions(*page);
 	out.page_number = page_idx + 1;
 	out.height = dimensions.second;
-	std::vector<MergedTextBox> boxes;
-	std::vector<OcrWord> ocr_boxes;
+	std::vector<pdf_page::Word> boxes;
+	std::vector<pdf_ocr::Word> ocr_boxes;
 	out.is_ocr = LoadWordsForPage(page, opt, boxes, ocr_boxes);
 	std::vector<ElemWord> words;
 	if (out.is_ocr) {
@@ -706,7 +706,7 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 		// median line height providing the page's body-size baseline.
 		words.reserve(ocr_boxes.size());
 		for (auto &b : ocr_boxes) {
-			MergedTextBox box;
+			pdf_page::Word box;
 			box.text = std::move(b.text);
 			box.x0 = b.x0;
 			box.y0 = b.y0;

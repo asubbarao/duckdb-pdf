@@ -47,8 +47,8 @@ struct ReadPdfWordsScan : public PdfPageScan {
 };
 
 struct ReadPdfWordsLane : public PdfPageLane {
-	std::vector<MergedTextBox> boxes;
-	std::vector<OcrWord> ocr_boxes;
+	std::vector<pdf_page::Word> boxes;
+	std::vector<pdf_ocr::Word> ocr_boxes;
 	bool page_is_ocr = false;
 	// Parallel to boxes or ocr_boxes, whichever holds the page's words.
 	std::vector<int32_t> line_ids;
@@ -92,7 +92,7 @@ static WordGrouping GroupLayoutWords(const std::vector<LayoutWord> &words, const
 	return out;
 }
 
-static WordGrouping GroupWordsNative(const std::vector<MergedTextBox> &boxes, double page_width, double page_height) {
+static WordGrouping GroupWordsNative(const std::vector<pdf_page::Word> &boxes, double page_width, double page_height) {
 	auto words = LayoutWordsFromBoxes(boxes);
 	std::vector<size_t> origin;
 	origin.reserve(boxes.size());
@@ -102,7 +102,7 @@ static WordGrouping GroupWordsNative(const std::vector<MergedTextBox> &boxes, do
 	return GroupLayoutWords(words, origin, boxes.size(), page_width, page_height);
 }
 
-static WordGrouping GroupWordsOcr(const std::vector<OcrWord> &ocr, double page_width, double page_height) {
+static WordGrouping GroupWordsOcr(const std::vector<pdf_ocr::Word> &ocr, double page_width, double page_height) {
 	std::vector<LayoutWord> words;
 	std::vector<size_t> origin;
 	words.reserve(ocr.size());
@@ -111,14 +111,7 @@ static WordGrouping GroupWordsOcr(const std::vector<OcrWord> &ocr, double page_w
 		if (!pdf_ocr::HasGlyphs(ocr[i].text)) {
 			continue;
 		}
-		LayoutWord w;
-		w.x0 = ocr[i].x0;
-		w.y0 = ocr[i].y0;
-		w.x1 = ocr[i].x1;
-		w.y1 = ocr[i].y1;
-		w.font_size = 0.0; // OCR reports no font; every word votes on the gutters
-		w.text = ocr[i].text;
-		words.push_back(std::move(w));
+		words.push_back(LayoutWordFromOcr(ocr[i]));
 		origin.push_back(i);
 	}
 	return GroupLayoutWords(words, origin, ocr.size(), page_width, page_height);

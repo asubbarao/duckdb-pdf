@@ -34,8 +34,8 @@ bool ElemIsListMarkerLine(const string &line_text);
 // Unicode bullets become "- "; numbered markers keep their digits, ZWSP gone.
 string ElemMarkdownListLine(const string &plain);
 
-struct ElemWord : MergedTextBox {
-	explicit ElemWord(MergedTextBox box) : MergedTextBox(std::move(box)) {
+struct ElemWord : pdf_page::Word {
+	explicit ElemWord(pdf_page::Word box) : pdf_page::Word(std::move(box)) {
 	}
 	double size_signal = 0.0; // OCR box height, standing in for the font size it lacks
 	bool has_size_signal = false;

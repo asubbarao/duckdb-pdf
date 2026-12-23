@@ -95,7 +95,7 @@ back, so a gain has to show on files nobody tuned against.
 |---|---|---|---|
 | R1 | Split `src/pdf_extension.cpp` into modules | 11,600 lines in one file; any edit recompiled all of it | done |
 | R2 | One page scan for every text grain (`src/page_scan.cpp`) | Each grain had its own copy of the open, scan and state code | done |
-| R3 | One word type | The same box exists as six structs, converted field by field | planned |
+| R3 | One word type | The same box existed as six structs, converted field by field. Three are left, each with a reason: a word of the PDF, a word OCR read, and a word as the layout and table code places it. Output is the same on 237 PDFs | done |
 | R4 | Markdown from the shared layout and table code | It is a separate 430-line engine that takes no BLOB, password or page range | done (five-word runs in order 0.736 to 0.875, table F1 0.480 to 0.920; pymupdf4llm 0.808 and 0.899) |
 | R5 | Remove stale files and names | `pr.md` described a merged pull request and is gone; some errors still name retired functions | done |
 | R6 | Build without downloading from gitlab.freedesktop.org | Poppler and FreeType come from there, and it answers 429 (too many requests) to GitHub's machines now and then, which fails a build that has nothing wrong | planned |
