@@ -16,9 +16,6 @@ bool RenderTesseractPdf(tesseract::TessBaseAPI &api, const std::string &output_b
 	if (!renderer.BeginDocument("DuckDB PDF OCR")) {
 		return false;
 	}
-	if (api.Recognize(0) != 0) {
-		return false;
-	}
 	if (!renderer.AddImage(&api)) {
 		return false;
 	}

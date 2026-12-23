@@ -48,9 +48,9 @@ struct ReadPdfWordsScan : public PdfPageScan {
 
 struct ReadPdfWordsLane : public PdfPageLane {
 	std::vector<pdf_page::Word> boxes;
-	std::vector<pdf_ocr::Word> ocr_boxes;
+	pdf_ocr::WordsResult ocr;
 	bool page_is_ocr = false;
-	// Parallel to boxes or ocr_boxes, whichever holds the page's words.
+	// Parallel to boxes or ocr.words, whichever holds the page's words.
 	std::vector<int32_t> line_ids;
 	std::vector<int32_t> column_ids;
 	double page_width = 0.0;
@@ -59,7 +59,7 @@ struct ReadPdfWordsLane : public PdfPageLane {
 	idx_t word_idx = 0;
 
 	idx_t WordCount() const {
-		return page_is_ocr ? ocr_boxes.size() : boxes.size();
+		return page_is_ocr ? ocr.words.size() : boxes.size();
 	}
 };
 
@@ -102,26 +102,29 @@ static WordGrouping GroupWordsNative(const std::vector<pdf_page::Word> &boxes, d
 	return GroupLayoutWords(words, origin, boxes.size(), page_width, page_height);
 }
 
-static WordGrouping GroupWordsOcr(const std::vector<pdf_ocr::Word> &ocr, double page_width, double page_height) {
+static WordGrouping GroupWordsOcr(const pdf_ocr::WordsResult &ocr, double page_width, double page_height) {
 	std::vector<LayoutWord> words;
 	std::vector<size_t> origin;
-	words.reserve(ocr.size());
-	origin.reserve(ocr.size());
-	for (size_t i = 0; i < ocr.size(); i++) {
-		if (!pdf_ocr::HasGlyphs(ocr[i].text)) {
+	words.reserve(ocr.words.size());
+	origin.reserve(ocr.words.size());
+	for (size_t i = 0; i < ocr.words.size(); i++) {
+		if (!pdf_ocr::HasGlyphs(ocr.words[i].text)) {
 			continue;
 		}
-		words.push_back(LayoutWordFromOcr(ocr[i]));
+		words.push_back(LayoutWordFromOcr(ocr.words[i]));
 		origin.push_back(i);
 	}
-	return GroupLayoutWords(words, origin, ocr.size(), page_width, page_height);
+	if (ocr.rotation % 180 != 0) {
+		std::swap(page_width, page_height); // the lines of a sideways scan run along its height
+	}
+	return GroupLayoutWords(words, origin, ocr.words.size(), page_width, page_height);
 }
 
 static void WordsLoadPage(const ReadPdfWordsScan &g, const PdfOptions &opt, ReadPdfWordsLane &lane) {
 	PopplerDocGuard poppler_guard;
 	lane.word_idx = 0;
 	lane.boxes.clear();
-	lane.ocr_boxes.clear();
+	lane.ocr.words.clear();
 	lane.page_is_ocr = false;
 	if (!lane.page) {
 		return;
@@ -129,9 +132,9 @@ static void WordsLoadPage(const ReadPdfWordsScan &g, const PdfOptions &opt, Read
 	// Dimensions and word boxes both follow the rotated display page.
 	std::tie(lane.page_width, lane.page_height) = PageDisplayDimensions(*lane.page);
 	lane.page_label = g.needs_label ? PdfPageLabel(g, lane.page) : string();
-	lane.page_is_ocr = LoadWordsForPage(lane.page, opt, lane.boxes, lane.ocr_boxes);
+	lane.page_is_ocr = LoadWordsForPage(lane.page, opt, lane.boxes, lane.ocr);
 	if (g.needs_grouping) {
-		auto grouping = lane.page_is_ocr ? GroupWordsOcr(lane.ocr_boxes, lane.page_width, lane.page_height)
+		auto grouping = lane.page_is_ocr ? GroupWordsOcr(lane.ocr, lane.page_width, lane.page_height)
 		                                 : GroupWordsNative(lane.boxes, lane.page_width, lane.page_height);
 		lane.line_ids = std::move(grouping.line);
 		lane.column_ids = std::move(grouping.column);
@@ -152,7 +155,7 @@ static unique_ptr<GlobalTableFunctionState> ReadPdfWordsInit(ClientContext &cont
 static void WordsWriteColumn(const ReadPdfWordsScan &g, const ReadPdfWordsLane &lane, column_t column, Vector &out,
                              idx_t row, idx_t word) {
 	const auto *native = lane.page_is_ocr ? nullptr : &lane.boxes[word];
-	const auto *ocr = lane.page_is_ocr ? &lane.ocr_boxes[word] : nullptr;
+	const auto *ocr = lane.page_is_ocr ? &lane.ocr.words[word] : nullptr;
 	switch (column) {
 	case 0:
 		return OutString(out, row, g.Path());
@@ -201,7 +204,7 @@ static void ReadPdfWordsDecode(ClientContext &context, TableFunctionInput &data_
 			context.BlockingInterruptCheck();
 			if (!lane.NextPage(g)) {
 				lane.boxes.clear();
-				lane.ocr_boxes.clear();
+				lane.ocr.words.clear();
 				break;
 			}
 			WordsLoadPage(g, bind.opt, lane);

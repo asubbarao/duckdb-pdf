@@ -57,12 +57,12 @@ static std::vector<LayoutWord> TableWordsFromOcr(const std::vector<pdf_ocr::Word
 static std::vector<LayoutWord> TableWords(const PdfPage &page, const PdfOptions &opt) {
 	if (opt.force_ocr) {
 		// Prefer OCR; fall back to native when the raster is blank.
-		auto words = TableWordsFromOcr(OcrPageWords(page.get(), opt, /*best_effort=*/true));
+		auto words = TableWordsFromOcr(OcrPageWords(page.get(), opt, /*best_effort=*/true).words);
 		return words.empty() ? TableWordsFromBoxes(MergeSpacelessBoxes(page.Words())) : words;
 	}
 	std::vector<pdf_page::Word> boxes;
-	std::vector<pdf_ocr::Word> ocr_boxes;
-	return LoadWordsForPage(page, opt, boxes, ocr_boxes) ? TableWordsFromOcr(ocr_boxes) : TableWordsFromBoxes(boxes);
+	pdf_ocr::WordsResult ocr;
+	return LoadWordsForPage(page, opt, boxes, ocr) ? TableWordsFromOcr(ocr.words) : TableWordsFromBoxes(boxes);
 }
 
 static void ReadPdfTablesDecode(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {

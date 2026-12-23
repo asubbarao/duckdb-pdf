@@ -1258,10 +1258,10 @@ LayoutWord LayoutWordFromBox(const pdf_page::Word &box) {
 
 LayoutWord LayoutWordFromOcr(const pdf_ocr::Word &read) {
 	LayoutWord word;
-	word.x0 = read.x0;
-	word.y0 = read.y0;
-	word.x1 = read.x1;
-	word.y1 = read.y1;
+	word.x0 = read.upright.x0;
+	word.y0 = read.upright.y0;
+	word.x1 = read.upright.x1;
+	word.y1 = read.upright.y1;
 	word.text = read.text;
 	return word;
 }

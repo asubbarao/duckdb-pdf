@@ -355,13 +355,28 @@ void ClearPaper(Pix *grey, Pix *ink, int dpi) {
 	pixDestroy(&letters);
 }
 
+// Clockwise degrees that straighten a slightly tilted grey scan, or 0 when it is
+// straight or no lines of text show which way it leans.
+double FindTilt(Pix *grey) {
+	Pix *ink = pixThresholdToBinary(grey, 130);
+	l_float32 angle = 0.0f;
+	l_float32 conf = 0.0f;
+	const bool found = ink && pixFindSkewSweepAndSearch(ink, &angle, &conf, 4, 2, 7.0f, 1.0f, 0.01f) == 0 &&
+	                   conf > 0.0f && fabsf(angle) > 0.3f;
+	pixDestroy(&ink);
+	return found ? angle : 0.0;
+}
+
+constexpr double RADIANS = 3.14159265358979323846 / 180.0;
+
 // Conservative OCR preprocessing pipeline. Every leptonica call is null-guarded;
 // on any failure we return the best Pix produced so far (or nullptr).
 //   1. grayscale
-//   2. deskew (if |angle| > 0.3°)
+//   2. deskew (if |angle| > 0.3°), on a canvas large enough to keep the corners;
+//      `straightened` receives the clockwise degrees
 //   3. optional halftone smoothing
 //   4. clear the paper between the letters (see ClearPaper)
-Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, bool deskew = true) {
+Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, bool deskew = true, double *straightened = nullptr) {
 	if (!pixs) {
 		return nullptr;
 	}
@@ -384,20 +399,16 @@ Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, bool deskew = true) 
 		return nullptr;
 	}
 
-	Pix *pixskew = deskew ? pixThresholdToBinary(pixg, 130) : nullptr;
-	if (pixskew) {
-		l_float32 angle = 0.0f;
-		l_float32 conf = 0.0f;
-		if (pixFindSkewSweepAndSearch(pixskew, &angle, &conf, 4, 2, 7.0f, 1.0f, 0.01f) == 0 && conf > 0.0f &&
-		    fabsf(angle) > 0.3f) {
-			const l_float32 kDeg2Rad = 3.14159265358979323846f / 180.0f;
-			Pix *pixr = pixRotate(pixg, angle * kDeg2Rad, L_ROTATE_AREA_MAP, L_BRING_IN_WHITE, 0, 0);
-			if (pixr) {
-				pixDestroy(&pixg);
-				pixg = pixr;
+	const double tilt = deskew ? FindTilt(pixg) : 0.0;
+	if (tilt != 0.0) {
+		Pix *pixr = pixRotate(pixg, static_cast<l_float32>(tilt * RADIANS), L_ROTATE_AREA_MAP, L_BRING_IN_WHITE, w, h);
+		if (pixr) {
+			pixDestroy(&pixg);
+			pixg = pixr;
+			if (straightened) {
+				*straightened = tilt;
 			}
 		}
-		pixDestroy(&pixskew);
 	}
 
 	// Smooth the halftone screen before adaptive thresholding. A block convolution
@@ -717,6 +728,93 @@ void UnturnBox(int degrees, int width, int height, int &left, int &top, int &rig
 	}
 }
 
+// Tesseract reads the lines of some sideways scans where they stand, without a turn.
+// Returns the clockwise degrees that would set most of the words it read upright.
+int TurnOfWords(tesseract::ResultIterator &words) {
+	int upright_after[4] = {0, 0, 0, 0}; // by quarter turns
+	do {
+		if (words.Empty(tesseract::RIL_WORD)) {
+			continue;
+		}
+		tesseract::Orientation orientation;
+		tesseract::WritingDirection direction;
+		tesseract::TextlineOrder order;
+		float deskew = 0.0f;
+		words.Orientation(&orientation, &direction, &order, &deskew);
+		// Lines that run down the page are reported as upright vertical writing.
+		const int down = direction == tesseract::WRITING_DIRECTION_TOP_TO_BOTTOM ? 1 : 0;
+		upright_after[(8 - static_cast<int>(orientation) - down) % 4]++;
+	} while (words.Next(tesseract::RIL_WORD));
+	words.Begin();
+	return 90 * static_cast<int>(std::max_element(upright_after, upright_after + 4) - upright_after);
+}
+
+// How the image Tesseract read was made from the page: straightened by `tilt`
+// degrees on a larger canvas, then turned by `turn`. The words in it stand upright
+// after another turn by `lean`.
+struct ReadFrame {
+	int width = 0; // of the page image
+	int height = 0;
+	int straight_width = 0; // of the straightened image, before the turn
+	int straight_height = 0;
+	double tilt = 0.0;
+	int turn = 0;
+	int lean = 0;
+
+	// A box Tesseract measured, on the page as it was scanned. That of a tilted word
+	// is the upright box around it.
+	Box OnPage(int left, int top, int right, int bottom) const {
+		UnturnBox(turn, straight_width, straight_height, left, top, right, bottom);
+		if (tilt == 0.0) {
+			return Box {double(left), double(top), double(right), double(bottom)};
+		}
+		const double c = std::cos(tilt * RADIANS), s = std::sin(tilt * RADIANS);
+		const double dx = 0.5 * (left + right - straight_width), dy = 0.5 * (top + bottom - straight_height);
+		const double x = 0.5 * width + dx * c + dy * s, y = 0.5 * height + dy * c - dx * s;
+		const double half_width = 0.5 * ((right - left) * c + (bottom - top) * std::fabs(s));
+		const double half_height = 0.5 * ((bottom - top) * c + (right - left) * std::fabs(s));
+		return Box {std::max(0.0, x - half_width), std::max(0.0, y - half_height),
+		            std::min(double(width), x + half_width), std::min(double(height), y + half_height)};
+	}
+
+	// The same box on the upright page, without the margin the larger canvas added.
+	Box Upright(int left, int top, int right, int bottom) const {
+		const bool sideways = (turn + lean) % 180 != 0;
+		// Turning forwards is undoing the rest of a full turn.
+		UnturnBox((360 - lean) % 360, sideways ? straight_height : straight_width,
+		          sideways ? straight_width : straight_height, left, top, right, bottom);
+		const double dx = 0.5 * (straight_width - width), dy = 0.5 * (straight_height - height);
+		const double x = sideways ? dy : dx, y = sideways ? dx : dy;
+		return Box {left - x, top - y, right - x, bottom - y};
+	}
+};
+
+// Vision reads a tilted page as it is. Turn the middle of each word's box about the
+// middle of the page, and take off what the tilt added to its width and height.
+void StraightenWords(std::vector<Word> &words, const unsigned char *data, int width, int height, int bytes_per_row,
+                     ImageFormat format, int dpi) {
+	Pix *page = BufferToPix(data, width, height, bytes_per_row, format);
+	Pix *grey = page ? pixConvertRGBToGray(page, 0.0f, 0.0f, 0.0f) : nullptr;
+	const double tilt = grey ? FindTilt(grey) : 0.0;
+	pixDestroy(&grey);
+	pixDestroy(&page);
+	if (tilt == 0.0) {
+		return;
+	}
+	const double c = std::cos(tilt * RADIANS), s = std::sin(tilt * RADIANS);
+	const double middle_x = width * 36.0 / dpi, middle_y = height * 36.0 / dpi;
+	for (auto &word : words) {
+		const double w = word.x1 - word.x0, h = word.y1 - word.y0;
+		const double narrow = c * c - s * s;
+		const double straight_w = std::max(0.5 * w, (w * c - h * std::fabs(s)) / narrow);
+		const double straight_h = std::max(0.3 * h, (h * c - w * std::fabs(s)) / narrow);
+		// y goes up here, so a clockwise turn has the signs of a turn by -tilt.
+		const double dx = 0.5 * (word.x0 + word.x1) - middle_x, dy = 0.5 * (word.y0 + word.y1) - middle_y;
+		const double x = middle_x + dx * c + dy * s, y = middle_y + dy * c - dx * s;
+		word.upright = Box {x - 0.5 * straight_w, y - 0.5 * straight_h, x + 0.5 * straight_w, y + 0.5 * straight_h};
+	}
+}
+
 // Returns the clockwise degrees of the better turn (0 when none was better)
 // and leaves that image set on the API; `processed` then owns it. Whenever the
 // page was re-read (confidence below the bar) the API holds a fresh image with
@@ -761,13 +859,13 @@ int RereadAtOtherQuarterTurns(tesseract::TessBaseAPI &api, Pix *&processed, int 
 
 void SetOcrImage(tesseract::TessBaseAPI &api, const unsigned char *data, int width, int height, int bytes_per_row,
                  ImageFormat format, int dpi, bool preprocess, double smooth, Pix *&base, Pix *&processed,
-                 bool deskew = true) {
+                 bool deskew = true, double *straightened = nullptr) {
 	if (smooth < 0.0 || smooth > 50.0) {
 		throw std::runtime_error(
 		    "ocr_smooth must be between 0 and 50 (tenths of a pixel at 300 DPI; maximum 5 pixels)");
 	}
 	base = preprocess ? BufferToPix(data, width, height, bytes_per_row, format) : nullptr;
-	processed = base ? PreprocessPixForOcr(base, dpi, smooth, deskew) : nullptr;
+	processed = base ? PreprocessPixForOcr(base, dpi, smooth, deskew, straightened) : nullptr;
 	Pix *use = processed ? processed : base;
 	if (use) {
 		api.SetImage(use);
@@ -856,8 +954,13 @@ WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int he
 
 	Pix *base = nullptr;
 	Pix *processed = nullptr;
+	ReadFrame frame;
 	SetOcrImage(api, data, width, height, bytes_per_row, format, opt.dpi, opt.preprocess, opt.smooth, base, processed,
-	            false);
+	            true, &frame.tilt);
+	frame.width = width;
+	frame.height = height;
+	frame.straight_width = processed ? pixGetWidth(processed) : width;
+	frame.straight_height = processed ? pixGetHeight(processed) : height;
 
 	int rec = api.Recognize(0);
 	if (rec != 0) {
@@ -867,7 +970,7 @@ WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int he
 	}
 	out.confidence = api.MeanTextConf();
 	if (out.confidence < ORIENTATION_RETRY_BELOW_CONFIDENCE && processed) {
-		out.rotation = RereadAtOtherQuarterTurns(api, processed, out.confidence);
+		frame.turn = RereadAtOtherQuarterTurns(api, processed, out.confidence);
 		if (api.Recognize(0) != 0) {
 			api.Clear();
 			DestroyPixPair(processed, base);
@@ -878,6 +981,8 @@ WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int he
 	const double dpi = static_cast<double>(opt.dpi > 0 ? opt.dpi : 300);
 	tesseract::ResultIterator *ri = api.GetIterator();
 	if (ri) {
+		frame.lean = TurnOfWords(*ri);
+		out.rotation = (frame.turn + frame.lean) % 360;
 		do {
 			if (ri->Empty(tesseract::RIL_WORD)) {
 				continue;
@@ -889,18 +994,21 @@ WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int he
 			float conf = ri->Confidence(tesseract::RIL_WORD);
 			int left = 0, top = 0, right = 0, bottom = 0;
 			ri->BoundingBox(tesseract::RIL_WORD, &left, &top, &right, &bottom);
-			// Boxes read on a turned image go back to the page as rendered, so a
-			// word box still marks the same spot on the page (citations, redaction,
-			// searchable-PDF text) whichever way the scan was fed.
-			UnturnBox(out.rotation, width, height, left, top, right, bottom);
+			// Boxes read on a straightened or turned image go back to the page as
+			// rendered, so a word box still marks the same spot on the page
+			// (citations, redaction) whichever way the scan was fed.
+			const Box page = frame.OnPage(left, top, right, bottom);
+			const Box upright = frame.Upright(left, top, right, bottom);
 			Word w;
 			w.text = std::string(word_text);
 			delete[] word_text;
 			// Convert tesseract top-left pixel coords → PDF points, origin bottom-left.
-			w.x0 = left * 72.0 / dpi;
-			w.x1 = right * 72.0 / dpi;
-			w.y0 = (height - bottom) * 72.0 / dpi;
-			w.y1 = (height - top) * 72.0 / dpi;
+			w.x0 = page.x0 * 72.0 / dpi;
+			w.x1 = page.x1 * 72.0 / dpi;
+			w.y0 = (height - page.y1) * 72.0 / dpi;
+			w.y1 = (height - page.y0) * 72.0 / dpi;
+			w.upright = Box {upright.x0 * 72.0 / dpi, (height - upright.y1) * 72.0 / dpi, upright.x1 * 72.0 / dpi,
+			                 (height - upright.y0) * 72.0 / dpi};
 			w.confidence = conf;
 			if (HasGlyphs(w.text)) {
 				out.words.push_back(std::move(w));
@@ -994,13 +1102,21 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 			w.y0 = 0;
 			w.x1 = width * 72.0 / (opt.dpi > 0 ? opt.dpi : 300);
 			w.y1 = height * 72.0 / (opt.dpi > 0 ? opt.dpi : 300);
+			w.upright = Box {w.x0, w.y0, w.x1, w.y1};
 			w.confidence = static_cast<float>(tr.confidence);
 			wr.words.push_back(std::move(w));
 		}
 		return wr;
 	}
 	if (opt.backend == Backend::Vision) {
-		return RecognizeVisionWords(data, width, height, bytes_per_row, format, opt);
+		auto read = RecognizeVisionWords(data, width, height, bytes_per_row, format, opt);
+		for (auto &word : read.words) {
+			word.upright = Box {word.x0, word.y0, word.x1, word.y1};
+		}
+		if (opt.preprocess && !read.words.empty()) {
+			StraightenWords(read.words, data, width, height, bytes_per_row, format, opt.dpi > 0 ? opt.dpi : 300);
+		}
+		return read;
 	}
 	return RecognizeTesseractWords(data, width, height, bytes_per_row, format, opt);
 }
@@ -1026,7 +1142,12 @@ PdfResult RenderSearchablePdf(const unsigned char *data, int width, int height, 
 	Pix *processed = nullptr;
 	SetOcrImage(api, data, width, height, bytes_per_row, format, opt.dpi, opt.preprocess, opt.smooth, base, processed,
 	            false);
-	const bool rendered = RenderTesseractPdf(api, output_base, datadir);
+	bool rendered = api.Recognize(0) == 0;
+	if (rendered && api.MeanTextConf() < ORIENTATION_RETRY_BELOW_CONFIDENCE && processed) {
+		out.rotation = RereadAtOtherQuarterTurns(api, processed, api.MeanTextConf());
+		rendered = api.Recognize(0) == 0;
+	}
+	rendered = rendered && RenderTesseractPdf(api, output_base, datadir);
 	if (!rendered) {
 		api.Clear();
 		DestroyPixPair(processed, base);

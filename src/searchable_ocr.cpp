@@ -74,7 +74,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 		throw InvalidInputException("pdf_ocr: the searchable-PDF renderer requires ocr_backend := 'tesseract'");
 	}
 
-	std::vector<string> layers(static_cast<size_t>(doc->pages()));
+	std::vector<pdf_qpdf::TextLayer> layers(static_cast<size_t>(doc->pages()));
 	std::vector<TempFileGuard> temp_files;
 	rows.reserve(static_cast<size_t>(doc->pages()));
 	for (int page_idx = 0; page_idx < doc->pages(); page_idx++) {
@@ -161,7 +161,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 		row.mean_confidence = chosen.confidence;
 		row.has_confidence = true;
 		row.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-		layers[static_cast<size_t>(page_idx)] = chosen_path;
+		layers[static_cast<size_t>(page_idx)] = {chosen_path, chosen.rotation};
 		rows.push_back(row);
 	}
 

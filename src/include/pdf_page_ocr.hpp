@@ -50,7 +50,7 @@ size_t ReadableGlyphCount(const string &s);
 // read_pdf_words and read_pdf(grain := 'element') must make the same OCR/native choice
 // for a page so their text and geometry cannot drift apart.
 bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<pdf_page::Word> &boxes,
-                      std::vector<pdf_ocr::Word> &ocr_boxes);
+                      pdf_ocr::WordsResult &ocr);
 
 template <class Result, class Recognize>
 std::pair<Result, int32_t> OcrAtCandidateDpis(const PdfOptions &po, Recognize recognize) {
@@ -81,7 +81,7 @@ double LayerAgreement(const string &layer, const string &ocr);
 // Word-level OCR with the same preprocessing + confidence-retry semantics as
 // OcrPage. On retry the higher-confidence pass wins, so the returned words carry
 // the confidences of whichever attempt was kept.
-std::vector<pdf_ocr::Word> OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort);
+pdf_ocr::WordsResult OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort);
 
 } // namespace pdf
 } // namespace duckdb

@@ -333,16 +333,16 @@ static pdf_ocr::WordsResult OcrBitmapWords(const poppler::image &img, const pdf_
 }
 
 bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<pdf_page::Word> &boxes,
-                      std::vector<pdf_ocr::Word> &ocr_boxes) {
+                      pdf_ocr::WordsResult &ocr) {
 	boxes.clear();
-	ocr_boxes.clear();
+	ocr = pdf_ocr::WordsResult();
 	if (opt.force_ocr) {
 		// Probe native first so best_effort can stay false on image-only pages
 		// (loud missing-model error under explicit ocr:=true).
 		boxes = MergeSpacelessBoxes(page.Words());
 		const bool has_native = !boxes.empty();
-		ocr_boxes = OcrPageWords(page.get(), opt, /*best_effort=*/has_native);
-		if (!ocr_boxes.empty()) {
+		ocr = OcrPageWords(page.get(), opt, /*best_effort=*/has_native);
+		if (!ocr.words.empty()) {
 			boxes.clear();
 			return true;
 		}
@@ -352,10 +352,10 @@ bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<pd
 	if (!opt.auto_ocr || !AutoOcrWantsPage(page, boxes)) {
 		return false;
 	}
-	ocr_boxes = OcrPageWords(page.get(), opt, /*best_effort=*/true);
+	ocr = OcrPageWords(page.get(), opt, /*best_effort=*/true);
 	// Over a stamp, OCR wins only when it read more than the stamp itself.
-	if (ocr_boxes.size() <= ReadableWordCount(boxes)) {
-		ocr_boxes.clear();
+	if (ocr.words.size() <= ReadableWordCount(boxes)) {
+		ocr.words.clear();
 		return false;
 	}
 	boxes.clear();
@@ -452,7 +452,7 @@ static string OcrPage(poppler::page *page, const PdfOptions &po, bool best_effor
 	return OcrPageResult(page, po, best_effort).text;
 }
 
-std::vector<pdf_ocr::Word> OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort) {
+pdf_ocr::WordsResult OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort) {
 	auto opt = MakeOcrOptions(po, best_effort);
 	std::vector<std::pair<int32_t, double>> raster_heights;
 	auto [first, dpi] = OcrAtCandidateDpis<pdf_ocr::WordsResult>(po, [&](int32_t candidate_dpi) {
@@ -480,12 +480,16 @@ std::vector<pdf_ocr::Word> OcrPageWords(poppler::page *page, const PdfOptions &p
 		}
 	}
 	// From the raster, whose y goes up, to the page, whose y goes down.
+	auto flip = [&](double &y0, double &y1) {
+		const double top = raster_height_points - y1;
+		y1 = raster_height_points - y0;
+		y0 = top;
+	};
 	for (auto &word : first.words) {
-		const double top = raster_height_points - word.y1;
-		word.y1 = raster_height_points - word.y0;
-		word.y0 = top;
+		flip(word.y0, word.y1);
+		flip(word.upright.y0, word.upright.y1);
 	}
-	return std::move(first.words);
+	return std::move(first);
 }
 
 } // namespace pdf

@@ -132,25 +132,37 @@ struct TextResult {
 
 // Word boxes in PDF user-space points (origin bottom-left), converted from
 // tesseract pixel coordinates using dpi and image height.
+struct Box {
+	double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+};
+
 struct Word {
 	std::string text;
 	double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
 	float confidence = 0;
+	// Where the word stands once the scan is straight and the right way up, in the
+	// same units and directions. Lines and tables are found from these boxes; the
+	// ones above mark the word on the page as it was scanned. The two are equal on
+	// an upright page.
+	Box upright;
 };
 
 struct WordsResult {
 	std::vector<Word> words;
 	int confidence = 0; // MeanTextConf 0..100 of the whole page
 	Backend backend_used = Backend::Tesseract;
-	// Clockwise degrees (0, 90, 180, 270) the Tesseract path turned a sideways
-	// or upside-down scan before reading it. Word boxes are mapped back to the
-	// image as given, so they stay in the page's frame.
+	// Clockwise degrees (0, 90, 180, 270) that set a sideways or upside-down scan
+	// upright, as Tesseract read it. Word boxes are mapped back to the image as
+	// given, so they stay in the page's frame; their `upright` boxes do not.
 	int rotation = 0;
 };
 
 struct PdfResult {
 	int words = 0;
 	int confidence = 0;
+	// Clockwise degrees the scan was turned before it was read. The text layer is
+	// written the way up it was read, so whoever places it has to turn it back.
+	int rotation = 0;
 };
 
 // Single-pass OCR of a rendered page bitmap. `bytes_per_row` is the stride.
