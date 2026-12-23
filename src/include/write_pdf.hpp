@@ -14,6 +14,7 @@ struct PdfWriteOptions {
 	double font_size = 10.0;
 	string page_size = "letter";
 	double margin = 54.0;
+	bool landscape = false;
 };
 
 // Core text->PDF renderer using libharu.

@@ -432,9 +432,10 @@ non-base-14 faces can still fail; standard office PDFs are the happy path.
 **Goal:** produce a formatted PDF from a query, or convert an Office doc.
 
 ```sql
--- Any query result -> a typeset PDF, with header/footer and page numbers
+-- Any query result -> a ruled table with column names, header/footer and page numbers
 COPY (SELECT file, page_count, file_size FROM pdf_info('docs/*.pdf') ORDER BY file)
 TO 'census.pdf' (FORMAT pdf,
+                 LAYOUT 'table',   -- leave it out for one plain line of text per row
                  TITLE 'Folder census',
                  AUTHOR 'duckdb-pdf',
                  PAGE_SIZE 'a4',

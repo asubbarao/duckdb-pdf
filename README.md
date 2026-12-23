@@ -54,7 +54,8 @@ names and field types, and execution checks which fields apply to the mode.
 | `pdf_ocr` | Table | Persist searchable OCR layers. |
 | `poppler_version` | Scalar | Linked Poppler version. |
 
-`COPY ... TO ... (FORMAT pdf)` remains available in addition to these names.
+`COPY ... TO ... (FORMAT pdf)` remains available in addition to these names; with
+`LAYOUT 'table'` it writes a query result as a typeset table.
 
 ## Reading
 
@@ -249,8 +250,8 @@ EXPLAIN does not write files. Width/height report raster pixels.
 ## Document operations
 
 Writers act on local paths, check external-access permissions and publish each
-output atomically for qpdf document operations, redaction, signing and persisted
-OCR. Native text/COPY authoring writes directly. Required NULL scalar arguments propagate NULL. A scalar
+output atomically for text and COPY authoring, qpdf document operations, redaction, signing and persisted
+OCR. Required NULL scalar arguments propagate NULL. A scalar
 option field set to NULL also propagates NULL after its name/mode is checked,
 except image OCR optional NULL fields retain their default behavior.
 
@@ -298,9 +299,32 @@ signed documents are rejected because incremental signing is not implemented.
 It returns `output VARCHAR, field_name VARCHAR`.
 
 `write_pdf(content [, output_path])` typesets text in-process with libharu;
-without a path it returns a temporary file path. `COPY ... (FORMAT pdf)`
-typesets query rows with TITLE, AUTHOR, HEADER, FOOTER, FONT_SIZE, PAGE_SIZE and
-MARGIN options. FONT_SIZE/MARGIN must be finite and pass their range checks.
+without a path it returns a temporary file path.
+
+`COPY (query) TO 'file.pdf' (FORMAT pdf, ...)` writes query rows, each option as below.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `LAYOUT` | `'text'` | `'text'` writes one line of text per row, `'table'` a ruled table. |
+| `PAGE_SIZE` | `'letter'` | `'letter'`, `'a4'` or `'legal'`. |
+| `ORIENTATION` | `'portrait'` | `'portrait'` or `'landscape'`. |
+| `MARGIN` | 54 | Points, 0 to 216; at least 24 with a header or footer. |
+| `FONT_SIZE` | 10 | Points, 4 to 72. A table that is too wide shrinks below it. |
+| `HEADER`, `FOOTER` | none | One centered line on every page; `{page}` in the footer is the page number. |
+| `TITLE`, `AUTHOR` | none | Document properties; they are not printed on the page. |
+
+```sql
+COPY (FROM orders ORDER BY id) TO 'orders.pdf'
+(FORMAT pdf, LAYOUT 'table', HEADER 'Orders', FOOTER 'page {page}', ORIENTATION 'landscape');
+```
+
+The table layout repeats the column names on every page, fits the columns to their
+content, aligns numbers right and wraps long text. NULL prints as an empty cell. When
+the table is too wide, long text wraps first, then the font shrinks, down to 5 points;
+a table that still does not fit is an error. A row stays on one page unless it is taller
+than a page. `read_pdf(..., grain := 'table')` reads the cells back. Widths depend on
+every row, so rows are collected first; DuckDB spills them to disk when memory is short,
+and the finished pages stay in memory until the file is written.
 
 `to_pdf(input_path [, output_path])` converts through installed applications,
 without a shell. On macOS it tries Excel → Numbers → LibreOffice for spreadsheets,

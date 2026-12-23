@@ -96,7 +96,7 @@ back, so a gain has to show on files nobody tuned against.
 
 | ID | Item | Why | Status |
 |---|---|---|---|
-| N1 | `write_pdf_table`: a query result as a typeset PDF table | [Issue 19](https://github.com/asubbarao/duckdb-pdf/issues/19) | planned |
+| N1 | `COPY ... TO 'x.pdf' (FORMAT pdf, LAYOUT 'table')`: a query result as a typeset PDF table | [Issue 19](https://github.com/asubbarao/duckdb-pdf/issues/19) asked for `write_pdf_table`; `COPY` already takes any query, so it needed a layout and not a new name | open |
 | N2 | Markdown for BLOBs, passwords and page ranges | Every other text format has them | planned |
 | N3 | Fill form fields | They can be read but not written | planned |
 | N4 | Redact by removing text from the page instead of replacing the page with a picture | Keeps the rest of the page searchable and sharp | planned |

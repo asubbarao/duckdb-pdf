@@ -3,26 +3,30 @@
 #include "pdf_output.hpp"
 #include "registry.hpp"
 #include "write_pdf.hpp"
+#include "write_pdf_table.hpp"
 
 namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// COPY ... TO 'file.pdf' (FORMAT pdf) — uses the same RenderTextToPdf core.
-// Produces one text line per input row (columns joined by single space; NULLs become empty).
-// Accumulates in global buffer (mutex-protected), writes via Render in finalize.
+// COPY ... TO 'file.pdf' (FORMAT pdf [, LAYOUT 'text' | 'table']).
+// text (default): one text line per input row (columns joined by single space; NULLs become
+// empty), accumulated in a buffer and written by RenderTextToPdf in finalize.
+// table: a ruled table with a repeated header row, by PdfTableWriter.
 // Only copy_to (write); row order preserved by forcing REGULAR (serial) execution.
 //===--------------------------------------------------------------------===//
 
 struct PdfCopyBindData : public TableFunctionData {
-	string file_path;
 	vector<string> column_names;
 	vector<LogicalType> column_types;
 	PdfWriteOptions write_opts;
+	bool table = false;
 };
 
 struct PdfCopyGlobalState : public GlobalFunctionData {
-	string buffer;
+	string file_path;
+	string buffer;                    // layout text
+	unique_ptr<PdfTableWriter> table; // layout table
 	mutex lock;
 };
 
@@ -77,7 +81,6 @@ static double PdfGetDoubleOption(const vector<Value> &set, const string &lopt) {
 static unique_ptr<FunctionData> PdfCopyBind(ClientContext &context, CopyFunctionBindInput &input,
                                             const vector<Identifier> &names, const vector<LogicalType> &sql_types) {
 	auto result = make_uniq<PdfCopyBindData>();
-	result->file_path = input.info.file_path;
 	for (auto &name : names) {
 		result->column_names.push_back(name.GetIdentifierName());
 	}
@@ -108,6 +111,18 @@ static unique_ptr<FunctionData> PdfCopyBind(ClientContext &context, CopyFunction
 				throw BinderException("page_size must be one of letter, a4, legal");
 			}
 			result->write_opts.page_size = ps;
+		} else if (loption == "orientation") {
+			string orientation = StringUtil::Lower(PdfGetStringOption(set, loption));
+			if (orientation != "portrait" && orientation != "landscape") {
+				throw BinderException("orientation must be one of portrait, landscape");
+			}
+			result->write_opts.landscape = orientation == "landscape";
+		} else if (loption == "layout") {
+			string layout = StringUtil::Lower(PdfGetStringOption(set, loption));
+			if (layout != "text" && layout != "table") {
+				throw BinderException("layout must be one of text, table");
+			}
+			result->table = layout == "table";
 		} else if (loption == "margin") {
 			double m = PdfGetDoubleOption(set, loption);
 			if (!std::isfinite(m) || m < 0.0 || m > 216.0) {
@@ -131,6 +146,12 @@ static unique_ptr<FunctionData> PdfCopyBind(ClientContext &context, CopyFunction
 static unique_ptr<GlobalFunctionData> PdfCopyInitializeGlobal(ClientContext &context, FunctionData &bind_data,
                                                               const string &file_path) {
 	auto result = make_uniq<PdfCopyGlobalState>();
+	// Not the path of the statement: DuckDB passes a temporary file to rename, or one file per partition.
+	result->file_path = file_path;
+	auto &bind = bind_data.Cast<PdfCopyBindData>();
+	if (bind.table) {
+		result->table = make_uniq<PdfTableWriter>(context, bind.write_opts, bind.column_names, bind.column_types);
+	}
 	return std::move(result);
 }
 
@@ -142,6 +163,10 @@ static void PdfCopySink(ExecutionContext &context, FunctionData &bind_data, Glob
                         LocalFunctionData &lstate, DataChunk &input) {
 	auto &global = gstate.Cast<PdfCopyGlobalState>();
 	lock_guard<mutex> glock(global.lock);
+	if (global.table) {
+		global.table->Append(input);
+		return;
+	}
 
 	idx_t ncols = input.ColumnCount();
 	for (idx_t r = 0; r < input.size(); r++) {
@@ -182,13 +207,17 @@ static CopyFunctionExecutionMode PdfCopyExecutionMode(bool preserve_insertion_or
 static void PdfCopyFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate) {
 	auto &global = gstate.Cast<PdfCopyGlobalState>();
 	auto &bind = bind_data.Cast<PdfCopyBindData>();
-	string path = bind.file_path;
+	const string &path = global.file_path;
 	if (path.empty()) {
 		throw IOException("COPY ... TO (FORMAT pdf): output file path is empty");
 	}
 	PdfCheckAccess(context, path);
 	AtomicPdfOutput staged(path);
-	RenderTextToPdf(global.buffer, staged.TempPath(), bind.write_opts);
+	if (global.table) {
+		global.table->Save(staged.TempPath());
+	} else {
+		RenderTextToPdf(global.buffer, staged.TempPath(), bind.write_opts);
+	}
 	staged.Commit();
 }
 

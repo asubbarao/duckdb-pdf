@@ -1,0 +1,204 @@
+# name: test/sql/copy_pdf_table.test
+# description: COPY ... TO (FORMAT pdf, LAYOUT 'table') writes a ruled table that reads back as the same cells
+# group: [sql]
+
+require pdf
+
+# Several pages, with NULLs, negative numbers, accents, wrapped text and an empty string.
+statement ok
+CREATE TABLE orders AS
+SELECT i AS id,
+       'Customer ' || i AS customer,
+       DATE '2024-01-01' + i::INTEGER AS ordered,
+       ((i * 137.35) * CASE WHEN i % 3 = 0 THEN -1 ELSE 1 END)::DECIMAL(12, 2) AS amount,
+       CASE WHEN i % 7 = 0 THEN NULL
+            WHEN i % 11 = 0 THEN ''
+            WHEN i % 5 = 0 THEN 'A longer remark that explains, at some length, what happened with order ' || i || ' and why it was resolved late.'
+            ELSE 'Café – €' || i END AS remark,
+       i % 2 = 0 AS paid
+FROM range(1, 251) r(i);
+
+statement ok
+COPY orders TO '__TEST_DIR__/orders.pdf' (FORMAT pdf, LAYOUT 'table', TITLE 'Orders', HEADER 'All orders', FOOTER 'page {page}');
+
+statement ok
+CREATE TABLE read_back AS FROM read_pdf('__TEST_DIR__/orders.pdf', grain := 'table');
+
+# One table per page, and every page starts with the column names.
+query II
+SELECT count(DISTINCT page), count(DISTINCT table_index) FROM read_back;
+----
+8	8
+
+query I
+SELECT DISTINCT cells FROM read_back WHERE row_index = 0;
+----
+[id, customer, ordered, amount, remark, paid]
+
+# The same cells, in the same order.
+query I
+SELECT count(*)
+FROM (SELECT row_number() OVER (ORDER BY table_index, row_index) AS id, cells FROM read_back WHERE row_index > 0) AS b
+JOIN orders AS o USING (id)
+WHERE b.cells = [o.id::VARCHAR, o.customer, o.ordered::VARCHAR, o.amount::VARCHAR, coalesce(o.remark, ''), o.paid::VARCHAR];
+----
+250
+
+query II
+SELECT title, page_count FROM pdf_info('__TEST_DIR__/orders.pdf');
+----
+Orders	8
+
+query I
+SELECT count(*) FROM read_pdf('__TEST_DIR__/orders.pdf')
+WHERE starts_with(text, 'All orders') AND ends_with(text, 'page ' || page);
+----
+8
+
+# Numbers end at the same right edge, text starts at the same left edge.
+query II
+SELECT count(DISTINCT round(x1, 1)) FILTER (WHERE regexp_full_match(word, '-?\d+\.\d\d')) AS number_edges,
+       count(DISTINCT round(x0, 1)) FILTER (WHERE word = 'Customer') AS text_edges
+FROM read_pdf_words('__TEST_DIR__/orders.pdf');
+----
+1	1
+
+# Landscape swaps the page sides, for both layouts.
+statement ok
+COPY (SELECT 1 AS a, 2 AS b) TO '__TEST_DIR__/landscape.pdf' (FORMAT pdf, LAYOUT 'table', PAGE_SIZE 'legal', ORIENTATION 'landscape');
+
+query II
+SELECT width, height FROM read_pdf('__TEST_DIR__/landscape.pdf', auto_ocr := false);
+----
+1008.0	612.0
+
+statement ok
+COPY (SELECT 'plain text') TO '__TEST_DIR__/landscape_text.pdf' (FORMAT pdf, ORIENTATION 'landscape');
+
+query III
+SELECT text, width, height FROM read_pdf('__TEST_DIR__/landscape_text.pdf', auto_ocr := false);
+----
+plain text	792.0	612.0
+
+# An empty result still shows its columns.
+statement ok
+COPY (SELECT id, customer FROM orders WHERE false) TO '__TEST_DIR__/empty.pdf' (FORMAT pdf, LAYOUT 'table');
+
+query II
+SELECT page_count, text FROM read_pdf('__TEST_DIR__/empty.pdf', auto_ocr := false);
+----
+1	id customer
+
+# Line breaks in a value stay line breaks, and nested values print as text.
+statement ok
+COPY (SELECT E'first line\nsecond line' AS note, [1, 2] AS list, {'k': 'v'} AS struct) TO '__TEST_DIR__/multiline.pdf' (FORMAT pdf, LAYOUT 'table');
+
+query I
+SELECT cells FROM read_pdf('__TEST_DIR__/multiline.pdf', grain := 'table', auto_ocr := false) WHERE row_index = 1;
+----
+[first line second line, '[1, 2]', '{\'k\': v}']
+
+query I
+SELECT count(DISTINCT round(y0)) FROM read_pdf_words('__TEST_DIR__/multiline.pdf', auto_ocr := false) WHERE word IN ('first', 'second');
+----
+2
+
+# A crowded table shrinks its font instead of breaking words or running off the page.
+statement ok
+COPY (SELECT COLUMNS(*)::VARCHAR FROM (PIVOT (SELECT 'settlement' AS v, 'column_' || i AS name FROM range(10, 26) t(i)) ON name USING any_value(v)))
+TO '__TEST_DIR__/crowded.pdf' (FORMAT pdf, LAYOUT 'table');
+
+query IIII
+SELECT count(*), min(font_size) BETWEEN 5 AND 9, min(x0) >= 54, max(x1) <= 558
+FROM read_pdf_words('__TEST_DIR__/crowded.pdf') WHERE word = 'settlement';
+----
+16	true	true	true
+
+# Only a word that is longer than a column can be breaks, and nothing is lost.
+statement ok
+COPY (SELECT 1 AS id, string_agg(sha256(i::VARCHAR), '' ORDER BY i) AS long_word, 'short text' AS other FROM range(8) t(i)) TO '__TEST_DIR__/long_word.pdf' (FORMAT pdf, LAYOUT 'table');
+
+query II
+SELECT replace(any_value(cells[2]), ' ', '') = string_agg(sha256(i::VARCHAR), '' ORDER BY i), any_value(cells[3])
+FROM read_pdf('__TEST_DIR__/long_word.pdf', grain := 'table', auto_ocr := false), range(8) t(i) WHERE row_index = 1;
+----
+true	short text
+
+# A row taller than a page continues on the next one, under the column names.
+statement ok
+COPY (SELECT 1 AS id, string_agg('word' || i, ' ' ORDER BY i) AS body FROM range(3000) t(i)) TO '__TEST_DIR__/tall_row.pdf' (FORMAT pdf, LAYOUT 'table');
+
+query III
+SELECT count(*) FILTER (WHERE starts_with(word, 'word')), count(DISTINCT word) FILTER (WHERE starts_with(word, 'word')),
+       count(*) FILTER (WHERE word = 'body') = max(page)
+FROM read_pdf_words('__TEST_DIR__/tall_row.pdf');
+----
+3000	3000	true
+
+statement error
+COPY (SELECT COLUMNS(*)::VARCHAR FROM (PIVOT (SELECT 'settlement' AS v, 'column_' || i AS name FROM range(10, 60) t(i)) ON name USING any_value(v)))
+TO '__TEST_DIR__/too_many.pdf' (FORMAT pdf, LAYOUT 'table');
+----
+a table of 50 columns needs
+
+statement error
+COPY (SELECT 1 AS id, 'fine' AS name UNION ALL SELECT 2, 'Привет') TO '__TEST_DIR__/cyrillic.pdf' (FORMAT pdf, LAYOUT 'table');
+----
+column "name" row 2 character 1, 'П' (U+041F), is not in WinAnsiEncoding
+
+statement error
+COPY (SELECT 1 AS "名") TO '__TEST_DIR__/cyrillic.pdf' (FORMAT pdf, LAYOUT 'table');
+----
+column name character 1
+
+statement error
+COPY (SELECT 1 AS id) TO '__TEST_DIR__/bad.pdf' (FORMAT pdf, LAYOUT 'grid');
+----
+layout must be one of text, table
+
+statement error
+COPY (SELECT 1 AS id) TO '__TEST_DIR__/bad.pdf' (FORMAT pdf, ORIENTATION 'sideways');
+----
+orientation must be one of portrait, landscape
+
+# Writing over an existing file goes through DuckDB's temporary file, in both layouts.
+statement ok
+COPY (SELECT 'second' AS version, 2 AS n) TO '__TEST_DIR__/landscape.pdf' (FORMAT pdf, LAYOUT 'table');
+
+query I
+SELECT cells FROM read_pdf('__TEST_DIR__/landscape.pdf', grain := 'table', auto_ocr := false) WHERE row_index = 1;
+----
+[second, 2]
+
+statement ok
+COPY (SELECT 'second version') TO '__TEST_DIR__/landscape_text.pdf' (FORMAT pdf);
+
+query I
+SELECT text FROM read_pdf('__TEST_DIR__/landscape_text.pdf', auto_ocr := false);
+----
+second version
+
+# One file per partition.
+statement ok
+COPY (SELECT id, customer, paid FROM orders WHERE id <= 4) TO '__TEST_DIR__/by_paid' (FORMAT pdf, LAYOUT 'table', PARTITION_BY (paid));
+
+query II
+SELECT regexp_extract(filename, 'paid=\w+'), cells FROM read_pdf('__TEST_DIR__/by_paid/*/*.pdf', grain := 'table') ORDER BY ALL;
+----
+paid=false	[1, Customer 1]
+paid=false	[3, Customer 3]
+paid=false	[id, customer]
+paid=true	[2, Customer 2]
+paid=true	[4, Customer 4]
+paid=true	[id, customer]
+
+# Many rows arrive complete and in order.
+statement ok
+COPY (SELECT i AS id, 'name ' || i AS name, i * 2 AS twice FROM range(5000) t(i)) TO '__TEST_DIR__/many.pdf' (FORMAT pdf, LAYOUT 'table');
+
+query II
+SELECT count(*), bool_and(cells = [n::VARCHAR, 'name ' || n, (n * 2)::VARCHAR])
+FROM (SELECT cells, row_number() OVER (ORDER BY table_index, row_index) - 1 AS n
+      FROM read_pdf('__TEST_DIR__/many.pdf', grain := 'table') WHERE row_index > 0);
+----
+5000	true

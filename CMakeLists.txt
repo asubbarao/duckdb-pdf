@@ -131,7 +131,9 @@ set(EXTENSION_SOURCES
     src/render_pages.cpp
     src/ocr_image.cpp
     src/to_pdf.cpp
+    src/haru_document.cpp
     src/write_pdf.cpp
+    src/write_pdf_table.cpp
     src/copy_pdf.cpp
     src/document_ops.cpp
     src/split_pdf.cpp
