@@ -12,7 +12,7 @@ namespace pdf_qpdf {
 std::recursive_mutex &QpdfMutex();
 
 // Opens a document from memory; `name` is only the label in qpdf's error messages.
-void OpenQpdfBytes(QPDF &doc, const char *name, const std::string &pdf_bytes, const std::string &password);
+void OpenQpdfBytes(QPDF &doc, const std::string &pdf_bytes, const std::string &password);
 
 // Escapes a byte string for use inside a PDF literal string `( ... )`.
 std::string EscapePdfLiteral(const std::string &s);

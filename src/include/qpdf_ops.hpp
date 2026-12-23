@@ -76,7 +76,7 @@ void Pages(const std::string &input, const std::string &output, const std::strin
 // Extracts each page range in `ranges` (1-based, inclusive [first, last])
 // into its own output PDF at <output_dir>/<stem>_doc<K>.pdf (K 1-based,
 // zero-padded to ranges.size()'s digit width); appends each written path to
-// `emitted`, in range order. Used by pdf_split_blank: the caller (poppler
+// `emitted`, in range order. Used by pdf_split(mode := 'blank'): the caller (poppler
 // side, split_pdf.cpp) detects blank-page separators and computes the
 // content-page ranges; this function only does the qpdf extraction, exactly
 // like Split above but for arbitrary multi-page ranges instead of one page

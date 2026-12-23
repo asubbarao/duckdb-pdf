@@ -69,7 +69,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 	PdfOpsCheckInOut("pdf_ocr", input, output);
 	string bytes;
 	ReadPdfInput(context, "pdf_ocr", input, bytes);
-	auto doc = LoadDoc(bytes, po.password, input);
+	auto doc = LoadDoc("pdf_ocr", bytes, po.password, input);
 	if (StringUtil::Lower(po.ocr_backend) != "tesseract") {
 		throw InvalidInputException("pdf_ocr: the searchable-PDF renderer requires ocr_backend := 'tesseract'");
 	}
@@ -179,7 +179,7 @@ static unique_ptr<FunctionData> PdfOcrBind(ClientContext &context, TableFunction
 	auto result = make_uniq<PdfOcrBindData>();
 	result->input = StringValue::Get(input.inputs[0]);
 	result->output = StringValue::Get(input.inputs[1]);
-	ParseNamed(input.named_parameters, result->opt);
+	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	for (auto &kv : input.named_parameters) {
 		if (StringUtil::Lower(kv.first.GetIdentifierName()) == "force") {

@@ -407,7 +407,7 @@ static string ConvertWithLibreOffice(const string &input_path, const string &out
 	}
 
 	// Validate the produced file starts with the PDF magic bytes; fail loud
-	// otherwise (mirrors the PNG-magic check in pdf_to_svg).
+	// otherwise (mirrors the PNG-magic check in pdf_render(format: 'svg')).
 	char magic[5] = {0};
 	check.read(magic, 5);
 	check.close();

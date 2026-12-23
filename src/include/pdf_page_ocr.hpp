@@ -46,14 +46,14 @@ size_t GlyphCount(const string &s);
 // What a native layer offers a reader: its glyphs, less any unreadable ones.
 size_t ReadableGlyphCount(const string &s);
 
-// Word-level OCR result shape used by read_pdf_words / read_pdf_tables.
+// Word-level OCR result shape used by read_pdf_words / read_pdf(grain := 'table').
 struct OcrWord {
 	string text;
 	double x0, y0, x1, y1;
 	float confidence;
 };
 
-// read_pdf_words and read_pdf_elements must make the same OCR/native choice
+// read_pdf_words and read_pdf(grain := 'element') must make the same OCR/native choice
 // for a page so their text and geometry cannot drift apart.
 bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<MergedTextBox> &boxes,
                       std::vector<OcrWord> &ocr_boxes);

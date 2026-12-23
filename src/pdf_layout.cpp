@@ -62,6 +62,7 @@ std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes
 		current.space_drawn_before = box.space_drawn_before;
 		current.space_drawn_after = box.space_drawn_after;
 		current.rotation = box.rotation;
+		current.style = box.style;
 		if (!merged.empty()) {
 			auto &previous = merged.back();
 			double gap = current.x0 - previous.x1;
@@ -89,6 +90,13 @@ std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes
 // A candidate gutter must be this many median character widths wide, measured
 // in the units the page itself chose rather than in absolute points.
 static constexpr double LAYOUT_GUTTER_MIN_CHARS = 3.0;
+
+// ...but LaTeX sets its two columns 10pt apart, which is 2.2 characters of 10pt type,
+// and the IEEE style 12pt. Table cells stand that close too, so a gutter narrower than
+// the limit above counts only when it is wider than the spaces between words and what
+// it separates looks like reading columns.
+static constexpr double LAYOUT_NARROW_GUTTER_MIN_CHARS = 2.0;
+static constexpr double LAYOUT_NARROW_GUTTER_MIN_WORD_GAPS = 2.0;
 
 // ...and every column a gutter produces must be at least this fraction of the
 // page wide. This is what separates a column boundary from the regular gaps
@@ -152,10 +160,11 @@ static constexpr double LAYOUT_COLUMN_MIN_WIDTH_RATIO = 0.8;
 static constexpr double LAYOUT_COLUMN_MIN_MEDIAN_WORDS = 5.0;
 
 // ...and are both filled: the side with fewer lines has at least this fraction of the
-// other's (0.87-0.98 on the arXiv pages). A wide table split down the middle beside code
+// other's (0.87-0.98 on the arXiv pages, 0.43 on a two-column page with a figure's space
+// left blank on one side). A wide table split down the middle beside code
 // fills one side only: DuckDB blog page 603 has 10 table rows on the right against 41
 // lines on the left, and passes the two tests above because its cells are word-dense.
-static constexpr double LAYOUT_COLUMN_MIN_LINE_RATIO = 0.5;
+static constexpr double LAYOUT_COLUMN_MIN_LINE_RATIO = 0.4;
 
 // ...and are both words: on the side with fewer, at least this fraction of the words are
 // alphabetic (LayoutIsAlphabeticWord). Prose columns score 0.80-0.96 (arXiv pages 6, 10
@@ -168,7 +177,7 @@ static constexpr double LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO = 0.5;
 // A word of letters, with hyphens or apostrophes inside it and punctuation at its
 // edges, as prose is made of. Any byte of a multi-byte UTF-8 sequence counts as a
 // letter, so accented and non-Latin words count; digits, `$`, `/` and `_` do not.
-static bool LayoutIsAlphabeticWord(const string &text) {
+bool LayoutIsAlphabeticWord(const string &text) {
 	static const char *edge_punctuation = ".,;:()[]{}\"!?*";
 	size_t begin = 0;
 	size_t end = text.size();
@@ -207,6 +216,10 @@ static double LayoutMedianCharWidth(const std::vector<LayoutWord> &words) {
 	return Median(std::move(widths));
 }
 
+static bool LayoutEvenWidths(std::initializer_list<double> widths) {
+	return std::min(widths) >= LAYOUT_COLUMN_MIN_WIDTH_RATIO * std::max(widths);
+}
+
 // Keep the existing page-wide candidates first; the vertical-run fallback below
 // is only needed when spanning content makes those candidates unusable.
 static std::vector<std::pair<double, double>> LayoutGutters(const std::vector<LayoutWord> &words, double min_width) {
@@ -233,8 +246,9 @@ static std::vector<std::pair<double, double>> LayoutGutters(const std::vector<La
 // Find edge pairs whose corridor stays clear across the longest vertical run.
 // A spanning word blocks only its own y-range rather than the whole page.
 static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const std::vector<LayoutWord> &words,
-                                                                         double min_width, double page_left,
-                                                                         double page_right, double min_band) {
+                                                                         double min_width, double narrow_width,
+                                                                         double page_left, double page_right,
+                                                                         double min_band) {
 	struct EdgeCluster {
 		double position;
 		size_t count;
@@ -263,9 +277,11 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 	auto left_edges = cluster_edges(true);
 	auto right_edges = cluster_edges(false);
 	struct Candidate {
-		double first;
-		double second;
-		size_t side_lines; // lines that sit wholly on one side of the corridor
+		double first = 0.0;
+		double second = 0.0;
+		size_t side_lines = 0;     // lines that sit wholly on one side of the corridor
+		bool parts_prose = false;  // both sides hold lines of prose, about as many
+		bool stands_alone = false; // good evidence without a second gutter
 	};
 	std::vector<Candidate> candidates;
 	// Lines are grouped without regard to columns, so a line of two-column text is
@@ -292,6 +308,18 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 		placed.push_back({words[i].x0, words[i].x1, static_cast<size_t>(line_of[i]),
 		                  static_cast<size_t>(LayoutIsAlphabeticWord(words[i].text))});
 	}
+	std::vector<PlacedWord> in_lines = placed;
+	std::sort(in_lines.begin(), in_lines.end(), [](const PlacedWord &a, const PlacedWord &b) {
+		return a.line != b.line ? a.line < b.line : a.x0 < b.x0;
+	});
+	std::vector<double> word_gaps;
+	for (size_t i = 1; i < in_lines.size(); i++) {
+		if (in_lines[i].line == in_lines[i - 1].line) {
+			word_gaps.push_back(in_lines[i].x0 - in_lines[i - 1].x1);
+		}
+	}
+	const double wide_for_words = LAYOUT_NARROW_GUTTER_MIN_WORD_GAPS * Median(std::move(word_gaps));
+	narrow_width = MinValue(min_width, MaxValue(narrow_width, wide_for_words));
 	struct LineSides {
 		size_t left_words;
 		size_t right_words;
@@ -321,7 +349,7 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 			continue;
 		}
 		for (const auto &right : right_edges) {
-			if (right.position - left.position < min_width) {
+			if (right.position - left.position < narrow_width) {
 				continue;
 			}
 			const double midpoint = 0.5 * (left.position + right.position);
@@ -377,28 +405,63 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 			if (crossing_ratio > LAYOUT_GUTTER_MAX_CROSSING_WORD_RATIO_FOR_COLUMNS) {
 				continue;
 			}
-			if (crossing_ratio > LAYOUT_GUTTER_MAX_CROSSING_WORD_RATIO) {
-				const double left_width = midpoint - page_left;
-				const double right_width = page_right - midpoint;
-				const double width_ratio =
-				    MinValue<double>(left_width, right_width) / MaxValue<double>(left_width, right_width);
-				const double sparser_median =
-				    MinValue<double>(Median(std::move(left_line_words)), Median(std::move(right_line_words)));
-				const double line_ratio = static_cast<double>(MinValue<size_t>(left_lines, right_lines)) /
-				                          static_cast<double>(MaxValue<size_t>(left_lines, right_lines));
-				// Both sides hold at least LAYOUT_MIN_GUTTER_SIDE_LINES lines of words here.
-				const double alphabetic_ratio = MinValue<double>(
-				    static_cast<double>(left_side_alphabetic) / static_cast<double>(left_side_words),
-				    static_cast<double>(right_side_alphabetic) / static_cast<double>(right_side_words));
-				if (width_ratio < LAYOUT_COLUMN_MIN_WIDTH_RATIO || sparser_median < LAYOUT_COLUMN_MIN_MEDIAN_WORDS ||
-				    line_ratio < LAYOUT_COLUMN_MIN_LINE_RATIO ||
-				    alphabetic_ratio < LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO) {
-					continue;
-				}
+			const double left_width = midpoint - page_left;
+			const double right_width = page_right - midpoint;
+			const double sparser_median =
+			    MinValue<double>(Median(std::move(left_line_words)), Median(std::move(right_line_words)));
+			const double line_ratio = static_cast<double>(MinValue<size_t>(left_lines, right_lines)) /
+			                          static_cast<double>(MaxValue<size_t>(left_lines, right_lines));
+			// Both sides hold at least LAYOUT_MIN_GUTTER_SIDE_LINES lines of words here.
+			const double alphabetic_ratio =
+			    MinValue<double>(static_cast<double>(left_side_alphabetic) / static_cast<double>(left_side_words),
+			                     static_cast<double>(right_side_alphabetic) / static_cast<double>(right_side_words));
+			Candidate candidate;
+			candidate.first = left.position;
+			candidate.second = right.position;
+			candidate.side_lines = left_lines + right_lines;
+			candidate.parts_prose = sparser_median >= LAYOUT_COLUMN_MIN_MEDIAN_WORDS &&
+			                        line_ratio >= LAYOUT_COLUMN_MIN_LINE_RATIO &&
+			                        alphabetic_ratio >= LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO;
+			const bool is_plain =
+			    crossing_ratio <= LAYOUT_GUTTER_MAX_CROSSING_WORD_RATIO && right.position - left.position >= min_width;
+			candidate.stands_alone = is_plain || (candidate.parts_prose && LayoutEvenWidths({left_width, right_width}));
+			if (candidate.stands_alone || candidate.parts_prose) {
+				candidates.push_back(candidate);
 			}
-			candidates.push_back({left.position, right.position, left_lines + right_lines});
 		}
 	}
+	// Three columns of one width have two gutters, neither of which splits the page evenly.
+	std::pair<const Candidate *, const Candidate *> three_columns;
+	size_t three_columns_lines = 0;
+	for (const auto &a : candidates) {
+		for (const auto &b : candidates) {
+			const double a_middle = 0.5 * (a.first + a.second), b_middle = 0.5 * (b.first + b.second);
+			if (a.parts_prose && b.parts_prose && a.side_lines + b.side_lines > three_columns_lines &&
+			    a.second < b.first &&
+			    LayoutEvenWidths({a_middle - page_left, b_middle - a_middle, page_right - b_middle})) {
+				three_columns = {&a, &b};
+				three_columns_lines = a.side_lines + b.side_lines;
+			}
+		}
+	}
+	// The sides of a gutter were tested above, and each held two of the columns.
+	size_t middle_words = 0, middle_alphabetic = 0;
+	for (const auto &word : placed) {
+		if (three_columns_lines > 0 && word.x0 >= three_columns.first->second - edge_tol &&
+		    word.x1 <= three_columns.second->first + edge_tol) {
+			middle_words++;
+			middle_alphabetic += word.alphabetic;
+		}
+	}
+	if (middle_words >= LAYOUT_MIN_GUTTER_SIDE_WORDS &&
+	    static_cast<double>(middle_alphabetic) >=
+	        LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO * static_cast<double>(middle_words)) {
+		return {{three_columns.first->first, three_columns.first->second},
+		        {three_columns.second->first, three_columns.second->second}};
+	}
+	candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+	                                [](const Candidate &candidate) { return !candidate.stands_alone; }),
+	                 candidates.end());
 	if (candidates.empty()) {
 		return {};
 	}
@@ -488,7 +551,8 @@ std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, dou
 		// Turned text (a margin stamp, an axis label) is not body text either: its box
 		// runs across lines, so it would join lines that never meet in the fallback's
 		// page-wide grouping and inflate the words a corridor appears to cross.
-		if (w.rotation == 0 && (body <= 0.0 || w.font_size <= 0.0 || w.font_size <= LAYOUT_DISPLAY_FONT_RATIO * body)) {
+		if (w.rotation == 0 && !w.is_table &&
+		    (body <= 0.0 || w.font_size <= 0.0 || w.font_size <= LAYOUT_DISPLAY_FONT_RATIO * body)) {
 			body_words.push_back(w);
 		}
 	}
@@ -497,6 +561,7 @@ std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, dou
 	}
 	const double char_width = LayoutMedianCharWidth(body_words);
 	const double min_gutter = MaxValue<double>(LAYOUT_GUTTER_MIN_CHARS * char_width, 1.0);
+	const double narrow_gutter = MaxValue<double>(LAYOUT_NARROW_GUTTER_MIN_CHARS * char_width, 1.0);
 	double left = body_words.front().x0;
 	double right = body_words.front().x1;
 	for (const auto &w : body_words) {
@@ -571,7 +636,8 @@ std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, dou
 	// longest line-spanning runs before concluding that the page is one column.
 	auto gutters = choose_gutters(LayoutGutters(body_words, min_gutter));
 	if (gutters.empty()) {
-		gutters = choose_gutters(LayoutGuttersByVerticalRun(body_words, min_gutter, left, right, min_band));
+		gutters =
+		    choose_gutters(LayoutGuttersByVerticalRun(body_words, min_gutter, narrow_gutter, left, right, min_band));
 	}
 	if (gutters.empty()) {
 		return band_of;
@@ -621,6 +687,7 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 		bool rotated; // a line of turned text (rotation != 0)
 		double x0;
 		double x1;
+		bool is_table = false;
 	};
 	std::vector<size_t> order(words.size());
 	for (size_t i = 0; i < order.size(); i++) {
@@ -641,8 +708,13 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 	// stamp word used to swallow the next three to five lines and interleave their words.
 	std::vector<LineGroup> fragments;
 	std::vector<size_t> turned;
+	std::vector<size_t> tables;
 	for (size_t idx : order) {
 		const auto &w = words[idx];
+		if (w.is_table) {
+			tables.push_back(idx);
+			continue;
+		}
 		if (w.rotation != 0) {
 			turned.push_back(idx);
 			continue;
@@ -664,6 +736,21 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 		} else {
 			fragments.push_back({{idx}, bands[idx], w.y0, w.y1, false, false, w.x0, w.x1});
 		}
+	}
+	// A table comes after the lines to its left and before those to its right, so that it
+	// does not cut the text beside it in two.
+	const size_t text_fragments = fragments.size();
+	for (size_t idx : tables) {
+		const auto &table = words[idx];
+		double y0 = table.y0;
+		for (size_t i = 0; i < text_fragments; i++) {
+			const auto &line = fragments[i];
+			const bool beside = line.band == bands[idx] && line.y1 > table.y0 && line.y0 < table.y1;
+			if (beside && line.x0 < table.x0) {
+				y0 = MaxValue<double>(y0, std::nextafter(line.y0, line.y1));
+			}
+		}
+		fragments.push_back({{idx}, bands[idx], y0, table.y1, false, false, table.x0, table.x1, true});
 	}
 	// A line of turned text is the same test turned with it: words of one rotation in
 	// one band whose boxes overlap across the direction they are read. Upside-down
@@ -767,10 +854,10 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 		if (consumed[i]) {
 			continue;
 		}
-		bool merge = fragments[i].spanning;
-		if (!merge && !fragments[i].rotated) {
+		bool merge = fragments[i].spanning && !fragments[i].is_table;
+		if (!merge && !fragments[i].rotated && !fragments[i].is_table) {
 			for (size_t j = 0; j < fragments.size(); j++) {
-				if (fragments[j].spanning && overlaps(fragments[i], fragments[j])) {
+				if (fragments[j].spanning && !fragments[j].is_table && overlaps(fragments[i], fragments[j])) {
 					merge = true;
 					break;
 				}
@@ -783,8 +870,8 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 			while (changed) {
 				changed = false;
 				for (size_t j = 0; j < fragments.size(); j++) {
-					if (consumed[j] || fragments[j].rotated || !overlaps(group, fragments[j]) ||
-					    !connects(group, fragments[j])) {
+					if (consumed[j] || fragments[j].rotated || fragments[j].is_table ||
+					    !overlaps(group, fragments[j]) || !connects(group, fragments[j])) {
 						continue;
 					}
 					group.members.insert(group.members.end(), fragments[j].members.begin(), fragments[j].members.end());
@@ -896,7 +983,7 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 // removes when the line continues. Before 26.05 that is '-' alone; from 26.05 it
 // is also the soft hyphen and the characters its default
 // EndOfLineHyphenMode::RemoveAll treats as hyphens (TextOutputDev isHyphenChar).
-static size_t TrailingLineHyphenBytes(const string &line) {
+size_t TrailingLineHyphenBytes(const string &line) {
 #if POPPLER_VERSION_MAJOR > 26 || (POPPLER_VERSION_MAJOR == 26 && POPPLER_VERSION_MINOR >= 5)
 	static const char *const HYPHENS[] = {"-", "\xC2\xAD", "\xE2\x80\x90", "\xEF\xB9\xA3", "\xEF\xBC\x8D"};
 #else

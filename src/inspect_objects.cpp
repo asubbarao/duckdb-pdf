@@ -9,7 +9,7 @@ namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// qpdf suite: pdf_form_fields / pdf_annotations (table functions)
+// qpdf suite: pdf_objects(kind := 'form_fields') / pdf_objects(kind := 'annotations') (table functions)
 //
 // One VARCHAR path/glob argument resolved through the same ResolveFiles used
 // by read_pdf. Rows are materialized on the first scan call (side effects and
@@ -46,7 +46,7 @@ void PdfQpdfRowsEmit(PdfQpdfRowsState &st, DataChunk &output) {
 	output.SetChildCardinality(count);
 }
 
-// pdf_form_fields(files) -> one row per AcroForm field. page is NULL when the
+// pdf_objects(kind := 'form_fields') -> one row per AcroForm field. page is NULL when the
 // field has no widget annotation on any page; value is NULL when /V is unset.
 static unique_ptr<FunctionData> PdfFormFieldsBind(ClientContext &context, TableFunctionBindInput &input,
                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
@@ -76,12 +76,12 @@ static string PdfFormFieldTypeText(const string &raw_type) {
 
 static void PdfFormFieldsExecute(ClientContext &context, const string &path, std::vector<std::vector<Value>> &rows) {
 	string bytes;
-	ReadPdfInput(context, "pdf_form_fields", path, bytes);
+	ReadPdfInput(context, "pdf_objects", path, bytes);
 	std::vector<pdf_qpdf::FormField> fields;
 	try {
 		fields = pdf_qpdf::ReadFormFields(bytes);
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_form_fields: %s", string(e.what()));
+		throw InvalidInputException("pdf_objects: %s", string(e.what()));
 	}
 	for (auto &field : fields) {
 		// A field with no widget annotation on any page keeps page NULL.
@@ -104,7 +104,7 @@ static void PdfFormFieldsScan(ClientContext &context, TableFunctionInput &data_p
 	PdfQpdfRowsEmit(st, output);
 }
 
-// pdf_annotations(files) -> one row per page annotation. uri is populated for
+// pdf_objects(kind := 'annotations') -> one row per page annotation. uri is populated for
 // Link annotations with an /A /URI action; contents is NULL when absent. This
 // one function covers both "extract comments/highlights" and "extract
 // hyperlinks" (WHERE subtype = 'Link').
@@ -121,12 +121,12 @@ static unique_ptr<FunctionData> PdfAnnotationsBind(ClientContext &context, Table
 
 static void PdfAnnotationsExecute(ClientContext &context, const string &path, std::vector<std::vector<Value>> &rows) {
 	string bytes;
-	ReadPdfInput(context, "pdf_annotations", path, bytes);
+	ReadPdfInput(context, "pdf_objects", path, bytes);
 	std::vector<pdf_qpdf::Annotation> annotations;
 	try {
 		annotations = pdf_qpdf::ReadAnnotations(bytes);
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_annotations: %s", string(e.what()));
+		throw InvalidInputException("pdf_objects: %s", string(e.what()));
 	}
 	for (auto &annot : annotations) {
 		Value contents_val = annot.has_contents ? Value(annot.contents) : Value(LogicalType::VARCHAR);
@@ -150,7 +150,7 @@ static void PdfAnnotationsScan(ClientContext &context, TableFunctionInput &data_
 }
 
 //===--------------------------------------------------------------------===//
-// pdf_images(files) -> one row per embedded raster image XObject per page.
+// pdf_objects(kind := 'images') -> one row per embedded raster image XObject per page.
 //
 // The page walk, filter-chain inspection, encoded-bytes passthrough, and PNG
 // re-wrapping all live in qpdf_ops.cpp (the C++17 qpdf TU). This file resolves
@@ -185,12 +185,12 @@ static unique_ptr<FunctionData> PdfImagesBind(ClientContext &context, TableFunct
 static void PdfImagesExecute(ClientContext &context, const string &path, const string &password,
                              std::vector<std::vector<Value>> &rows) {
 	string bytes;
-	ReadPdfInput(context, "pdf_images", path, bytes);
+	ReadPdfInput(context, "pdf_objects", path, bytes);
 	std::vector<pdf_qpdf::EmbeddedImage> imgs;
 	try {
 		imgs = pdf_qpdf::ReadImages(bytes, password);
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_images: %s", string(e.what()));
+		throw InvalidInputException("pdf_objects: %s", string(e.what()));
 	}
 	for (auto &img : imgs) {
 		Value colorspace = img.colorspace.empty() ? Value(LogicalType::VARCHAR) : Value(img.colorspace);
@@ -213,7 +213,7 @@ static void PdfImagesScan(ClientContext &context, TableFunctionInput &data_p, Da
 	PdfQpdfRowsEmit(st, output);
 }
 
-//---- pdf_qpdf_info --------------------------------------------------------
+//---- pdf_info(detail := 'qpdf') --------------------------------------------------------
 struct PdfQpdfInfoBindData : public TableFunctionData {
 	vector<string> files;
 	string password;
@@ -284,12 +284,12 @@ static void PdfQpdfInfoScan(ClientContext &context, TableFunctionInput &data_p, 
 	while (count < STANDARD_VECTOR_SIZE && st.idx < bind.files.size()) {
 		auto &path = bind.files[st.idx];
 		string bytes;
-		ReadPdfInput(context, "pdf_qpdf_info", path, bytes);
+		ReadPdfInput(context, "pdf_info", path, bytes);
 		pdf_qpdf::DocumentStats s;
 		try {
 			s = pdf_qpdf::InspectDocument(bytes, bind.password);
 		} catch (const std::exception &e) {
-			throw IOException("pdf_qpdf_info: %s", string(e.what()));
+			throw IOException("pdf_info: %s", string(e.what()));
 		}
 		int c = 0;
 		OutString(output.data[c++], count, path);
@@ -335,7 +335,7 @@ void RegisterInspectObjects(PdfRegistry &registry) {
 	                              PdfQpdfRowsInit);
 	registry.objects.Add("annotations", NativePdfReader<PdfQpdfRowsBindData>(pdf_annotations));
 
-	// pdf_images: extract embedded raster image XObjects (stored JPEG/bitmap).
+	// pdf_objects(kind := 'images'): extract embedded raster image XObjects (stored JPEG/bitmap).
 	TableFunction pdf_images("pdf_images", {LogicalType::VARCHAR}, PdfImagesScan, PdfImagesBind, PdfQpdfRowsInit);
 	AddNamedParameter(pdf_images, "password", LogicalType::VARCHAR);
 	registry.objects.Add("images", NativePdfReader<PdfImagesBindData>(pdf_images));

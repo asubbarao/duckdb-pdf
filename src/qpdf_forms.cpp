@@ -746,7 +746,7 @@ std::vector<FormField> ReadFormFields(const std::string &pdf_bytes) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	std::vector<FormField> result;
 	QPDF doc;
-	OpenQpdfBytes(doc, "pdf_form_fields", pdf_bytes, "");
+	OpenQpdfBytes(doc, pdf_bytes, "");
 	QPDFAcroFormDocumentHelper acroform(doc);
 	if (!acroform.hasAcroForm()) {
 		return result;

@@ -121,22 +121,8 @@ private:
 	shared_ptr<pdf_page::PageReader> reader;
 };
 
-PdfDocument LoadDoc(const string &bytes, const string &password, const string &path);
-
-// Holds a poppler document and its VFS-backed byte buffer. load_from_raw_data
-// requires the buffer to remain valid for the document lifetime; C++ destroys
-// members in reverse declaration order, so `bytes` is declared first (lives
-// longer) and `doc` second (torn down first). No temp-file materialization —
-// paths resolve through DuckDB FileSystem (local, s3://, etc.).
-struct PdfDocHandle {
-	unique_ptr<string> bytes;
-	PdfDocument doc;
-};
-
-// Open a document for a scalar render function, matching pdf_to_text's error
-// style (InvalidInputException for missing/corrupt, encrypted-without-password).
-// Bytes come from DuckDB VFS; Poppler loads from the in-memory buffer only.
-PdfDocHandle LoadRenderDoc(const string &fn, const string &path, ClientContext &ctx);
+// Throws when it is not a readable PDF. `function` is the name the user called, for errors.
+PdfDocument LoadDoc(const string &function, const string &bytes, const string &password, const string &path);
 
 } // namespace pdf
 } // namespace duckdb

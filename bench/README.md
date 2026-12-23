@@ -11,6 +11,9 @@ git clone --depth 1 https://github.com/py-pdf/sample-files
 
 .venv/bin/python bench/tables.py --dataset tabula-java/src/test/resources/technology/tabula/icdar2013-dataset \
     --tools duckdb,pymupdf,pdfplumber,camelot-lattice,camelot-stream
+.venv/bin/pip install pymupdf4llm
+.venv/bin/python bench/markdown.py --tools duckdb,pymupdf4llm \
+    --dataset tabula-java/src/test/resources/technology/tabula/icdar2013-dataset GeoTopo.pdf
 .venv/bin/python bench/text.py GeoTopo.pdf --tools duckdb,pypdfium2,pymupdf,pypdf,pdfplumber,pdftotext \
     --truth GeoTopo.pdf=py-pdf-benchmarks/read/extraction-ground-truth/GeoTopo-book.txt --repeats 20
 ```

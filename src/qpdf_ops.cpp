@@ -35,7 +35,7 @@
 #include <qpdf/QPDFXRefEntry.hh>
 #include <qpdf/QUtil.hh>
 
-// OpenSSL — CMS/PKCS#7 verification for pdf_signatures (tier 2). Plain C API;
+// OpenSSL — CMS/PKCS#7 verification for pdf_objects(kind := 'signatures') (tier 2). Plain C API;
 // touches neither duckdb nor poppler, so it is safe to include in this TU.
 #include <openssl/bio.h>
 #include <openssl/cms.h>
@@ -86,11 +86,11 @@ std::recursive_mutex &QpdfMutex() {
 
 // Every read-only entry point opens from a byte buffer rather than a path, so
 // the caller reads the file through DuckDB's filesystem and an https:// or
-// s3:// document is as readable as a local one. `name` is only qpdf's label in
-// error messages. Writers still take paths: qpdf streams the source lazily into
+// s3:// document is as readable as a local one. Writers still take paths: qpdf streams the source lazily into
 // the output file it owns.
-void OpenQpdfBytes(QPDF &doc, const char *name, const std::string &pdf_bytes, const std::string &password) {
-	doc.processMemoryFile(name, pdf_bytes.data(), pdf_bytes.size(), password.empty() ? nullptr : password.c_str());
+void OpenQpdfBytes(QPDF &doc, const std::string &pdf_bytes, const std::string &password) {
+	doc.processMemoryFile("document", pdf_bytes.data(), pdf_bytes.size(),
+	                      password.empty() ? nullptr : password.c_str());
 }
 
 void Merge(const std::vector<std::string> &inputs, const std::string &output) {
@@ -376,7 +376,7 @@ std::vector<Annotation> ReadAnnotations(const std::string &pdf_bytes) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	std::vector<Annotation> annotations;
 	QPDF doc;
-	OpenQpdfBytes(doc, "pdf_annotations", pdf_bytes, "");
+	OpenQpdfBytes(doc, pdf_bytes, "");
 	QPDFPageDocumentHelper doc_pages(doc);
 	auto pages = doc_pages.getAllPages();
 	for (size_t page_idx = 0; page_idx < pages.size(); page_idx++) {
@@ -430,7 +430,7 @@ static void CollectOutlinePages(QPDFOutlineObjectHelper &item, const std::map<QP
 std::vector<int> ReadOutlinePages(const std::string &pdf_bytes, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
-	OpenQpdfBytes(doc, "pdf_outline", pdf_bytes, password);
+	OpenQpdfBytes(doc, pdf_bytes, password);
 	QPDFPageDocumentHelper doc_pages(doc);
 	std::map<QPDFObjGen, int> page_numbers;
 	auto pages = doc_pages.getAllPages();
@@ -559,7 +559,7 @@ void CollectStructureChildren(const QPDFObjectHandle &key, int inherited_page, s
 std::vector<StructureElement> ReadStructure(const std::string &pdf_bytes, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
-	OpenQpdfBytes(doc, "pdf_structure", pdf_bytes, password);
+	OpenQpdfBytes(doc, pdf_bytes, password);
 	std::vector<StructureElement> rows;
 	QPDFObjectHandle structure_root = doc.getRoot().getKey("/StructTreeRoot");
 	if (!structure_root.isDictionary()) {
@@ -647,7 +647,7 @@ std::vector<StructureElement> ReadStructure(const std::string &pdf_bytes, const 
 }
 
 //===--------------------------------------------------------------------===//
-// pdf_signatures — detect + cryptographically verify existing PDF signatures.
+// pdf_objects(kind := 'signatures') — detect + cryptographically verify existing PDF signatures.
 //
 // One SignatureInfo per filled AcroForm /Sig field. Tier 1: parse the signature
 // dictionary (/SubFilter, /M, /Name, /Reason, /Location, /ByteRange) and compute
@@ -764,7 +764,7 @@ std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const st
 	const int64_t file_size = static_cast<int64_t>(file_bytes.size());
 
 	QPDF doc;
-	OpenQpdfBytes(doc, "pdf_signatures", pdf_bytes, password);
+	OpenQpdfBytes(doc, pdf_bytes, password);
 	QPDFAcroFormDocumentHelper acroform(doc);
 	if (!acroform.hasAcroForm()) {
 		return sigs;
@@ -876,7 +876,7 @@ std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const st
 }
 
 //===--------------------------------------------------------------------===//
-// pdf_images — extract embedded raster image XObjects (the stored JPEG/bitmap,
+// pdf_objects(kind := 'images') — extract embedded raster image XObjects (the stored JPEG/bitmap,
 // not a page render). Walk each page's image resources via
 // QPDFPageObjectHelper::getImages(); per image, inspect the filter chain and
 // either pass the encoded bytes through (DCT->jpeg, JPX->jp2, CCITT->ccitt) or
@@ -979,7 +979,7 @@ std::string BufferToString(const std::shared_ptr<Buffer> &buf) {
 // so generalized/non-lossy filters are undone while lossy terminal filters
 // (DCT/JPX) and undecodable ones (CCITT) are left intact.
 std::string PipeStreamAtLevel(QPDFObjectHandle stream, qpdf_stream_decode_level_e level) {
-	Pl_Buffer pl("pdf_images");
+	Pl_Buffer pl("image");
 	bool attempted = false;
 	stream.pipeStreamData(&pl, &attempted, 0 /* encode_flags: no recompress */, level, true /* suppress warnings */,
 	                      false);
@@ -1058,7 +1058,7 @@ bool IsRgbColorSpace(const std::string &cs) {
 
 } // namespace
 
-// pdf_watermark / pdf_bates — stamp real Helvetica text on top of every page.
+// pdf_stamp — stamp real Helvetica text on top of every page.
 //
 // Both build a fresh content stream per page and append it to the page's
 // existing /Contents (so the stamp draws ON TOP), registering a standard
@@ -1188,7 +1188,7 @@ std::vector<EmbeddedImage> ReadImages(const std::string &pdf_bytes, const std::s
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	std::vector<EmbeddedImage> images;
 	QPDF doc;
-	OpenQpdfBytes(doc, "pdf_images", pdf_bytes, password);
+	OpenQpdfBytes(doc, pdf_bytes, password);
 	QPDFPageDocumentHelper doc_pages(doc);
 	auto pages = doc_pages.getAllPages();
 	for (size_t page_idx = 0; page_idx < pages.size(); page_idx++) {
@@ -1872,7 +1872,7 @@ static const char *EncryptionMethodName(QPDF::encryption_method_e m) {
 DocumentStats InspectDocument(const std::string &pdf_bytes, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
-	OpenQpdfBytes(doc, "pdf_qpdf_info", pdf_bytes, password);
+	OpenQpdfBytes(doc, pdf_bytes, password);
 
 	DocumentStats s;
 	s.is_linearized = doc.isLinearized();
@@ -1941,13 +1941,13 @@ DocumentStats InspectDocument(const std::string &pdf_bytes, const std::string &p
 std::string WriteJson(const std::string &pdf_bytes, const std::string &password, int json_version) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	if (json_version < 1) {
-		throw std::runtime_error("pdf_json: json_version must be >= 1");
+		throw std::runtime_error("json_version must be >= 1");
 	}
 	QPDF doc;
 	doc.setSuppressWarnings(true);
-	OpenQpdfBytes(doc, "pdf_json", pdf_bytes, password);
+	OpenQpdfBytes(doc, pdf_bytes, password);
 	std::string out;
-	Pl_String pipe("pdf_json", nullptr, out);
+	Pl_String pipe("json", nullptr, out);
 	// Structure-only: do not inline stream bytes (images/fonts) into the JSON.
 	std::set<std::string> wanted; // empty => all objects
 	doc.writeJSON(json_version, &pipe, qpdf_dl_none, qpdf_sj_none, /*file_prefix=*/"", wanted);

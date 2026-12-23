@@ -8,7 +8,7 @@ namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// read_pdf_lines  -> one row per layout-preserving line of text
+// read_pdf(grain := 'line')  -> one row per layout-preserving line of text
 // (analog to the community `read_lines` extension, but PDF-aware). Splits each
 // page's extracted text on newlines; honors the same `layout` knob as read_pdf.
 //===--------------------------------------------------------------------===//
@@ -21,7 +21,7 @@ static unique_ptr<FunctionData> ReadPdfLinesBind(ClientContext &context, TableFu
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<ReadPdfLinesBindData>();
 	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
-	ParseNamed(input.named_parameters, result->opt);
+	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR};
@@ -43,7 +43,7 @@ static void LinesLoadPage(const PdfPageScan &g, const PdfOptions &opt, ReadPdfLi
 		return;
 	}
 	const bool auto_layout = LayoutIsAuto(opt.layout);
-	auto layout = LayoutFromString(opt.layout, false);
+	auto layout = LayoutFromString(opt.layout, false, opt.function);
 	auto dimensions = PageDisplayDimensions(*lane.page);
 	lane.page_label = PdfPageLabel(g, lane.page);
 	// 'auto' takes the geometry engine, so a line here is the same object a

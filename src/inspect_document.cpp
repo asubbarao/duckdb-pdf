@@ -146,7 +146,7 @@ static const char *DestinationTypeName(poppler::destination::type_enum t) {
 unique_ptr<FunctionData> PdfInspectBindCommon(ClientContext &context, TableFunctionBindInput &input) {
 	auto result = make_uniq<PdfInspectBindData>();
 	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
-	ParseNamed(input.named_parameters, result->opt);
+	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	return std::move(result);
 }
@@ -291,7 +291,7 @@ static void PdfInfoScan(ClientContext &context, TableFunctionInput &data_p, Data
 		PdfDocument doc;
 		try {
 			ReadAllBytes(context, path, bytes);
-			doc = LoadDoc(bytes, bind.opt.password, path);
+			doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, path);
 		} catch (const std::exception &) {
 			context.BlockingInterruptCheck();
 			if (!bind.opt.ignore_errors)
@@ -437,7 +437,7 @@ static void PdfInfoScan(ClientContext &context, TableFunctionInput &data_p, Data
 }
 
 //===--------------------------------------------------------------------===//
-// pdf_outline  -> one row per bookmark (depth-first document order)
+// pdf_objects(kind := 'outline')  -> one row per bookmark (depth-first document order)
 //===--------------------------------------------------------------------===//
 struct PdfOutlineRow {
 	int ord = 0;   // 1-based, depth-first document order
@@ -470,7 +470,7 @@ struct PdfOutlineState : public GlobalTableFunctionState {
 };
 
 //===--------------------------------------------------------------------===//
-// pdf_structure -> one row per tagged structure element (depth-first)
+// pdf_objects(kind := 'structure') -> one row per tagged structure element (depth-first)
 //===--------------------------------------------------------------------===//
 struct PdfStructureState : public GlobalTableFunctionState {
 	idx_t file_idx = 0;
@@ -519,7 +519,11 @@ static void PdfStructureScan(ClientContext &context, TableFunctionInput &data_p,
 			string bytes;
 			try {
 				ReadAllBytes(context, st.current_file, bytes);
-				st.rows = pdf_qpdf::ReadStructure(bytes, bind.opt.password);
+				try {
+					st.rows = pdf_qpdf::ReadStructure(bytes, bind.opt.password);
+				} catch (const std::exception &e) {
+					throw InvalidInputException("pdf_objects: %s", string(e.what()));
+				}
 				int first_page = bind.opt.first_page > 0 ? bind.opt.first_page : 1;
 				int last_page = bind.opt.last_page;
 				if (last_page < 0) {
@@ -609,7 +613,7 @@ static void PdfOutlineScan(ClientContext &context, TableFunctionInput &data_p, D
 			string bytes;
 			try {
 				ReadAllBytes(context, st.current_file, bytes);
-				auto doc = LoadDoc(bytes, bind.opt.password, st.current_file);
+				auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
 				unique_ptr<poppler::toc> toc(doc->create_toc());
 				if (toc && toc->root()) {
 					int ord = 0;
@@ -650,7 +654,7 @@ static void PdfOutlineScan(ClientContext &context, TableFunctionInput &data_p, D
 }
 
 //===--------------------------------------------------------------------===//
-// pdf_attachments  -> one row per embedded file
+// pdf_objects(kind := 'attachments')  -> one row per embedded file
 //===--------------------------------------------------------------------===//
 struct PdfAttachmentRow {
 	string name;
@@ -698,7 +702,7 @@ static void PdfAttachmentsScan(ClientContext &context, TableFunctionInput &data_
 			st.current_file = bind.files[st.file_idx++];
 			string bytes;
 			ReadAllBytes(context, st.current_file, bytes);
-			auto doc = LoadDoc(bytes, bind.opt.password, st.current_file);
+			auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
 			// embedded_file objects are owned by the document — copy everything
 			// out while the document is alive.
 			for (auto attachment : doc->embedded_files()) {
@@ -735,21 +739,7 @@ static void PdfAttachmentsScan(ClientContext &context, TableFunctionInput &data_
 	output.SetChildCardinality(count);
 }
 
-//===--------------------------------------------------------------------===//
-// Comprehensive poppler-cpp surface (high-value gaps)
-//   pdf_pages_info  — per-page geometry / orientation / label
-//   pdf_info        — includes permission bits + form/js/ids/mode
-//   pdf_fonts       — embedded/external font inventory
-//   pdf_destinations— named destination map
-//   pdf_page_images — render every page to PNG (SQL handoff for SOTA OCR)
-//   pdf_write_page_images — write page PNGs to out_dir/<stem>/p{N}.png
-// Comprehensive qpdf surface (high-value gaps)
-//   pdf_qpdf_info   — linearization / xref / encryption details
-//   pdf_json        — structural JSON dump
-//   pdf_repair      — content-normalization repair write
-//===--------------------------------------------------------------------===//
-
-//---- pdf_pages_info -------------------------------------------------------
+//---- pdf_objects(kind := 'pages') -------------------------------------------------------
 struct PdfPagesInfoRow {
 	int page = 0;
 	double width = 0, height = 0;
@@ -803,7 +793,7 @@ static void PdfPagesInfoScan(ClientContext &context, TableFunctionInput &data_p,
 			st.current_file = bind.files[st.file_idx++];
 			string bytes;
 			ReadAllBytes(context, st.current_file, bytes);
-			auto doc = LoadDoc(bytes, bind.opt.password, st.current_file);
+			auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
 			st.has_page_labels = doc.HasPageLabels();
 			st.page_count = doc->pages();
 			for (int i = 0; i < st.page_count; i++) {
@@ -857,7 +847,7 @@ static void PdfPagesInfoScan(ClientContext &context, TableFunctionInput &data_p,
 	output.SetChildCardinality(count);
 }
 
-//---- pdf_fonts ------------------------------------------------------------
+//---- pdf_objects(kind := 'fonts') ------------------------------------------------------------
 struct PdfFontRow {
 	int page = 0; // 1-based; 0 when unknown / document-level
 	string name;
@@ -904,7 +894,7 @@ static void PdfFontsScan(ClientContext &context, TableFunctionInput &data_p, Dat
 			st.current_file = bind.files[st.file_idx++];
 			string bytes;
 			ReadAllBytes(context, st.current_file, bytes);
-			auto doc = LoadDoc(bytes, bind.opt.password, st.current_file);
+			auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
 			// Prefer the page-walking iterator so each font is tagged with the
 			// page it first appears on; fall back to document::fonts() if the
 			// iterator is unavailable.
@@ -956,7 +946,7 @@ static void PdfFontsScan(ClientContext &context, TableFunctionInput &data_p, Dat
 	output.SetChildCardinality(count);
 }
 
-//---- pdf_destinations -----------------------------------------------------
+//---- pdf_objects(kind := 'destinations') -----------------------------------------------------
 struct PdfDestRow {
 	string name;
 	string type;
@@ -1004,7 +994,7 @@ static void PdfDestinationsScan(ClientContext &context, TableFunctionInput &data
 			st.current_file = bind.files[st.file_idx++];
 			string bytes;
 			ReadAllBytes(context, st.current_file, bytes);
-			auto doc = LoadDoc(bytes, bind.opt.password, st.current_file);
+			auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
 			// create_destination_map returns by value; destinations are movable.
 			auto dest_map = doc->create_destination_map();
 			for (auto &kv : dest_map) {

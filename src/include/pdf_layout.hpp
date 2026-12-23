@@ -13,9 +13,9 @@ namespace pdf {
 // Reading order is a geometric fact, not a rendering hint. Words arrive from
 // page::text_list() (or OCR) with bounding boxes, and everything a reader needs
 // — which column a word sits in, which line, and what order the lines go in —
-// follows from those boxes. This is the single implementation: read_pdf,
-// read_pdf_words, read_pdf_lines, read_pdf_elements and pdf_to_markdown all
-// group words through it, so they cannot disagree about what a line is.
+// follows from those boxes. This is the single implementation: every grain of
+// read_pdf, read_pdf_words and Markdown group words through it, so they cannot
+// disagree about what a line is.
 //
 // Poppler's own text modes stay reachable through `layout` because they answer
 // different questions: 'physical' pads with spaces to imitate the printed page,
@@ -32,6 +32,9 @@ struct LayoutWord {
 	// Whether the page draws a space character right before or after the word.
 	bool space_drawn_before = false;
 	bool space_drawn_after = false;
+	// The box of a whole table instead of a word. It has no part in finding the columns,
+	// and is a line of its own whatever stands beside it.
+	bool is_table = false;
 	string text;
 };
 
@@ -49,6 +52,7 @@ struct MergedTextBox {
 	bool space_drawn_before = false;
 	bool space_drawn_after = false;
 	int rotation = 0;
+	pdf_page::FontStyle style;
 };
 
 // Where a word sits along the direction its line is read, so that sorting a line's
@@ -70,6 +74,9 @@ static constexpr double LAYOUT_LINE_OVERLAP_MIN_RATIO = 0.5;
 // Poppler reports a ligature run, or a superscript such as "26" + "th", as separate
 // boxes and the extension would join them with a space. Merge them back into one word.
 std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes);
+
+// A word of letters, as prose is made of, rather than a number, code or symbol.
+bool LayoutIsAlphabeticWord(const string &text);
 
 // The rotation every word on the page shares, or 0 when the page is upright or
 // mixes rotations (its turned words are margin stamps and axis labels, not the body).
@@ -114,6 +121,9 @@ std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, dou
 std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<int32_t> &bands,
                                    const std::vector<std::pair<double, double>> &gutters = {},
                                    std::vector<bool> *spanning_lines = nullptr);
+
+// Byte length of a hyphen at the end of a line that goes on in the next one, or 0.
+size_t TrailingLineHyphenBytes(const string &line);
 
 // The page as text, one line per geometric line, columns in reading order.
 // A line ending in a hyphen is joined to the next line of the same column with

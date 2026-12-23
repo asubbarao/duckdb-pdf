@@ -7,7 +7,7 @@ namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// pdf_chunks -> retrieval-ready chunks over the element grain
+// read_pdf(grain := 'chunk') -> retrieval-ready chunks over the element grain
 //   (file, chunk_idx, text, page_start, page_end, n_chars, heading)
 //
 // Deterministic packing of the element grain's rows (same segmentation, same
@@ -48,7 +48,7 @@ namespace pdf {
 //      the min/max element pages contributing to the chunk's core.
 //===--------------------------------------------------------------------===//
 
-// Defaults for the pdf_chunks named parameters.
+// Defaults for the named parameters of the chunk grain.
 static constexpr int32_t CHUNK_DEFAULT_SIZE = 1200;
 
 static constexpr int32_t CHUNK_DEFAULT_OVERLAP = 150;
@@ -243,7 +243,7 @@ static unique_ptr<FunctionData> PdfChunksBind(ClientContext &context, TableFunct
 	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
 	// Chunks inherit the element reader's legacy native-only default.
 	result->opt.auto_ocr = false;
-	ParseNamed(input.named_parameters, result->opt);
+	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	int32_t chunk_size = CHUNK_DEFAULT_SIZE;
 	int32_t overlap = CHUNK_DEFAULT_OVERLAP;
@@ -256,14 +256,13 @@ static unique_ptr<FunctionData> PdfChunksBind(ClientContext &context, TableFunct
 		}
 	}
 	if (chunk_size < 1) {
-		throw InvalidInputException("pdf_chunks: chunk_size must be >= 1 (got %d)", chunk_size);
+		throw InvalidInputException("read_pdf: chunk_size must be >= 1 (got %d)", chunk_size);
 	}
 	if (overlap < 0) {
-		throw InvalidInputException("pdf_chunks: overlap must be >= 0 (got %d)", overlap);
+		throw InvalidInputException("read_pdf: overlap must be >= 0 (got %d)", overlap);
 	}
 	if (overlap >= chunk_size) {
-		throw InvalidInputException("pdf_chunks: overlap (%d) must be smaller than chunk_size (%d)", overlap,
-		                            chunk_size);
+		throw InvalidInputException("read_pdf: overlap (%d) must be smaller than chunk_size (%d)", overlap, chunk_size);
 	}
 	result->chunk_size = (size_t)chunk_size;
 	result->overlap = (size_t)overlap;
@@ -305,9 +304,9 @@ static void PdfChunksScan(ClientContext &context, TableFunctionInput &data_p, Da
 }
 
 void RegisterReadChunks(PdfRegistry &registry) {
-	// pdf_chunks packs the element grain into retrieval-ready chunks; it
+	// read_pdf(grain := 'chunk') packs the element grain into retrieval-ready chunks; it
 	// honors the same file handling + page-range/password params as
-	// read_pdf_elements plus its own chunk_size / overlap knobs.
+	// read_pdf(grain := 'element') plus its own chunk_size / overlap knobs.
 	TableFunction pdf_chunks("pdf_chunks", {LogicalType::VARCHAR}, PdfChunksScan, PdfChunksBind, PdfChunksInit);
 	AddOcrNamedParams(pdf_chunks);
 	AddNamedParameter(pdf_chunks, "chunk_size", LogicalType::INTEGER);

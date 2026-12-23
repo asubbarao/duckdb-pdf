@@ -9,7 +9,7 @@ namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// read_pdf_tables  -> one row per table row, cells as VARCHAR[]
+// read_pdf(grain := 'table')  -> one row per table row, cells as VARCHAR[]
 // Backed by ReconstructTableGrids over the positions of the words of a page.
 //===--------------------------------------------------------------------===//
 struct ReadPdfTablesBindData : public TableFunctionData {
@@ -17,9 +17,7 @@ struct ReadPdfTablesBindData : public TableFunctionData {
 	PdfOptions opt;
 };
 
-using TableGrid = std::vector<std::vector<std::string>>;
-
-using ReadPdfTablesScan = PdfWholeFileScan<std::vector<TableGrid>>;
+using ReadPdfTablesScan = PdfWholeFileScan<std::vector<PageTable>>;
 
 struct TableRow {
 	int page = 0;        // 1-based
@@ -34,7 +32,7 @@ static unique_ptr<FunctionData> ReadPdfTablesBind(ClientContext &context, TableF
                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<ReadPdfTablesBindData>();
 	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
-	ParseNamed(input.named_parameters, result->opt);
+	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER,
 	                LogicalType::LIST(LogicalType::VARCHAR)};
@@ -44,32 +42,7 @@ static unique_ptr<FunctionData> ReadPdfTablesBind(ClientContext &context, TableF
 
 static unique_ptr<GlobalTableFunctionState> ReadPdfTablesInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<ReadPdfTablesBindData>();
-	unique_ptr<ReadPdfTablesScan> g;
-	try {
-		g = make_uniq<ReadPdfTablesScan>(context, bind.files[0], bind.opt);
-	} catch (const std::exception &e) {
-		// unwrap duckdb exceptions (their .what() is JSON) to expose the clean inner message
-		// e.g. "read_pdf_tables: read_pdf: could not open '...'"
-		ErrorData ed(e);
-		throw InvalidInputException("read_pdf_tables: %s", ed.HasError() ? ed.RawMessage() : string(e.what()));
-	}
-	return std::move(g);
-}
-
-static std::vector<PdfWord> TableWordsFromBoxes(const std::vector<MergedTextBox> &boxes) {
-	std::vector<PdfWord> words;
-	words.reserve(boxes.size());
-	for (auto &box : boxes) {
-		PdfWord word;
-		word.xMin = box.x0;
-		word.yMin = box.y0;
-		word.xMax = box.x1;
-		word.yMax = box.y1;
-		word.font_size = box.has_font ? box.font_size : 0.0;
-		word.text = box.text;
-		words.push_back(std::move(word));
-	}
-	return words;
+	return make_uniq<ReadPdfTablesScan>(context, bind.files[0], bind.opt);
 }
 
 static std::vector<PdfWord> TableWordsFromOcr(const std::vector<OcrWord> &boxes) {
@@ -111,9 +84,10 @@ static void ReadPdfTablesDecode(ClientContext &context, TableFunctionInput &data
 		if (lane.lane == 0) {
 			int page_number = g.FirstPage();
 			int table_index = 0;
-			for (auto &grids : g.WaitForPages()) {
+			for (auto &tables : g.WaitForPages()) {
 				page_number++;
-				for (auto &grid : grids) {
+				for (auto &table : tables) {
+					auto &grid = table.cells;
 					if (grid.size() < 2 || grid.front().size() < 2) {
 						continue;
 					}

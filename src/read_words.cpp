@@ -12,7 +12,7 @@ namespace pdf {
 //
 // Extra columns (app-LOC killers for mark / detect packs):
 //   line        — 1-based geometric line id within the page (vertical-overlap
-//                 clustering, same rule as read_pdf_elements). Enables equi-join
+//                 clustering, same rule as read_pdf(grain := 'element')). Enables equi-join
 //                 of words→lines and string_agg line rebuild without a second
 //                 Poppler walk or DIY y_key clustering.
 //   page_width  — crop-box width in points for the word's page (matches
@@ -27,7 +27,7 @@ static unique_ptr<FunctionData> ReadPdfWordsBind(ClientContext &context, TableFu
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<ReadPdfWordsBindData>();
 	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
-	ParseNamed(input.named_parameters, result->opt);
+	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::DOUBLE,
 	                LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::VARCHAR,
@@ -66,7 +66,7 @@ struct ReadPdfWordsLane : public PdfPageLane {
 // Geometric line ids for a page of word bboxes. Same vertical-overlap rule as
 // Word grouping for read_pdf_words. Both the line id and the
 // column id come from the shared layout engine, so `line` means the same thing
-// here, in read_pdf_lines and in read_pdf_elements: words that share a line of
+// here, in the line grain and in the element grain: words that share a line of
 // a column. Grouping words by vertical overlap alone — which is what this used
 // to do — fuses the two halves of a multi-column page into one line.
 struct WordGrouping {

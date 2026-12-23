@@ -16,6 +16,13 @@
 namespace duckdb {
 namespace pdf_page {
 
+// How a font looks, from its descriptor and its name, since many files fill in only one.
+struct FontStyle {
+	bool bold = false;
+	bool italic = false; // not set for the letters of formulas, which are always slanted
+	bool monospaced = false;
+};
+
 // Coordinates are points from the top left of the displayed page.
 struct Word {
 	double x0 = 0.0;
@@ -25,8 +32,9 @@ struct Word {
 	std::string text;
 	std::string font_name;
 	double font_size = 0.0;
-	double baseline = 0.0;       // y of the baseline; its x for quarter-turned text
-	int rotation = 0;            // quarter turns clockwise, 0 for upright text
+	double baseline = 0.0; // y of the baseline; its x for quarter-turned text
+	int rotation = 0;      // quarter turns clockwise, 0 for upright text
+	FontStyle style;
 	bool has_space_after = true; // Poppler's guess from the distance to the next word
 	// Whether the page draws a space character right before or after the word.
 	bool space_drawn_before = false;

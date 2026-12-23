@@ -7,7 +7,7 @@ namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// read_pdf_elements -> one row per layout element
+// read_pdf(grain := 'element') -> one row per layout element
 //   (file, page_number, element_idx, element_type, text, font_size,
 //    bbox_x0, bbox_y0, bbox_x1, bbox_y1, font_name)
 //
@@ -78,8 +78,7 @@ static constexpr double ELEM_BLOCK_GAP_RATIO = 0.6;
 // Rule 2b: relative font-size change > this fraction starts a new block.
 static constexpr double ELEM_FONT_CHANGE_RATIO = 0.15;
 
-// Rule 4: heading must be at least this multiple of the body font size...
-static constexpr double ELEM_HEADING_SIZE_RATIO = 1.15;
+// Rule 4: heading must be at least ELEM_HEADING_SIZE_RATIO times the body font size
 
 // ...and shorter than this many characters (long large-print runs are not headings).
 static constexpr size_t ELEM_HEADING_MAX_CHARS = 200;
@@ -213,7 +212,7 @@ static size_t ElemSkipZw(const string &s, size_t i) {
 	return i;
 }
 
-// Shared by read_pdf_elements and pdf_to_markdown. UTF-8 bullets Word /
+// Shared by read_pdf(grain := 'element') and pdf_text(format: 'markdown'). UTF-8 bullets Word /
 // Google Docs actually emit (● U+25CF) plus the historical • – ▪ set.
 static const char *kElemBulletGlyphs[] = {
     "\xE2\x80\xA2", // • U+2022
@@ -227,6 +226,9 @@ static const char *kElemBulletGlyphs[] = {
     "\xE2\x81\x83", // ⁃ U+2043
     "\xC2\xB7",     // · U+00B7
     "\xE2\x96\xB8", // ▸ U+25B8
+    "\xEF\x82\xB7", // U+F0B7, the bullet of Word's Symbol font
+    "\xEF\x82\xA7", // U+F0A7, the square of its Wingdings font
+    "\xEF\x83\x98", // U+F0D8, the arrowhead of the same
 };
 
 bool ElemIsListMarkerLine(const string &line_text) {
@@ -303,7 +305,7 @@ string ElemMarkdownListLine(const string &plain) {
 }
 
 // After per-page classify: demote repeating header/footer chrome so
-// pdf_chunks.heading is a section title, not "TIM MADDEN" / running title.
+// the heading of a chunk is a section title, not "TIM MADDEN" / running title.
 // Per-instance: a mid-page cover byline with the same text stays a heading.
 // A hit is chrome when THIS instance sits in the band AND the same text
 // sits in that band on >= ELEM_RUNNING_MIN_PAGES distinct pages.
@@ -361,7 +363,7 @@ static void ElemDemoteRunningHeaders(std::vector<PdfElementRow> &rows, const std
 }
 
 // Rule 1: cluster one page's words into lines.
-// Lines for read_pdf_elements. Grouping and reading order come from the shared
+// Lines for read_pdf(grain := 'element'). Grouping and reading order come from the shared
 // layout engine, so a two-column page no longer merges words from both columns
 // into one line — the limitation the segmentation contract above documented.
 // This function only adds the element-specific payload: the joined text and the
@@ -376,6 +378,7 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 		if (w.has_size_signal) {
 			g.font_size = w.size_signal;
 		}
+		g.is_table = w.table >= 0;
 		LayoutWord box = g;
 		box.x0 = w.x0;
 		box.y0 = w.y0;
@@ -386,7 +389,8 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 	}
 	std::vector<std::pair<double, double>> gutters;
 	auto bands = LayoutColumnBands(geom, page_width, page_height, &gutters);
-	auto line_ids = LayoutLineIds(geom, bands, gutters);
+	std::vector<bool> spanning;
+	auto line_ids = LayoutLineIds(geom, bands, gutters, &spanning);
 	int32_t line_count = 0;
 	for (int32_t l : line_ids) {
 		line_count = MaxValue<int32_t>(line_count, l);
@@ -408,7 +412,7 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 		ElemFontHistogram line_hist;
 		ElemFontHistogram line_size_hist;
 		for (size_t k = 0; k < idxs.size(); k++) {
-			const auto &w = words[idxs[k]];
+			auto &w = words[idxs[k]];
 			const auto &r = reading[idxs[k]];
 			line.reading_y0 = k == 0 ? r.y0 : MinValue<double>(line.reading_y0, r.y0);
 			line.reading_y1 = k == 0 ? r.y1 : MaxValue<double>(line.reading_y1, r.y1);
@@ -425,8 +429,10 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 			}
 			if (k > 0 && LayoutSpaceBetween(geom[idxs[k - 1]], geom[idxs[k]])) {
 				line.text += " ";
+				w.space_before = true;
 			}
 			line.text += w.text;
+			line.table = w.table;
 			if (w.has_font) {
 				ElemFontTally(line_hist, w.font_size, Utf8CodepointCount(w.text));
 			}
@@ -440,6 +446,20 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 		line.font_size = ElemModalFontSize(line_hist);
 		line.size_signal = ElemModalFontSize(line_size_hist);
 		line.has_font = !line_hist.empty();
+	}
+	// Lines across the columns make up a column of their own, numbered -1.
+	std::map<int32_t, double> column_x1;
+	auto column_of = [&](size_t li) {
+		return spanning[li] ? -1 : bands[members[li].front()];
+	};
+	for (size_t li = 0; li < lines.size(); li++) {
+		if (lines[li].table < 0) {
+			auto &reached = column_x1.emplace(column_of(li), lines[li].x1).first->second;
+			reached = MaxValue<double>(reached, lines[li].x1);
+		}
+	}
+	for (size_t li = 0; li < lines.size(); li++) {
+		lines[li].column_x1 = column_x1[column_of(li)];
 	}
 	return lines;
 }
@@ -455,7 +475,9 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 	std::vector<double> heights;
 	heights.reserve(lines.size());
 	for (auto &line : lines) {
-		heights.push_back(line.reading_y1 - line.reading_y0);
+		if (line.table < 0) {
+			heights.push_back(line.reading_y1 - line.reading_y0);
+		}
 	}
 	double median_height = Median(heights);
 
@@ -472,7 +494,7 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 			    prev.size_signal > 0 && cur.size_signal > 0 &&
 			    std::fabs(cur.size_signal - prev.size_signal) > ELEM_FONT_CHANGE_RATIO * prev.size_signal; // rule 2b
 			bool list_break = ElemIsListMarkerLine(cur.text);                                              // rule 2c
-			start_new = gap_break || font_break || list_break;
+			start_new = gap_break || font_break || list_break || prev.table >= 0 || cur.table >= 0;
 		}
 		if (start_new) {
 			blocks.emplace_back();
@@ -485,6 +507,8 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 		PdfElementRow row;
 		row.page_number = page_number;
 		row.element_idx = ++element_idx;
+		row.first_line = block.front();
+		row.end_line = block.back() + 1;
 		ElemFontHistogram block_hist;
 		ElemFontHistogram block_size_hist;
 		ElemFontNameHistogram block_font_hist;
@@ -527,11 +551,15 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 		row.font_name = ElemModalFontName(block_font_hist);
 		row.has_font_name = !block_font_hist.empty();
 
+		row.relative_size = body_size > 0 ? block_size / body_size : 0.0;
+
 		const string &first_line_text = lines[block.front()].text;
-		if ((block_size > 0 && body_size > 0 && block_size >= ELEM_HEADING_SIZE_RATIO * body_size &&
-		     Utf8CodepointCount(row.text) < ELEM_HEADING_MAX_CHARS) ||
-		    ((body_size <= 0 || block_size >= ELEM_CAPS_HEADING_MIN_SIZE_RATIO * body_size) &&
-		     ElemIsAllCapsHeading(row.text, word_count))) {
+		if (lines[block.front()].table >= 0) {
+			row.element_type = "table";
+		} else if ((block_size > 0 && body_size > 0 && block_size >= ELEM_HEADING_SIZE_RATIO * body_size &&
+		            Utf8CodepointCount(row.text) < ELEM_HEADING_MAX_CHARS) ||
+		           ((body_size <= 0 || block_size >= ELEM_CAPS_HEADING_MIN_SIZE_RATIO * body_size) &&
+		            ElemIsAllCapsHeading(row.text, word_count))) {
 			row.element_type = "heading"; // rule 4 (font size) or 4b (ALL-CAPS)
 		} else if (ElemIsListMarkerLine(first_line_text)) {
 			row.element_type = "list_item"; // rule 5
@@ -544,7 +572,145 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 	}
 }
 
-PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptions &opt) {
+// How a table that crosses the gutter between two reading columns reads on one side of it.
+struct ElemTableSide {
+	double words_per_line = 0.0;
+	double alphabetic = 0.0; // share of its words
+};
+
+static ElemTableSide ElemReadTableSide(const std::vector<MergedTextBox> &boxes, const PageTable &table, double from,
+                                       double to) {
+	std::vector<LayoutWord> words;
+	size_t alphabetic = 0;
+	for (auto &box : boxes) {
+		const double x = 0.5 * (box.x0 + box.x1);
+		if (x >= from && x < to && table.Contains(box.x0, box.y0, box.x1, box.y1)) {
+			words.push_back(LayoutWordFromBox(box));
+			alphabetic += LayoutIsAlphabeticWord(box.text);
+		}
+	}
+	ElemTableSide side;
+	if (!words.empty()) {
+		std::vector<int32_t> one_column(words.size(), 0);
+		const auto lines = LayoutLineIds(words, one_column);
+		side.words_per_line =
+		    static_cast<double>(words.size()) / static_cast<double>(*std::max_element(lines.begin(), lines.end()));
+		side.alphabetic = static_cast<double>(alphabetic) / static_cast<double>(words.size());
+	}
+	return side;
+}
+
+// Lines of two reading columns stand beside each other like the cells of a table.
+static bool ElemIsTextInColumns(const std::vector<MergedTextBox> &boxes, const PageTable &table,
+                                const std::vector<std::pair<double, double>> &gutters) {
+	for (auto &gutter : gutters) {
+		const double middle = 0.5 * (gutter.first + gutter.second);
+		if (table.is_ruled || table.x0 >= middle || table.x1 <= middle) {
+			continue;
+		}
+		const auto left = ElemReadTableSide(boxes, table, table.x0, middle);
+		const auto right = ElemReadTableSide(boxes, table, middle, NumericLimits<double>::Maximum());
+		auto is_text = [](const ElemTableSide &side, double min_alphabetic) {
+			return side.words_per_line >= 5.0 && side.alphabetic >= min_alphabetic;
+		};
+		if (is_text(left, 0.8) || is_text(right, 0.8) || (is_text(left, 0.5) && is_text(right, 0.5))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// A caller of the table grain asked for tables, and gets doubtful ones too. In running
+// text those would do harm: the labels of a drawing are a few short entries in a large
+// grid, and prose beside notes in the margin has cells as long as paragraphs.
+static bool ElemIsClearTable(const PageTable &table) {
+	if (table.cells.size() < 2 || table.cells.front().size() < 2) {
+		return false;
+	}
+	size_t filled = 0, characters = 0;
+	for (auto &row : table.cells) {
+		for (auto &cell : row) {
+			filled += !cell.empty();
+			characters += Utf8CodepointCount(cell);
+		}
+	}
+	const bool is_sparse = filled * 5 < table.cells.size() * table.cells.front().size() * 2;
+	return !(is_sparse && characters <= 5 * filled) && !(!table.is_ruled && characters > 200 * filled);
+}
+
+// Frames around the links of a paragraph look like a small ruled table, but the lines run
+// on across its border.
+static bool ElemCutsLines(const std::vector<MergedTextBox> &boxes, const PageTable &table) {
+	size_t cuts = 0;
+	for (size_t i = 1; i < boxes.size(); i++) {
+		const auto &a = boxes[i - 1], &b = boxes[i];
+		const double height = MinValue(a.y1 - a.y0, b.y1 - b.y0);
+		const double overlap = MinValue(a.y1, b.y1) - MaxValue(a.y0, b.y0);
+		cuts += overlap > 0.5 * height && std::fabs(b.x0 - a.x1) < 0.5 * height &&
+		        table.Contains(a.x0, a.y0, a.x1, a.y1) != table.Contains(b.x0, b.y0, b.x1, b.y1);
+	}
+	return cuts * 2 >= table.cells.size();
+}
+
+// The tables of a page of running text. Reading columns are searched one by one, unless a
+// table goes across them.
+static std::vector<PageTable> ElemFindTables(const std::vector<MergedTextBox> &boxes,
+                                             const std::vector<pdf_page::Rule> &rules, double page_width,
+                                             double page_height) {
+	std::vector<PageTable> tables;
+	std::vector<std::pair<double, double>> gutters;
+	const auto bands = LayoutColumnBands(LayoutWordsFromBoxes(boxes), page_width, page_height, &gutters);
+	for (auto &table : ReconstructTableGrids(TableWordsFromBoxes(boxes), rules)) {
+		if (ElemIsClearTable(table) && !ElemCutsLines(boxes, table) && !ElemIsTextInColumns(boxes, table, gutters)) {
+			tables.push_back(std::move(table));
+		}
+	}
+	for (int32_t band = 0; !gutters.empty() && band <= static_cast<int32_t>(gutters.size()); band++) {
+		std::vector<MergedTextBox> column;
+		for (size_t i = 0; i < boxes.size(); i++) {
+			auto &box = boxes[i];
+			if (bands[i] == band && std::none_of(tables.begin(), tables.end(), [&](const PageTable &table) {
+				    return table.Contains(box.x0, box.y0, box.x1, box.y1);
+			    })) {
+				column.push_back(box);
+			}
+		}
+		for (auto &table : ReconstructTableGrids(TableWordsFromBoxes(column), {})) {
+			if (ElemIsClearTable(table) && !ElemCutsLines(column, table)) {
+				tables.push_back(std::move(table));
+			}
+		}
+	}
+	return tables;
+}
+
+// Moves the words of the page's tables out of `words` and puts one box in for each table.
+static std::vector<PageTable> ElemTakeOutTables(std::vector<ElemWord> &words, const std::vector<pdf_page::Rule> &rules,
+                                                double page_width, double page_height) {
+	// The table engine reads rows across the page; on a turned page they run along it.
+	if (std::all_of(words.begin(), words.end(), [](const ElemWord &w) { return w.rotation != 0; })) {
+		return {};
+	}
+	const std::vector<MergedTextBox> boxes(words.begin(), words.end());
+	auto tables = ElemFindTables(boxes, rules, page_width, page_height);
+	for (size_t t = 0; t < tables.size(); t++) {
+		auto &table = tables[t];
+		words.erase(
+		    std::remove_if(words.begin(), words.end(),
+		                   [&](const ElemWord &w) { return w.table < 0 && table.Contains(w.x0, w.y0, w.x1, w.y1); }),
+		    words.end());
+		MergedTextBox box;
+		box.x0 = table.x0;
+		box.y0 = table.y0;
+		box.x1 = table.x1;
+		box.y1 = table.y1;
+		words.emplace_back(std::move(box));
+		words.back().table = static_cast<int>(t);
+	}
+	return tables;
+}
+
+PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptions &opt, bool find_tables) {
 	PdfElementPage out;
 	auto dimensions = PageDisplayDimensions(*page);
 	out.page_number = page_idx + 1;
@@ -578,6 +744,9 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 			}
 			words.emplace_back(std::move(b));
 		}
+	}
+	if (find_tables) {
+		out.tables = ElemTakeOutTables(words, page.Rules(), dimensions.first, dimensions.second);
 	}
 	if (!words.empty()) {
 		out.lines = ElemBuildLines(std::move(words), dimensions.first, dimensions.second);

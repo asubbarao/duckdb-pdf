@@ -1,0 +1,260 @@
+# name: test/sql/error_names.test
+# description: errors start with the function that was called, not with a retired or an inner one
+# group: [sql]
+
+require pdf
+
+statement error
+SELECT * FROM read_pdf('test/data/text_as_pdf.pdf');
+----
+Error: read_pdf:
+
+statement error
+SELECT * FROM read_pdf('test/data/text_as_pdf.pdf', grain := 'line');
+----
+Error: read_pdf:
+
+statement error
+SELECT * FROM read_pdf('test/data/text_as_pdf.pdf', grain := 'element');
+----
+Error: read_pdf:
+
+statement error
+SELECT * FROM read_pdf('test/data/text_as_pdf.pdf', grain := 'table');
+----
+Error: read_pdf:
+
+statement error
+SELECT * FROM read_pdf('test/data/text_as_pdf.pdf', grain := 'chunk');
+----
+Error: read_pdf:
+
+statement error
+SELECT * FROM read_pdf('test/data/hello.pdf', grain := 'chunk', chunk_size := 0);
+----
+Error: read_pdf:
+
+statement error
+SELECT * FROM read_pdf_elements('test/data/text_as_pdf.pdf');
+----
+Error: read_pdf_elements:
+
+statement error
+SELECT * FROM read_pdf_elements('test/data/hello.pdf', first_page := 0);
+----
+Error: read_pdf_elements:
+
+statement error
+SELECT * FROM read_pdf_words('test/data/text_as_pdf.pdf');
+----
+Error: read_pdf_words:
+
+statement error
+SELECT * FROM read_pdf_words('test/data/hello.pdf', ocr_psm := 99);
+----
+Error: read_pdf_words:
+
+statement error
+SELECT * FROM pdf_info('test/data/text_as_pdf.pdf');
+----
+Error: pdf_info:
+
+statement error
+SELECT * FROM pdf_info('test/data/text_as_pdf.pdf', detail := 'qpdf');
+----
+Error: pdf_info:
+
+statement error
+SELECT * FROM pdf_objects('test/data/text_as_pdf.pdf', kind := 'outline');
+----
+Error: pdf_objects:
+
+statement error
+SELECT * FROM pdf_objects('test/data/text_as_pdf.pdf', kind := 'structure');
+----
+Error: pdf_objects:
+
+statement error
+SELECT * FROM pdf_objects('test/data/text_as_pdf.pdf', kind := 'destinations');
+----
+Error: pdf_objects:
+
+statement error
+SELECT * FROM pdf_objects('test/data/text_as_pdf.pdf', kind := 'fonts');
+----
+Error: pdf_objects:
+
+statement error
+SELECT * FROM pdf_objects('test/data/text_as_pdf.pdf', kind := 'form_fields');
+----
+Error: pdf_objects:
+
+statement error
+SELECT * FROM pdf_objects('test/data/text_as_pdf.pdf', kind := 'annotations');
+----
+Error: pdf_objects:
+
+statement error
+SELECT * FROM pdf_objects('test/data/text_as_pdf.pdf', kind := 'attachments');
+----
+Error: pdf_objects:
+
+statement error
+SELECT * FROM pdf_objects('test/data/text_as_pdf.pdf', kind := 'images');
+----
+Error: pdf_objects:
+
+statement error
+SELECT * FROM pdf_objects('test/data/text_as_pdf.pdf', kind := 'signatures');
+----
+Error: pdf_objects:
+
+statement error
+SELECT * FROM pdf_objects('test/data/text_as_pdf.pdf', kind := 'revisions');
+----
+Error: pdf_objects:
+
+statement error
+SELECT * FROM pdf_objects('test/data/text_as_pdf.pdf', kind := 'pages');
+----
+Error: pdf_objects:
+
+statement error
+SELECT pdf_text('test/data/text_as_pdf.pdf');
+----
+Error: pdf_text:
+
+statement error
+SELECT pdf_text('test/data/text_as_pdf.pdf', {format: 'markdown'});
+----
+Error: pdf_text:
+
+statement error
+SELECT pdf_text('test/data/text_as_pdf.pdf', {format: 'json'});
+----
+Error: pdf_text:
+
+statement error
+SELECT pdf_text('test/data/hello.pdf', {layout: 'wide'});
+----
+Error: pdf_text:
+
+statement error
+SELECT pdf_to_text('test/data/text_as_pdf.pdf');
+----
+Error: pdf_text:
+
+statement error
+SELECT pdf_render('test/data/text_as_pdf.pdf', 1);
+----
+Error: pdf_render:
+
+statement error
+SELECT pdf_render('test/data/hello.pdf', 9);
+----
+Error: pdf_render:
+
+statement error
+SELECT pdf_render('test/data/hello.pdf', 9, {format: 'svg'});
+----
+Error: pdf_render:
+
+statement error
+SELECT * FROM pdf_render('test/data/text_as_pdf.pdf');
+----
+Error: pdf_render:
+
+statement error
+SELECT * FROM pdf_render('test/data/hello.pdf', dpi := 0);
+----
+Error: pdf_render:
+
+statement error
+SELECT * FROM pdf_render('test/data/text_as_pdf.pdf', output_dir := '{TEST_DIR}/names');
+----
+Error: pdf_render:
+
+statement error
+SELECT pdf_pages('test/data/text_as_pdf.pdf', '{TEST_DIR}/names.pdf', '1');
+----
+Error: pdf_pages:
+
+statement error
+SELECT pdf_pages('test/data/text_as_pdf.pdf', '{TEST_DIR}/names.pdf', {rotate: 90});
+----
+Error: pdf_pages:
+
+statement error
+SELECT * FROM pdf_split('test/data/text_as_pdf.pdf', '{TEST_DIR}');
+----
+Error: pdf_split:
+
+statement error
+SELECT * FROM pdf_split('test/data/text_as_pdf.pdf', '{TEST_DIR}', mode := 'blank');
+----
+Error: pdf_split:
+
+statement error
+SELECT * FROM pdf_split('test/data/hello.pdf', '{TEST_DIR}', mode := 'blank', blank_threshold := 2);
+----
+Error: pdf_split:
+
+statement error
+SELECT pdf_stamp('test/data/text_as_pdf.pdf', '{TEST_DIR}/names.pdf', {mode: 'watermark', text: 'x'});
+----
+Error: pdf_stamp:
+
+statement error
+SELECT pdf_stamp('test/data/hello.pdf', '{TEST_DIR}/names.pdf', {mode: 'watermark', text: 'x', opacity: 3});
+----
+Error: pdf_stamp:
+
+statement error
+SELECT pdf_stamp('test/data/text_as_pdf.pdf', '{TEST_DIR}/names.pdf', {mode: 'bates', prefix: 'A', start: 1});
+----
+Error: pdf_stamp:
+
+statement error
+SELECT pdf_rewrite('test/data/text_as_pdf.pdf', '{TEST_DIR}/names.pdf', {mode: 'compress'});
+----
+Error: pdf_rewrite:
+
+statement error
+SELECT pdf_rewrite('test/data/text_as_pdf.pdf', '{TEST_DIR}/names.pdf', {mode: 'repair'});
+----
+Error: pdf_rewrite:
+
+statement error
+SELECT pdf_rewrite('test/data/text_as_pdf.pdf', '{TEST_DIR}/names.pdf', {mode: 'encrypt', password: 'x'});
+----
+Error: pdf_rewrite:
+
+statement error
+SELECT pdf_rewrite('test/data/text_as_pdf.pdf', '{TEST_DIR}/names.pdf', {mode: 'decrypt', password: 'x'});
+----
+Error: pdf_rewrite:
+
+statement error
+SELECT * FROM pdf_redact('test/data/text_as_pdf.pdf', '{TEST_DIR}/names.pdf', [{page: 1, x: 1, y: 1, w: 1, h: 1}]);
+----
+Error: pdf_redact:
+
+statement error
+SELECT * FROM pdf_ocr('test/data/text_as_pdf.pdf', '{TEST_DIR}/names.pdf');
+----
+Error: pdf_ocr:
+
+statement error
+SELECT * FROM pdf_ocr('test/data/hello.pdf', '{TEST_DIR}/names.pdf', ocr_dpi := 0);
+----
+Error: pdf_ocr:
+
+statement error
+SELECT ocr_image('x'::BLOB);
+----
+Error: ocr_image:
+
+statement error
+SELECT ocr_image('x'::BLOB, {language: 'xx'});
+----
+Error: ocr_image:

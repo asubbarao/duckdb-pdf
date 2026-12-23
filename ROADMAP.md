@@ -74,6 +74,7 @@ accurate than pypdfium2, PyMuPDF and pypdf, and comes next.
 |---|---|---|---|
 | A1 | Do not insert a space where the PDF has none | 2,900 of the 14,200 wrong characters on GeoTopo are spaces inside `x1` or `R2`, set as subscripts | open (accuracy 0.901 to 0.937 with A2) |
 | A2 | Keep two lines apart when a superscript stretches the first | Words of the next line are read into the middle of the line above | open |
+| A3 | Read columns that stand close together, and three of them, one by one | LaTeX sets two columns 10 pt apart, which was too narrow to count; the lines of both were read as one | open |
 | T1 | Read ruling lines the way they are painted | The current reader ignores saved graphics states, form XObjects, the crop box and page rotation, and counts clip paths as lines | open |
 | T2 | One grid per table, not per page | All rules on a page are pooled, so two ruled tables on one page break each other | open |
 | T3 | Keep merged cells whole, and split rows and columns that the page leaves unruled | Common in government tables; costs both precision and recall. A merged cell stands in its first column and the others are empty, as in the Python tools | open |
@@ -89,15 +90,15 @@ back, so a gain has to show on files nobody tuned against.
 | R1 | Split `src/pdf_extension.cpp` into modules | 11,600 lines in one file; any edit recompiled all of it | open |
 | R2 | One page scan for every text grain (`src/page_scan.cpp`) | Each grain had its own copy of the open, scan and state code | open |
 | R3 | One word type | The same box exists as six structs, converted field by field | planned |
-| R4 | Markdown from the shared layout and table code | It is a separate 430-line engine that takes no BLOB, password or page range | planned |
-| R5 | Remove stale files and names | `pr.md` described a merged pull request and is gone; some errors still name retired functions | planned |
+| R4 | Markdown from the shared layout and table code | It is a separate 430-line engine that takes no BLOB, password or page range | open (five-word runs in order 0.736 to 0.875, table F1 0.480 to 0.920; pymupdf4llm 0.808 and 0.899) |
+| R5 | Remove stale files and names | `pr.md` described a merged pull request and is gone; some errors still name retired functions | open |
 
 ## 5. Features
 
 | ID | Item | Why | Status |
 |---|---|---|---|
 | N1 | `COPY ... TO 'x.pdf' (FORMAT pdf, LAYOUT 'table')`: a query result as a typeset PDF table | [Issue 19](https://github.com/asubbarao/duckdb-pdf/issues/19) asked for `write_pdf_table`; `COPY` already takes any query, so it needed a layout and not a new name | open |
-| N2 | Markdown for BLOBs, passwords and page ranges | Every other text format has them | planned |
+| N2 | Markdown for BLOBs, passwords and page ranges | Every other text format has them | open |
 | N3 | `pdf_fill_form`: fill form fields, and flatten them | They could be read but not written | open |
 | N4 | Redact by removing text from the page instead of replacing the page with a picture | Keeps the rest of the page searchable and sharp | planned |
 | N5 | PDF/A checks beyond reading the claimed level | Today the claim in the metadata is reported as it stands | planned |

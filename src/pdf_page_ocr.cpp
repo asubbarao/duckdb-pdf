@@ -27,7 +27,7 @@ pdf_ocr::Options MakeOcrOptions(const PdfOptions &po, bool best_effort) {
 	o.tessdata_dir = po.tessdata_dir;
 	o.preprocess = po.ocr_preprocess;
 	o.best_effort = best_effort;
-	o.backend = pdf_ocr::BackendFromString(po.ocr_backend, "read_pdf");
+	o.backend = pdf_ocr::BackendFromString(po.ocr_backend, po.function.c_str());
 	o.external_plugin = po.ocr_plugin;
 	o.external_endpoint = po.ocr_endpoint;
 	o.vars = po.ocr_vars;

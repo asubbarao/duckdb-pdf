@@ -52,7 +52,7 @@ vector<string> ResolveFiles(ClientContext &context, const string &pattern) {
 void ReadPdfHandleBytes(ClientContext &context, FileHandle &handle, const string &path, int64_t size, string &out) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	if (size < 0) {
-		throw IOException("read_pdf: unknown file size for '%s'", path);
+		throw IOException("could not determine the size of '%s'", path);
 	}
 	out.resize(size);
 	// loop until fully read — fs.Read may return a short count (P0-4)
@@ -66,7 +66,7 @@ void ReadPdfHandleBytes(ClientContext &context, FileHandle &handle, const string
 		total += n;
 	}
 	if (total != size) {
-		throw IOException("read_pdf: short read on '%s' (%lld of %lld bytes)", path, (long long)total, (long long)size);
+		throw IOException("short read on '%s' (%lld of %lld bytes)", path, (long long)total, (long long)size);
 	}
 }
 
@@ -107,60 +107,29 @@ void ReadPdfInput(ClientContext &context, const char *fn, const string &path, st
 	ReadAllBytes(context, path, bytes);
 }
 
-PdfDocument LoadDoc(const string &bytes, const string &password, const string &path) {
+PdfDocument LoadDoc(const string &function, const string &bytes, const string &password, const string &path) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
 	// poppler's load_from_raw_data takes an int length; guard against silent
 	// truncation (and the corresponding garbage read) for >2 GiB inputs.
 	if (bytes.size() > (size_t)NumericLimits<int>::Maximum()) {
-		throw IOException("read_pdf: '%s' is too large (%lld bytes; max ~2 GiB)", path, (long long)bytes.size());
+		throw IOException("%s: '%s' is too large (%lld bytes; max ~2 GiB)", function, path, (long long)bytes.size());
 	}
 	auto doc = unique_ptr<poppler::document>(
 	    poppler::document::load_from_raw_data(bytes.data(), (int)bytes.size(), password, password));
 	if (!doc) {
-		throw IOException("read_pdf: could not open '%s' (corrupt or not a PDF)", path);
+		throw IOException("%s: could not open '%s' (corrupt or not a PDF)", function, path);
 	}
 	if (doc->is_locked()) {
-		throw IOException("read_pdf: '%s' is encrypted; supply the correct password via password := '...'", path);
+		throw IOException("%s: '%s' is encrypted; supply the correct password via password := '...'", function, path);
 	}
 	if (doc->pages() <= 0) {
-		throw IOException("read_pdf: '%s' has no readable pages (empty or unreadable document)", path);
+		throw IOException("%s: '%s' has no readable pages (empty or unreadable document)", function, path);
 	}
 	// First successful document open initializes poppler's globalParams. Register
 	// bundled base-14 substitute fonts so subsequent rasterization does not depend
 	// on system fontconfig (community/vcpkg binaries ship without it).
 	PreparePopplerForRendering();
 	return PdfDocument(std::move(doc), bytes, password);
-}
-
-PdfDocHandle LoadRenderDoc(const string &fn, const string &path, ClientContext &ctx) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
-	auto owned_bytes = make_uniq<string>();
-	auto &bytes = *owned_bytes;
-	try {
-		ReadAllBytes(ctx, path, bytes);
-		if (bytes.size() > (size_t)NumericLimits<int>::Maximum()) {
-			throw InvalidInputException("%s: '%s' is too large (%lld bytes; max ~2 GiB)", fn, path,
-			                            (long long)bytes.size());
-		}
-		auto doc = unique_ptr<poppler::document>(
-		    poppler::document::load_from_raw_data(bytes.data(), (int)bytes.size(), "", ""));
-		if (!doc) {
-			throw InvalidInputException("%s: could not open '%s' (missing, corrupt, or not a PDF)", fn, path);
-		}
-		if (doc->is_locked() || doc->is_encrypted()) {
-			throw InvalidInputException("%s: '%s' is encrypted (use read_pdf with password := '...')", fn, path);
-		}
-		if (doc->pages() <= 0) {
-			throw InvalidInputException("%s: '%s' has no readable pages", fn, path);
-		}
-		PreparePopplerForRendering();
-		PdfDocument document(std::move(doc), bytes, "");
-		return PdfDocHandle {std::move(owned_bytes), std::move(document)};
-	} catch (const InvalidInputException &) {
-		throw;
-	} catch (const std::exception &) {
-		throw InvalidInputException("%s: could not open '%s' (missing, corrupt, or not a PDF)", fn, path);
-	}
 }
 
 } // namespace pdf

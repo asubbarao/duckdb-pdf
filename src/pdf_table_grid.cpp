@@ -6,6 +6,39 @@
 namespace duckdb {
 namespace pdf {
 
+std::vector<PdfWord> TableWordsFromBoxes(const std::vector<MergedTextBox> &boxes) {
+	std::vector<PdfWord> words;
+	words.reserve(boxes.size());
+	for (auto &box : boxes) {
+		PdfWord word;
+		word.xMin = box.x0;
+		word.yMin = box.y0;
+		word.xMax = box.x1;
+		word.yMax = box.y1;
+		word.font_size = box.has_font ? box.font_size : 0.0;
+		word.text = box.text;
+		words.push_back(std::move(word));
+	}
+	return words;
+}
+
+// A table without rules, as large as the words it is made of.
+static PageTable TableAround(std::vector<std::vector<string>> cells, const std::vector<PdfWord> &words) {
+	PageTable table;
+	table.cells = std::move(cells);
+	table.x0 = words.front().xMin;
+	table.y0 = words.front().yMin;
+	table.x1 = words.front().xMax;
+	table.y1 = words.front().yMax;
+	for (auto &word : words) {
+		table.x0 = std::min(table.x0, word.xMin);
+		table.y0 = std::min(table.y0, word.yMin);
+		table.x1 = std::max(table.x1, word.xMax);
+		table.y1 = std::max(table.y1, word.yMax);
+	}
+	return table;
+}
+
 // Cluster 1-D positions that fall within `tol` of an existing cluster centroid.
 // Returns sorted cluster centroids.
 static std::vector<double> Cluster1D(std::vector<double> vals, double tol) {
@@ -55,7 +88,7 @@ struct ProvCell {
 	bool starts_with_bullet = false;
 };
 
-static bool HasDottedLeader(const string &text) {
+bool HasDottedLeader(const string &text) {
 	int run = 0;
 	for (char c : text) {
 		run = c == '.' ? run + 1 : c == ' ' ? run : 0;
@@ -726,7 +759,9 @@ static std::vector<std::vector<string>> ReconstructWhitespaceGrid(const std::vec
 	return grid;
 }
 
-std::vector<std::vector<string>> ReconstructPageGrid(std::vector<PdfWord> page_words, bool force) {
+// One table from its words alone; empty when they do not form one (prose, a single column
+// or row, irregular rows).
+static std::vector<std::vector<string>> ReconstructPageGrid(std::vector<PdfWord> page_words, bool force) {
 	std::vector<std::vector<string>> grid;
 	if (page_words.size() < 2) {
 		return grid;
@@ -841,10 +876,10 @@ static bool IsTableContinuationRow(const std::vector<ProvCell> &row, const std::
 }
 
 // Tables without rules: runs of rows whose cells stand apart.
-static std::vector<std::vector<std::vector<string>>> FindWhitespaceTables(std::vector<PdfWord> page_words, bool force) {
-	std::vector<std::vector<std::vector<string>>> grids;
+static std::vector<PageTable> FindWhitespaceTables(std::vector<PdfWord> page_words, bool force) {
+	std::vector<PageTable> tables;
 	if (page_words.size() < 2) {
-		return grids;
+		return tables;
 	}
 
 	std::vector<double> heights;
@@ -927,9 +962,9 @@ static std::vector<std::vector<std::vector<string>>> FindWhitespaceTables(std::v
 			for (size_t r = start; r < end; ++r) {
 				region_words.insert(region_words.end(), word_rows[r].begin(), word_rows[r].end());
 			}
-			auto grid = ReconstructPageGrid(std::move(region_words), force);
+			auto grid = ReconstructPageGrid(region_words, force);
 			if (!grid.empty()) {
-				grids.push_back(std::move(grid));
+				tables.push_back(TableAround(std::move(grid), region_words));
 			}
 		}
 		start = end;
@@ -937,18 +972,18 @@ static std::vector<std::vector<std::vector<string>>> FindWhitespaceTables(std::v
 	// A page whose whole layout is one table (a calendar month) has no prose to
 	// separate it from, so region segmentation can miss it; keep the whole-page
 	// reading as a floor so segmentation only ever adds tables.
-	if (grids.empty()) {
-		auto grid = ReconstructPageGrid(std::move(page_words), force);
+	if (tables.empty()) {
+		auto grid = ReconstructPageGrid(page_words, force);
 		if (!grid.empty()) {
-			grids.push_back(std::move(grid));
+			tables.push_back(TableAround(std::move(grid), page_words));
 		}
 	}
-	return grids;
+	return tables;
 }
 
-std::vector<std::vector<std::vector<string>>>
-ReconstructTableGrids(std::vector<PdfWord> page_words, const std::vector<pdf_page::Rule> &rules, bool force) {
-	std::vector<std::vector<std::vector<string>>> grids;
+std::vector<PageTable> ReconstructTableGrids(std::vector<PdfWord> page_words, const std::vector<pdf_page::Rule> &rules,
+                                             bool force) {
+	std::vector<PageTable> tables;
 	std::vector<PdfWord> outside;
 	for (auto &ruled : FindRuledGrids(rules)) {
 		std::vector<PdfWord> above, inside, rest;
@@ -970,15 +1005,16 @@ ReconstructTableGrids(std::vector<PdfWord> page_words, const std::vector<pdf_pag
 			continue;
 		}
 		for (auto &found : FindWhitespaceTables(std::move(above), force)) {
-			grids.push_back(std::move(found));
+			tables.push_back(std::move(found));
 		}
-		grids.push_back(std::move(grid));
+		tables.push_back(
+		    {std::move(grid), ruled.x.front(), ruled.y.front(), ruled.x.back(), ruled.y.back(), /*is_ruled=*/true});
 		page_words = std::move(rest);
 	}
 	for (auto &found : FindWhitespaceTables(std::move(page_words), force)) {
-		grids.push_back(std::move(found));
+		tables.push_back(std::move(found));
 	}
-	return grids;
+	return tables;
 }
 
 } // namespace pdf

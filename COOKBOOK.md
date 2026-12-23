@@ -377,7 +377,7 @@ same raster and bundled base-14 fonts as the in-memory and scalar forms:
 
 ```sql
 -- Writes pages/<stem>/p1.png, p2.png, … (1-based, no zero-pad)
--- Creates out_dir and per-stem subdirs if missing.
+-- Creates output_dir and per-stem subdirs if missing.
 SELECT file, page, out_path, width, height, bytes
 FROM pdf_render('docs/*.pdf', output_dir := 'pages', dpi := 100);
 
@@ -500,8 +500,7 @@ FROM read_blob('https://example.com/report.pdf');
 ```
 
 **Gotcha:** the **scalar** readers (`pdf_text` and `pdf_render`)
-accept a `BLOB`, so `read_blob(url) → scalar` needs no temp file. Markdown output
-from `pdf_text` currently requires a path. The **table**
+accept a `BLOB`, so `read_blob(url) → scalar` needs no temp file. The **table**
 functions (`read_pdf`, `read_pdf(..., grain := 'chunk')`, `read_pdf(..., grain := 'table')`, ...) and the qpdf writers
 take a **path or glob, not a BLOB** — for those, give the URL as the path (they
 route through the VFS) rather than piping bytes. The qpdf writers additionally

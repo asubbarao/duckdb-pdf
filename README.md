@@ -222,9 +222,17 @@ SELECT decode(pdf_render('document.pdf', 1, {format: 'svg'}));
 
 `pdf_text(input [, options]) -> VARCHAR` accepts paths and BLOBs. The default
 format is text, with layout auto. Text layout accepts auto, reading, physical
-or raw. HTML/XML/JSON also accept password; layout is text-only. Markdown uses
-font/table geometry, performs no OCR and currently requires a path without a
-password option.
+or raw. Every format accepts password; layout is text-only. Markdown also takes
+`first_page`, `last_page` and `auto_ocr` (default false: a page without text is
+left out unless it is asked for).
+
+Markdown output is GitHub-flavored, in reading order: headings by type size, then
+by bold type; paragraphs with hyphenated line ends joined; bold, italic and nested
+lists; tables with a header row where they stand on the page; and code in
+typewriter type. Links keep their text without the address, and pictures are left
+out. Characters that Markdown gives a meaning, such as `*` and `<`, are not
+escaped outside tables, so sanitize the output before rendering it as HTML when the
+document is not trusted.
 
 `pdf_render(input, page [, options]) -> BLOB` accepts paths or BLOBs. Pages are
 one-based; options are `format` (png or svg, default png) and `dpi` (1–2400,
@@ -515,7 +523,7 @@ release's migration notes. Catalog descriptions mark every overload deprecated.
 | `read_pdf_lines`, `read_pdf_elements`, `read_pdf_tables`, `pdf_chunks` | `read_pdf(..., grain := 'line'/'element'/'table'/'chunk')` |
 | `pdf_qpdf_info` | `pdf_info(..., detail := 'qpdf')` |
 | `pdf_outline`, `pdf_structure`, `pdf_destinations`, `pdf_fonts`, `pdf_form_fields`, `pdf_annotations`, `pdf_attachments`, `pdf_images`, `pdf_signatures`, `pdf_revisions`, `pdf_pages_info` | `pdf_objects(..., kind := ...)`; see the kind/schema table. |
-| `pdf_to_text`, `pdf_to_markdown`, `pdf_to_html`, `pdf_to_xml`, `pdf_json` | `pdf_text(input, {format: ...})`; BLOB support retained except Markdown. |
+| `pdf_to_text`, `pdf_to_markdown`, `pdf_to_html`, `pdf_to_xml`, `pdf_json` | `pdf_text(input, {format: ...})`; BLOB support retained; Markdown gained it. |
 | `pdf_to_png`, `pdf_to_svg` | Scalar `pdf_render(input, page, {format: ... , dpi: ...})`; SVG now returns BLOB bytes, so use decode for VARCHAR. |
 | `pdf_page_images`, `pdf_write_page_images` | Table `pdf_render(files, ...)`; export directory is now the named output_dir option. |
 | `pdf_rotate` | `pdf_pages(input, output, {rotate: degrees, rotate_pages: range})` |

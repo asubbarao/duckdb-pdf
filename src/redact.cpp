@@ -18,7 +18,7 @@ namespace pdf {
 // of the box, w/h its width/height. `page` is 1-based.
 //
 // Every page carrying at least one box is re-rendered to an RGB raster (poppler,
-// the same renderer read_pdf/pdf_to_png use), the boxes are painted solid black
+// the same renderer read_pdf/pdf_render use), the boxes are painted solid black
 // in the raster, and the page is rebuilt (qpdf side) as an image-only page whose
 // only content is that raster. The whole page becomes an image, so NO text from
 // a redacted page is extractable afterwards. Pages with no boxes are copied
@@ -311,7 +311,7 @@ static void PdfRedactExecuteFile(ClientContext &context, const string &input_pat
 
 	string bytes;
 	ReadAllBytes(context, input_path, bytes);
-	auto doc = LoadDoc(bytes, password, input_path);
+	auto doc = LoadDoc("pdf_redact", bytes, password, input_path);
 	const int page_count = doc->pages();
 
 	for (auto &box : boxes) {

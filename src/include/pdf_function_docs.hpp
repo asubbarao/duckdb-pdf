@@ -50,9 +50,9 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "integrity, not certificate trust.",
      "SELECT * FROM pdf_objects('document.pdf', kind := 'outline');"},
     {"pdf_text", "input,options",
-     "Convert a path or PDF BLOB to VARCHAR. Optional STRUCT: format text (default), markdown, html, xml or json; text "
-     "Text layout defaults to auto; accepted values are auto, reading, physical or raw. Password is supported except "
-     "for Markdown. Markdown requires a path.",
+     "Convert a path or PDF BLOB to VARCHAR. Optional STRUCT: format text (default), markdown, html, xml or json; "
+     "password. For text only: layout auto (default), reading, physical or raw. For markdown only: first_page, "
+     "last_page and auto_ocr (default false).",
      "SELECT pdf_text('document.pdf', {format: 'markdown'});"},
     {"pdf_render", "input,page,options",
      "Scalar: render one page to encoded PNG or SVG bytes (BLOB); optional STRUCT format defaults to png, dpi to 150. "

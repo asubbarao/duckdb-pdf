@@ -8,7 +8,7 @@ namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// Document-level operations via qpdf: pdf_merge / pdf_split / pdf_rotate
+// Document-level operations via qpdf: pdf_merge / pdf_split / pdf_pages
 //
 // These are FILE-level structural transforms (like the write path): inputs
 // and outputs are local filesystem paths, kept exactly as given — no
@@ -27,7 +27,7 @@ static string PdfMergeImpl(const vector<string> &inputs, const string &output) {
 	}
 	for (auto &in_path : inputs) {
 		PdfOpsCheckInputExists("pdf_merge", in_path);
-		// Same contract as pdf_rotate / PdfOpsCheckInOut: qpdf pulls source
+		// Same contract as pdf_pages / PdfOpsCheckInOut: qpdf pulls source
 		// objects lazily during write, and overwriting an input destroys it.
 		if (PdfSameFile(in_path, output)) {
 			throw InvalidInputException("pdf_merge: output path must differ from input path '%s'", output);
@@ -77,13 +77,13 @@ static void PdfMergeFun(DataChunk &args, ExpressionState &state, Vector &result)
 
 string PdfRotateImpl(const string &input, const string &output, int32_t degrees, const string &pages_spec) {
 	if (degrees % 90 != 0) {
-		throw InvalidInputException("pdf_rotate: degrees must be a multiple of 90 (got %d)", degrees);
+		throw InvalidInputException("pdf_pages: rotate must be a multiple of 90 (got %d)", degrees);
 	}
-	PdfOpsCheckInputExists("pdf_rotate", input);
-	PdfOpsCheckOutputDir("pdf_rotate", PdfOpsParentDir(output));
+	PdfOpsCheckInputExists("pdf_pages", input);
+	PdfOpsCheckOutputDir("pdf_pages", PdfOpsParentDir(output));
 	if (PdfSameFile(input, output)) {
 		// qpdf reads the source lazily during write; writing over it would corrupt.
-		throw InvalidInputException("pdf_rotate: output path must differ from input path '%s'", input);
+		throw InvalidInputException("pdf_pages: output path must differ from input path '%s'", input);
 	}
 	try {
 		// 'all' short-circuits here; anything else is qpdf's own CLI range
@@ -94,25 +94,25 @@ string PdfRotateImpl(const string &input, const string &output, int32_t degrees,
 		pdf_qpdf::Rotate(input, staged.TempPath(), degrees, all_pages, pages_spec);
 		staged.Commit();
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_rotate: %s", string(e.what()));
+		throw InvalidInputException("pdf_pages: %s", string(e.what()));
 	}
 	return output;
 }
 
 string PdfCompressImpl(const string &input, const string &output) {
-	return PdfStagedOperation("pdf_compress", input, output,
+	return PdfStagedOperation("pdf_rewrite", input, output,
 	                          [&](const string &path) { pdf_qpdf::Compress(input, path); });
 }
 
 string PdfEncryptImpl(const string &input, const string &output, const string &user_password,
                       const string &owner_password) {
 	const string &owner = owner_password.empty() ? user_password : owner_password;
-	return PdfStagedOperation("pdf_encrypt", input, output,
+	return PdfStagedOperation("pdf_rewrite", input, output,
 	                          [&](const string &path) { pdf_qpdf::Encrypt(input, path, user_password, owner); });
 }
 
 string PdfDecryptImpl(const string &input, const string &output, const string &password) {
-	return PdfStagedOperation("pdf_decrypt", input, output,
+	return PdfStagedOperation("pdf_rewrite", input, output,
 	                          [&](const string &path) { pdf_qpdf::Decrypt(input, path, password); });
 }
 
@@ -122,22 +122,22 @@ string PdfPagesImpl(const string &input, const string &output, const string &ran
 }
 
 string PdfWatermarkImpl(const string &input, const string &output, const string &text, double opacity) {
-	PdfOpsCheckInOut("pdf_watermark", input, output);
+	PdfOpsCheckInOut("pdf_stamp", input, output);
 	if (!(opacity > 0.0 && opacity <= 1.0)) {
-		throw InvalidInputException("pdf_watermark: opacity must be in (0, 1] (got %f)", opacity);
+		throw InvalidInputException("pdf_stamp: opacity must be in (0, 1] (got %f)", opacity);
 	}
 	try {
 		AtomicPdfOutput staged(output);
 		pdf_qpdf::Watermark(input, staged.TempPath(), text, opacity);
 		staged.Commit();
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_watermark: %s", string(e.what()));
+		throw InvalidInputException("pdf_stamp: %s", string(e.what()));
 	}
 	return output;
 }
 
 string PdfBatesImpl(const string &input, const string &output, const string &prefix, int64_t start_number) {
-	return PdfStagedOperation("pdf_bates", input, output, [&](const string &path) {
+	return PdfStagedOperation("pdf_stamp", input, output, [&](const string &path) {
 		pdf_qpdf::Bates(input, path, prefix, static_cast<long long>(start_number), nullptr);
 	});
 }

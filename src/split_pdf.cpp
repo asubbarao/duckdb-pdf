@@ -75,7 +75,7 @@ static void PdfSplitScan(ClientContext &context, TableFunctionInput &data_p, Dat
 }
 
 //===--------------------------------------------------------------------===//
-// pdf_split_blank(input, output_dir[, blank_threshold]) -> TABLE(document
+// pdf_split(mode := 'blank') -> TABLE(document
 // INTEGER, first_page INTEGER, last_page INTEGER, page_count INTEGER, file
 // VARCHAR).
 //
@@ -164,8 +164,7 @@ static unique_ptr<FunctionData> PdfSplitBlankBind(ClientContext &context, TableF
 		}
 	}
 	if (!(result->blank_threshold > 0.0) || result->blank_threshold > 1.0) {
-		throw InvalidInputException("pdf_split_blank: blank_threshold must be in (0, 1] (got %f)",
-		                            result->blank_threshold);
+		throw InvalidInputException("pdf_split: blank_threshold must be in (0, 1] (got %f)", result->blank_threshold);
 	}
 	return_types = {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER,
 	                LogicalType::VARCHAR};
@@ -182,17 +181,17 @@ static void PdfSplitBlankExecute(ClientContext &context, const string &input, co
                                  double blank_threshold, std::vector<PdfSplitBlankEmitted> &emitted) {
 	PdfCheckAccess(context, input);
 	PdfCheckAccess(context, output_dir, FileType::FILE_TYPE_DIR);
-	PdfOpsCheckInputExists("pdf_split_blank", input);
+	PdfOpsCheckInputExists("pdf_split", input);
 	{
 		auto fs = FileSystem::CreateLocal();
 		if (!fs->DirectoryExists(output_dir)) {
-			throw InvalidInputException("pdf_split_blank: output directory '%s' does not exist", output_dir);
+			throw InvalidInputException("pdf_split: output directory '%s' does not exist", output_dir);
 		}
 	}
 
 	string bytes;
 	ReadAllBytes(context, input, bytes);
-	auto doc = LoadDoc(bytes, "", input);
+	auto doc = LoadDoc("pdf_split", bytes, "", input);
 	const int page_count = doc->pages();
 
 	std::vector<bool> is_separator(page_count, false);
@@ -233,7 +232,7 @@ static void PdfSplitBlankExecute(ClientContext &context, const string &input, co
 	try {
 		pdf_qpdf::SplitRanges(input, output_dir, PdfOpsStem(input), ranges, files);
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_split_blank: %s", string(e.what()));
+		throw InvalidInputException("pdf_split: %s", string(e.what()));
 	}
 
 	for (size_t k = 0; k < ranges.size(); k++) {

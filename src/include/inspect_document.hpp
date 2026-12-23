@@ -8,9 +8,9 @@ namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// Inspection suite: pdf_info / pdf_outline / pdf_attachments
+// Inspection suite: pdf_info and pdf_objects
 //
-// Read-only "folder census" functions. All three take the same files argument
+// Read-only "folder census" functions. They take the same files argument
 // as read_pdf (single path or glob), run serially per file, and follow the
 // strict-by-default failure contract: corrupt/missing/locked files throw unless
 // the reader supports ignore_errors and the caller opts in. Poppler work stays inside the
