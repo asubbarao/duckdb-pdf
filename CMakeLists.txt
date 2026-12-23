@@ -49,11 +49,12 @@ else()
   endif()
 endif()
 
-# the other sources — DuckDB + poppler-cpp (no tesseract/leptonica/qpdf headers).
-# ocr_ops.cpp       — tesseract + leptonica only (no duckdb/poppler/qpdf).
-# qpdf_ops.cpp      — qpdf only, forced C++17 (see below). base14_font_data.cpp
-# — generated: embedded URW base-14 OTFs for poppler. tessdata_embed.cpp  —
-# generated: eng.traineddata (tessdata_fast) for zero-host OCR.
+# the other sources — DuckDB + poppler-cpp (no tesseract/leptonica/qpdf
+# headers). ocr_ops.cpp       — tesseract + leptonica only (no
+# duckdb/poppler/qpdf). qpdf_ops.cpp      — qpdf only, forced C++17 (see below).
+# base14_font_data.cpp — generated: embedded URW base-14 OTFs for poppler.
+# tessdata_embed.cpp  — generated: eng.traineddata (tessdata_fast) for zero-host
+# OCR.
 #
 # Community-extensions ship a single .duckdb_extension binary (no companion data
 # files). Fonts are compiled in and registered via GlobalParams::addFontFile so
@@ -180,14 +181,14 @@ endif()
 set_source_files_properties(${BASE14_FONT_GEN} PROPERTIES GENERATED TRUE)
 set_source_files_properties(${TESSDATA_GEN} PROPERTIES GENERATED TRUE)
 
-# C++ isolation (NOT on the DuckDB-facing sources — ODR with C++11 libduckdb_static):
-# qpdf_ops.cpp — qpdf headers need C++17 (string_view). ocr_renderer.cpp —
-# Tesseract's renderer.h needs C++14 (deduced return type).
-# poppler_private_ops.cpp + page_reader.cpp + base14_font_data.cpp — GlobalParams.h / Error.h from
-# poppler private-api now need C++20 (std::span, string::starts_with /
-# ends_with). C++17 is not enough on current vcpkg poppler. C++11 still cannot
-# parse them; private-api feature installs the headers. Per-source
-# COMPILE_OPTIONS (not target CXX_STANDARD).
+# C++ isolation (NOT on the DuckDB-facing sources — ODR with C++11
+# libduckdb_static): qpdf_ops.cpp — qpdf headers need C++17 (string_view).
+# ocr_renderer.cpp — Tesseract's renderer.h needs C++14 (deduced return type).
+# poppler_private_ops.cpp + page_reader.cpp + base14_font_data.cpp —
+# GlobalParams.h / Error.h from poppler private-api now need C++20 (std::span,
+# string::starts_with / ends_with). C++17 is not enough on current vcpkg
+# poppler. C++11 still cannot parse them; private-api feature installs the
+# headers. Per-source COMPILE_OPTIONS (not target CXX_STANDARD).
 set(_PDF_CXX17 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++17,-std=c++17>")
 set(_PDF_CXX14 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++14,-std=c++14>")
 set(_PDF_CXX20 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++20,-std=c++20>")
@@ -195,9 +196,8 @@ set_source_files_properties(src/qpdf_ops.cpp PROPERTIES COMPILE_OPTIONS
                                                         "${_PDF_CXX17}")
 set_source_files_properties(src/ocr_renderer.cpp PROPERTIES COMPILE_OPTIONS
                                                             "${_PDF_CXX14}")
-set_source_files_properties(
-  src/poppler_private_ops.cpp src/page_reader.cpp
-  PROPERTIES COMPILE_OPTIONS "${_PDF_CXX20}")
+set_source_files_properties(src/poppler_private_ops.cpp src/page_reader.cpp
+                            PROPERTIES COMPILE_OPTIONS "${_PDF_CXX20}")
 set_source_files_properties(${BASE14_FONT_GEN} PROPERTIES COMPILE_OPTIONS
                                                           "${_PDF_CXX20}")
 
