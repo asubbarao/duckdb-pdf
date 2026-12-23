@@ -98,7 +98,7 @@ back, so a gain has to show on files nobody tuned against.
 | R3 | One word type | The same box existed as six structs, converted field by field. Three are left, each with a reason: a word of the PDF, a word OCR read, and a word as the layout and table code places it. Output is the same on 237 PDFs | done |
 | R4 | Markdown from the shared layout and table code | It is a separate 430-line engine that takes no BLOB, password or page range | done (five-word runs in order 0.736 to 0.875, table F1 0.480 to 0.920; pymupdf4llm 0.808 and 0.899) |
 | R5 | Remove stale files and names | `pr.md` described a merged pull request and is gone; some errors still name retired functions | done |
-| R6 | Build without downloading from gitlab.freedesktop.org | Poppler and FreeType come from there, and it answers 429 (too many requests) to GitHub's machines now and then, which fails a build that has nothing wrong. `vcpkg_ports` holds the two ports with other addresses: the Poppler release archive, and FreeType's GitHub mirror, whose archive has the same SHA512 | done |
+| R6 | Build without downloading from GitLab | Poppler and FreeType come from gitlab.freedesktop.org and libtiff from gitlab.com. Each answers 429 (too many requests) to GitHub's machines now and then, which fails a build that has nothing wrong. `vcpkg_ports` holds the three ports with other addresses: the release archives of Poppler and libtiff, and FreeType's GitHub mirror, whose archive has the same SHA512 | done |
 
 ## 5. Features
 
@@ -111,7 +111,7 @@ back, so a gain has to show on files nobody tuned against.
 | N5 | PDF/A checks beyond reading the claimed level | `pdf_check`: every rule of levels 1b, 2b, 2u, 3b and 3u that the public test files cover. 704 good files give no rows, 1,174 broken ones all do (`bench/pdfa.py`); 78 of the 85 files that were kept for last were right at first. Tags (level A) and PDF/A-4 are not checked | done |
 | N6 | OCR benchmark, and better OCR | `bench/ocr.py`: 22 pages drawn as scans, share of words found. At 300 dpi 98.7% became 99.0% (pytesseract 98.1%), at 200 dpi 97.4% became 98.6% (98.0%), at 150 dpi 91.6% became 97.0%. Tesseract now gets the grey picture with clean paper, not a black-and-white one, which costs 10% more time | done |
 | N7 | Apple Vision OCR loses the end of the last word on a line | [Issue 47](https://github.com/asubbarao/duckdb-pdf/issues/47). Not reproduced in 120 test pages on macOS 15.6.1, whose Vision has no Polish; the reported letters look Polish, so a newer model may be the cause. A repair exists and mends the damage when it is put in by hand. It waits for a page that fails | waiting on a failing page |
-| N8 | PDFium as an optional, permissively licensed backend | [Issue 46](https://github.com/asubbarao/duckdb-pdf/issues/46). Also the fastest and most accurate text above. A second engine doubles what must be tested, so S1 and A1 come first | planned |
+| N8 | PDFium as an optional, permissively licensed backend | [Issue 46](https://github.com/asubbarao/duckdb-pdf/issues/46). Also the fastest and most accurate text above. A second engine doubles what must be tested, so S1 and A1 come first The reporter's company offered to write it, with the build, and the offer was accepted: the work is theirs. The license can become MIT once Poppler is gone | waiting on their pull request |
 
 ## Not doing
 
