@@ -1,0 +1,14 @@
+# name: test/sql/diag_dump2.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+query I
+SELECT 'PAGE ' || width || ' ' || height || chr(10) || text
+FROM read_pdf('https://blobs.duckdb.org/events/duckcon6/sam-jewell-how-not-to-use-duckdb-how-we-introduced-a-cvss-9-9-vulnerability-into-grafana.pdf', first_page := 2, last_page := 2);
+----
+x

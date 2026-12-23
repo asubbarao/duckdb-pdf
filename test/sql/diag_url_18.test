@@ -1,0 +1,17 @@
+# name: test/sql/diag_url_18.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+query I
+SELECT length(pdf_text('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', {format: 'json'})) > 0;
+----
+true
+
+# These still have to READ the document rather than fail to open it. It has no
+# form fields or signatures, but page 7 carries one Link annotation (a citation
+# to the talk this deck is based on), so that column is 1, not 0.

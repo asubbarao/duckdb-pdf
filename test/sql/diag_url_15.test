@@ -1,0 +1,16 @@
+# name: test/sql/diag_url_15.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+query I
+SELECT octet_length(pdf_render('https://blobs.duckdb.org/papers/stonebraker-centintemel-one-size-fits-all-icde-2015.pdf', 1, {dpi: 36})) > 0;
+----
+true
+
+# The qpdf-backed readers open through DuckDB's filesystem too, so a URL is a
+# file for them as well. These six read locally once, which is the whole defect.

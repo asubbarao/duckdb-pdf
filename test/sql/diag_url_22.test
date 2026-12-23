@@ -1,0 +1,16 @@
+# name: test/sql/diag_url_22.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+query I
+SELECT count(*) = 0
+FROM pdf_objects('https://blobs.duckdb.org/docs/ducklake-docs.pdf', kind := 'structure');
+----
+true
+
+# A URL that does not exist fails as an HTTP error, not as a parse error.

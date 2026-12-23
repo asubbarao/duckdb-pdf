@@ -1,0 +1,13 @@
+# name: test/sql/diag_url_23.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+statement error
+SELECT * FROM read_pdf('https://blobs.duckdb.org/merch/no-such-calendar.pdf');
+----
+404

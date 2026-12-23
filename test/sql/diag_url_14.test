@@ -1,0 +1,17 @@
+# name: test/sql/diag_url_14.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+query I
+SELECT COUNT(*) = 12
+FROM pdf_objects('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', kind := 'pages');
+----
+true
+
+# Rasterizing over https too. The paper renders without poppler diagnostics on
+# stderr, which the slide decks' gradient fills do not.

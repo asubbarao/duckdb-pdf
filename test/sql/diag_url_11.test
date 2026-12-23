@@ -1,0 +1,18 @@
+# name: test/sql/diag_url_11.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+query I
+SELECT contains(text, '€')
+FROM read_pdf('https://blobs.duckdb.org/events/duckcon7/floyd-berndsen-ducklake-on-hetzner.pdf',
+              first_page := 1, last_page := 1);
+----
+true
+
+# Superscript ordinals are drawn as their own text runs ("15" + raised "th"),
+# which poppler reports as touching boxes with no space after; they are one word.

@@ -1,0 +1,14 @@
+# name: test/sql/diag_url_16.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+query II
+SELECT count(*), list(DISTINCT format)
+FROM pdf_objects('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', kind := 'images');
+----
+12	[jpeg]

@@ -1,0 +1,16 @@
+# name: test/sql/diag_url_02.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+query I
+SELECT COUNT(*) > 20 FROM pdf_objects('https://blobs.duckdb.org/docs/ducklake-docs.pdf', kind := 'outline');
+----
+true
+
+# A bookmark tree that is actually nested, and a document that asks readers to
+# open on it.

@@ -1,0 +1,19 @@
+# name: test/sql/diag_url_06.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+query III
+SELECT has_text_layer, used_ocr, length(text) = 0
+FROM read_pdf('https://blobs.duckdb.org/events/duckcon7/hannes-muehleisen-mark-raasveldt-duckcon7-state-of-the-duck.pdf',
+              first_page := 1, last_page := 1);
+----
+false	false	true
+
+# The two grains agree about the same page. A cover with no glyphs yields no
+# words at either grain — the failure this guards is read_pdf_words reporting
+# whitespace boxes as OCR words while read_pdf reports used_ocr = false.

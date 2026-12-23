@@ -1,0 +1,14 @@
+# name: test/sql/diag_url_13.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+query I
+SELECT contains(pdf_text('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf'),
+                'KalDB');
+----
+true

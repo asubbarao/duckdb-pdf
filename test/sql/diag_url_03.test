@@ -1,0 +1,14 @@
+# name: test/sql/diag_url_03.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+query I
+SELECT list_contains(list(DISTINCT depth), 1) AND list_contains(list(DISTINCT depth), 2)
+FROM pdf_objects('https://blobs.duckdb.org/docs/ducklake-docs.pdf', kind := 'outline');
+----
+true

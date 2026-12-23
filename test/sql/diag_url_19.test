@@ -1,0 +1,20 @@
+# name: test/sql/diag_url_19.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+query III
+SELECT (SELECT count(*) FROM pdf_objects('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', kind := 'form_fields')),
+       (SELECT count(*) FROM pdf_objects('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', kind := 'annotations')),
+       (SELECT count(*) FROM pdf_objects('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', kind := 'signatures'));
+----
+0	1	0
+
+# Tagged structure counts measured from the local copies are stable properties
+# for these published URLs: Floyd has 240 rows (P=48, Sect=51), and State of
+# the Duck has 499 rows (P=76, H1=122). Sect is included as a section-heading
+# role because the Floyd document uses it instead of H/H1-H6.
