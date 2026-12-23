@@ -17,6 +17,8 @@ constexpr double SAME_RULE_DISTANCE = 3.0;
 constexpr double TOUCH_DISTANCE = 3.0;
 // Shorter rules are tick marks, check boxes and parts of drawings.
 constexpr double MIN_RULE_LENGTH = 8.0;
+// Tables of two or more columns are at least this wide.
+constexpr double MIN_STACK_WIDTH = 72.0;
 // A border separates two cells when rules cover this share of the side they share.
 constexpr double MIN_BORDER_SHARE = 0.5;
 
@@ -240,6 +242,32 @@ void RuledGrid::SplitColumn(double position) {
 	}
 	merged = std::move(wider);
 	x.insert(x.begin() + split + 1, position);
+}
+
+std::vector<RuleStack> FindRuleStacks(const std::vector<pdf_page::Rule> &rules) {
+	std::vector<Line> across;
+	for (auto &rule : rules) {
+		if (rule.Horizontal() && !rule.is_fill_edge) {
+			across.push_back({rule.y0, rule.x0, rule.x1});
+		}
+	}
+	std::vector<RuleStack> stacks;
+	for (auto &line : JoinLines(std::move(across))) {
+		if (line.to - line.from < MIN_STACK_WIDTH) {
+			continue;
+		}
+		auto stack = std::find_if(stacks.begin(), stacks.end(), [&](const RuleStack &s) {
+			return std::fabs(s.x0 - line.from) <= TOUCH_DISTANCE && std::fabs(s.x1 - line.to) <= TOUCH_DISTANCE;
+		});
+		if (stack == stacks.end()) {
+			stacks.push_back({line.from, line.to, {line.at}});
+		} else if (line.at - stack->y.back() > SAME_RULE_DISTANCE) {
+			stack->y.push_back(line.at);
+		}
+	}
+	stacks.erase(std::remove_if(stacks.begin(), stacks.end(), [](const RuleStack &s) { return s.y.size() < 2; }),
+	             stacks.end());
+	return stacks;
 }
 
 std::vector<RuledGrid> FindRuledGrids(const std::vector<pdf_page::Rule> &rules) {

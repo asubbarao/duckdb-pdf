@@ -32,6 +32,16 @@ struct RuledGrid {
 	static size_t Band(const std::vector<double> &boundaries, double position);
 };
 
+// Horizontal rules of the same width under each other, as journals set above, inside and
+// below a table that has no vertical lines.
+struct RuleStack {
+	double x0 = 0.0;
+	double x1 = 0.0;
+	std::vector<double> y; // top to bottom, at least two
+};
+
+std::vector<RuleStack> FindRuleStacks(const std::vector<pdf_page::Rule> &rules);
+
 // The grids on a page with at least two rows and columns, from top to bottom.
 std::vector<RuledGrid> FindRuledGrids(const std::vector<pdf_page::Rule> &rules);
 

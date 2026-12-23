@@ -36,14 +36,14 @@ score, mean over documents):
 
 | Tool | Precision | Recall | F1 | Time |
 |---|---:|---:|---:|---:|
-| duckdb-pdf | 0.929 (0.652 before) | 0.919 (0.621 before) | 0.924 (0.637 before) | 0.3 s |
+| duckdb-pdf | 0.944 (0.652 before) | 0.952 (0.621 before) | 0.948 (0.637 before) | 0.3 s |
 | PyMuPDF | 0.761 | 0.673 | 0.715 | 96.0 s |
 | Camelot, stream | 0.519 | 0.800 | 0.630 | 15.9 s |
 | pdfplumber | 0.609 | 0.563 | 0.585 | 30.5 s |
 | Camelot, lattice | 0.593 | 0.554 | 0.573 | 81.9 s |
 
-On the 27 EU documents, which nobody tuned against, F1 is 0.984; on the 40 US
-documents used for development it is 0.883.
+On the 27 EU documents, which nobody tuned against, F1 is 0.985; on the 40 US
+documents used for development it is 0.924.
 
 So duckdb-pdf leads on table accuracy and on speed. On plain text it passes PyMuPDF
 and pypdf, and pypdfium2 is 0.006 ahead. About one in fifteen characters still counted
@@ -82,7 +82,8 @@ as wrong are signs we read correctly and the reference text does not: it has `6=
 | T1 | Read ruling lines the way they are painted | The current reader ignores saved graphics states, form XObjects, the crop box and page rotation, and counts clip paths as lines | done |
 | T2 | One grid per table, not per page | All rules on a page are pooled, so two ruled tables on one page break each other | done |
 | T3 | Keep merged cells whole, and split rows and columns that the page leaves unruled | Common in government tables; costs both precision and recall. A merged cell stands in its first column and the others are empty, as in the Python tools | done |
-| T4 | Use horizontal-only rules to find where a table starts and ends | Journal-style tables have no vertical lines. Less urgent than it was: finding columns from the gutters between words already reads most of them | planned |
+| T4 | Use horizontal-only rules to find where a table starts and ends | Journal-style tables have no vertical lines: headings over groups of columns were lost, and notes or prose beside the table got in. Labels of two lines beside one line of values, and labels left outside the ruled values, are read too. F1 0.924 to 0.948; on 237 other PDFs it finds 358 tables where it found 356 | done |
+| T5 | Do not read the axis labels of a chart beside prose as a table | The largest source of false cells left in the competition set | planned |
 
 US documents are the development set for table work and EU documents are held
 back, so a gain has to show on files nobody tuned against.
@@ -96,6 +97,7 @@ back, so a gain has to show on files nobody tuned against.
 | R3 | One word type | The same box exists as six structs, converted field by field | planned |
 | R4 | Markdown from the shared layout and table code | It is a separate 430-line engine that takes no BLOB, password or page range | open (five-word runs in order 0.736 to 0.875, table F1 0.480 to 0.920; pymupdf4llm 0.808 and 0.899) |
 | R5 | Remove stale files and names | `pr.md` described a merged pull request and is gone; some errors still name retired functions | done |
+| R6 | Build without downloading from gitlab.freedesktop.org | Poppler and FreeType come from there, and it answers 429 (too many requests) to GitHub's machines now and then, which fails a build that has nothing wrong | planned |
 
 ## 5. Features
 

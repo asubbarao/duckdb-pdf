@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Writes horizontal_rules.pdf: tables as journals set them, with no vertical lines.
+
+Page 1: a caption, a heading over two groups of columns, labels of two lines beside values
+centred between them, a note and prose, then a table whose head has one rule only.
+Page 2: rules around the values of a table but not around its labels, and a box that holds
+two columns, names and numbers.
+
+Needs pymupdf: python test/data/gen_horizontal_rules.py
+"""
+
+import pathlib
+
+import pymupdf
+
+pdf = pymupdf.open()
+
+
+def line(page, y, x0=50, x1=450):
+    page.draw_line((x0, y), (x1, y), width=0.6)
+
+
+def row(page, y, texts, columns, size=8):
+    for text, x in zip(texts, columns):
+        page.insert_text((x, y), text, fontsize=size)
+
+
+page = pdf.new_page(width=500, height=420)
+columns = [50, 190, 240, 290, 350, 400]
+page.insert_text((50, 40), "Table 1. Landed weight and price by port and season", fontsize=8)
+line(page, 48)
+row(page, 60, ["Summer", "Winter"], [232, 372])
+line(page, 65, 185, 330)
+line(page, 65, 345, 450)
+row(page, 76, ["Port", "Boats", "Tonnes", "Price", "Boats", "Price"], columns)
+line(page, 82)
+row(page, 94, ["North quay", "41", "310.5", "2.10", "17", "3.40"], columns)
+for y, label, values in [
+    (108, ("South quay, with the", "old fish market"), ["38", "295.0", "2.05", "15", "3.55"]),
+    (128, ("West harbour, without", "visiting boats"), ["1,120", "8,870.4", "1.95", "970", "2.85"]),
+]:
+    page.insert_text((50, y), label[0], fontsize=8)
+    row(page, y + 4.5, values, columns[1:])
+    page.insert_text((50, y + 9), label[1], fontsize=8)
+row(page, 150, ["All ports", "1,199", "9,475.9", "2.03", "1,002", "3.27"], columns)
+line(page, 156)
+page.insert_text((50, 166), "Prices are in euros per kilogram at the first sale.", fontsize=7)
+page.insert_text(
+    (50, 186),
+    [
+        "The two seasons differ less in the number of boats than in what they bring home, since the",
+        "larger boats stay out for longer in the winter and land their catch in other ports.",
+    ],
+    fontsize=8,
+)
+row(page, 216, ["Measure", "2004", "2005", "2006"], [50, 200, 280, 360])
+line(page, 222)
+for y, values in [(234, ["Days at sea", "212", "208", "199"]), (246, ["Crew", "6.1", "5.9", "5.8"])]:
+    row(page, y, values, [50, 200, 280, 360])
+row(page, 258, ["Fuel", "71.5", "70.2", "68.8"], [50, 200, 280, 360])
+line(page, 264)
+
+page = pdf.new_page(width=500, height=300)
+labels = ["Wages", "Fuel", "Ice", "Repairs", "Harbour fees"]
+values = [("5,100", "4,900"), ("2,250", "2,410"), ("310", "295"), ("940", "1,180"), ("415", "415")]
+for number, (label, pair) in enumerate(zip(labels, values)):
+    row(page, 51 + number * 14, [label, *pair], [50, 170, 250])
+for number in range(6):
+    line(page, 40 + number * 14, 160, 320)
+for x in (160, 240, 320):
+    page.draw_line((x, 40), (x, 110), width=0.6)
+line(page, 40, 50, 160)
+line(page, 110, 50, 160)
+
+for x in (50, 200, 350):
+    page.draw_line((x, 150), (x, 235), width=0.6)
+for y in (150, 176, 235):
+    line(page, y, 50, 350)
+for x in (56, 206):
+    row(page, 160, ["Age", "Total"], [x, x + 80])
+    row(page, 170, ["count"], [x + 80])
+for number in range(4):
+    row(
+        page,
+        188 + number * 13,
+        [f"{number + 1} years", f"3,1{number}4", f"{number + 41} years", f"2,3{number}7"],
+        [56, 136, 206, 286],
+    )
+
+pdf.save(pathlib.Path(__file__).with_name("horizontal_rules.pdf"), deflate=True, garbage=3, no_new_id=True)

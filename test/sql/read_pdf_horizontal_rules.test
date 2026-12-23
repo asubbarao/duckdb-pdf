@@ -1,0 +1,37 @@
+# name: test/sql/read_pdf_horizontal_rules.test
+# description: Tables with few rules: horizontal ones only, labels left unruled (test/data/gen_horizontal_rules.py)
+# group: [sql]
+
+require pdf
+
+# The rules show where the first table ends, so the note and the prose below stay out, and
+# where it begins, so the heading over its groups of columns is in. A label of two lines is
+# one cell in the row of its values. The second table has only one rule at its head.
+query II
+SELECT table_index, array_to_string(cells, '|') FROM read_pdf('test/data/horizontal_rules.pdf', grain := 'table') WHERE page = 1;
+----
+0	||Summer||Winter|
+0	Port|Boats|Tonnes|Price|Boats|Price
+0	North quay|41|310.5|2.10|17|3.40
+0	South quay, with the old fish market|38|295.0|2.05|15|3.55
+0	West harbour, without visiting boats|1,120|8,870.4|1.95|970|2.85
+0	All ports|1,199|9,475.9|2.03|1,002|3.27
+1	Measure|2004|2005|2006
+1	Days at sea|212|208|199
+1	Crew|6.1|5.9|5.8
+1	Fuel|71.5|70.2|68.8
+
+# Labels beside ruled values, and two columns inside one ruled box.
+query II
+SELECT table_index, array_to_string(cells, '|') FROM read_pdf('test/data/horizontal_rules.pdf', grain := 'table') WHERE page = 2;
+----
+2	Wages|5,100|4,900
+2	Fuel|2,250|2,410
+2	Ice|310|295
+2	Repairs|940|1,180
+2	Harbour fees|415|415
+3	Age|Total count|Age|Total count
+3	1 years|3,104|41 years|2,307
+3	2 years|3,114|42 years|2,317
+3	3 years|3,124|43 years|2,327
+3	4 years|3,134|44 years|2,337

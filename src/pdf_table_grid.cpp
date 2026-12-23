@@ -109,11 +109,28 @@ static bool IsValue(const string &text) {
 	return others > letters;
 }
 
+static bool IsNumber(const string &text) {
+	return IsValue(text) && std::any_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c); });
+}
+
+// The number of a footnote, as in "1,800 (1)", and the time after a date belong to the
+// value before them.
+static bool CompletesValue(const string &text) {
+	return (text.size() <= 4 && text.front() == '(' && text.back() == ')') || text.find(':') != string::npos;
+}
+
+// Two numbers do not form a phrase, so a smaller gap than between words separates them.
+constexpr double NUMBER_GAP_SHARE = 0.5;
+
 // Whether two neighbouring words of a line stand in different cells: the gap is wide,
 // the first is dots that lead to a value, or both are values and a gutter runs between.
 static bool CellEndsBetween(const PdfWord &word, const PdfWord &next, double gap_tol,
                             const std::vector<double> &gutters) {
-	if (next.xMin - word.xMax > gap_tol || HasDottedLeader(word.text)) {
+	const double gap = next.xMin - word.xMax;
+	if (gap > gap_tol || HasDottedLeader(word.text)) {
+		return true;
+	}
+	if (gap > NUMBER_GAP_SHARE * gap_tol && IsNumber(word.text) && IsNumber(next.text) && !CompletesValue(next.text)) {
 		return true;
 	}
 	const auto gutter = std::lower_bound(gutters.begin(), gutters.end(), word.xMax - 1.0);
@@ -188,6 +205,29 @@ struct ColumnBand {
 	double to = 0.0;
 };
 
+static bool HasCentredCell(const ColumnBand &column, const std::vector<std::vector<ProvCell>> &row_cells) {
+	return std::any_of(row_cells.begin(), row_cells.end(), [&](const std::vector<ProvCell> &cells) {
+		return std::any_of(cells.begin(), cells.end(), [&](const ProvCell &cell) {
+			const double center = 0.5 * (cell.xMin + cell.xMax);
+			return cells.size() >= 2 && center >= column.from && center <= column.to;
+		});
+	});
+}
+
+// Whether a cell stands in the gutter between two columns that its own line leaves empty.
+static bool IsCentredOverColumns(const ProvCell &cell, const std::vector<ProvCell> &line,
+                                 const std::vector<ColumnBand> &columns) {
+	const auto right = std::find_if(columns.begin(), columns.end(),
+	                                [&](const ColumnBand &column) { return column.from >= cell.xMax; });
+	if (right == columns.begin() || right == columns.end() || (right - 1)->to > cell.xMin) {
+		return false;
+	}
+	return std::none_of(line.begin(), line.end(), [&](const ProvCell &other) {
+		return (other.xMin < right->to && other.xMax > right->from) ||
+		       (other.xMin < (right - 1)->to && other.xMax > (right - 1)->from);
+	});
+}
+
 // Find the columns by looking down the page: a gutter is a stretch that hardly any row
 // writes in. A heading that spans columns crosses gutters, so a few rows may.
 static std::vector<ColumnBand> FindColumns(const std::vector<std::vector<ProvCell>> &row_cells) {
@@ -216,10 +256,17 @@ static std::vector<ColumnBand> FindColumns(const std::vector<std::vector<ProvCel
 			columns.back().to = edge.first;
 		}
 	}
-	// Cells that stand where few rows write are a sparse column of their own.
+	// Where a wide heading and a wide cell happen to overlap is not a column: no cell is
+	// centred there.
+	columns.erase(std::remove_if(columns.begin(), columns.end(),
+	                             [&](const ColumnBand &column) { return !HasCentredCell(column, row_cells); }),
+	              columns.end());
+	// Cells that stand where few rows write are a sparse column of their own, but a heading
+	// centred over several columns is not: it has no neighbours in its line.
+	const std::vector<ColumnBand> dense = columns;
 	for (auto &cells : row_cells) {
 		for (auto &cell : cells) {
-			bool in_column = cells.size() < 2;
+			bool in_column = cells.size() < 2 || IsCentredOverColumns(cell, cells, dense);
 			for (auto &column : columns) {
 				in_column = in_column || (cell.xMin < column.to && cell.xMax > column.from);
 			}
@@ -253,6 +300,9 @@ static size_t ColumnOf(const ProvCell &cell, const std::vector<ColumnBand> &colu
 // Whether `next` can be the rest of `cell` on a new line: a line breaks where the next
 // word does not fit before the column's right edge.
 static bool Wraps(const ProvCell &cell, const ProvCell &next, double right_edge) {
+	if (IsValue(cell.text) && IsValue(next.text)) {
+		return false;
+	}
 	const size_t characters = Utf8CodepointCount(next.text);
 	const size_t first_word = Utf8CodepointCount(next.text.substr(0, next.text.find(' ')));
 	const double width = (next.xMax - next.xMin) * static_cast<double>(first_word) / static_cast<double>(characters);
@@ -431,6 +481,11 @@ static bool PassesTabularGate(const std::vector<std::vector<string>> &grid,
 	// Real tables keep a stable number of populated cells, with only a minority
 	// of rows needing the one-cell tolerance for sparse continuations.
 	if (density < 0.5) {
+		return false;
+	}
+
+	// The labels along the axis of a chart pair up by chance in a line or two.
+	if (std::count_if(filled_per_row.begin(), filled_per_row.end(), [](int n) { return n >= 2; }) < 3) {
 		return false;
 	}
 
@@ -618,7 +673,7 @@ static std::vector<double> RowCuts(const std::vector<std::vector<std::vector<Pdf
 }
 
 // Some tables rule off groups of columns but not the columns of a group. Split a ruled
-// column where a gutter runs down through values.
+// column where a gutter runs down between values, or between labels and their values.
 static void SplitUnruledColumns(RuledGrid &ruled, const std::vector<PdfWord> &words, double gap_tol) {
 	std::vector<double> cuts;
 	for (size_t c = 0; c < ruled.Columns(); c++) {
@@ -633,7 +688,7 @@ static void SplitUnruledColumns(RuledGrid &ruled, const std::vector<PdfWord> &wo
 		for (auto &line : WordLines(std::move(in_column))) {
 			rows.push_back(GroupRowIntoCells(std::move(line), gap_tol, rows.size()));
 			split_rows +=
-			    rows.back().size() >= 2 && std::all_of(rows.back().begin(), rows.back().end(),
+			    rows.back().size() >= 2 && std::all_of(rows.back().begin() + 1, rows.back().end(),
 			                                           [](const ProvCell &cell) { return IsValue(cell.text); });
 		}
 		if (split_rows < 3 || split_rows * 2 < rows.size()) {
@@ -647,6 +702,25 @@ static void SplitUnruledColumns(RuledGrid &ruled, const std::vector<PdfWord> &wo
 	for (double cut : cuts) {
 		ruled.SplitColumn(cut);
 	}
+}
+
+// Some tables rule off their values but not the labels beside them, which then look like
+// one tall cell. Its lines are labels when each stands in a row of its own and hardly any
+// row is without one.
+static bool HoldsRowLabels(const std::vector<std::vector<PdfWord>> &lines, const std::vector<double> &row_boundaries,
+                           size_t spanned_rows) {
+	if (lines.size() < 4 || lines.size() * 4 < spanned_rows * 3) {
+		return false;
+	}
+	size_t previous = row_boundaries.size();
+	for (auto &line : lines) {
+		const size_t row = RuledGrid::Band(row_boundaries, 0.5 * (line.front().yMin + line.front().yMax));
+		if (row == previous) {
+			return false;
+		}
+		previous = row;
+	}
+	return true;
 }
 
 // Put the words inside a ruled grid into its cells. The text of a merged cell stands in
@@ -672,14 +746,24 @@ static std::vector<std::vector<string>> FillRuledGrid(RuledGrid ruled, const std
 	for (size_t cell = 0; cell < merged_words.size(); cell++) {
 		size_t whole_lines = 0, split_lines = 0;
 		bool split_last = false;
-		for (auto &line : WordLines(std::move(merged_words[cell]))) {
+		const auto lines = WordLines(std::move(merged_words[cell]));
+		const auto spanned = static_cast<size_t>(std::count(ruled.merged.begin(), ruled.merged.end(), cell));
+		if (HoldsRowLabels(lines, ruled.y, spanned)) {
+			for (auto &line : lines) {
+				const size_t row = RuledGrid::Band(ruled.y, 0.5 * (line.front().yMin + line.front().yMax));
+				cell_lines[row * columns + cell % columns].push_back(line);
+			}
+			continue;
+		}
+		for (auto &line : lines) {
 			size_t part_start = 0, target = cell;
 			for (size_t i = 1; i <= line.size(); i++) {
 				if (i < line.size() && !CellEndsBetween(line[i - 1], line[i], gap_tol, ruled.x)) {
 					continue;
 				}
 				const size_t column = RuledGrid::Band(ruled.x, 0.5 * (line[part_start].xMin + line[part_start].xMax));
-				const bool whole_line = part_start == 0 && i == line.size();
+				// Below a line that was split, a line continues the part it stands under.
+				const bool whole_line = part_start == 0 && i == line.size() && split_lines == 0;
 				const size_t part_cell = whole_line ? cell : cell / columns * columns + column;
 				if (part_start == 0 || part_cell != target) {
 					target = part_cell;
@@ -772,74 +856,92 @@ static std::vector<std::vector<string>> ReconstructWhitespaceGrid(const std::vec
 	return grid;
 }
 
+// Sizes measured on the words of a page or of one table.
+struct TextMetrics {
+	double line_height = 0.0;
+	double character_width = 0.0;
+
+	explicit TextMetrics(const std::vector<PdfWord> &words) {
+		std::vector<double> heights;
+		for (auto &word : words) {
+			if (word.yMax > word.yMin) {
+				heights.push_back(word.yMax - word.yMin);
+			}
+		}
+		line_height = Median(std::move(heights));
+		line_height = line_height > 0 ? line_height : 10.0;
+		character_width = MedianCharacterWidth(words);
+		character_width = character_width > 0 ? character_width : 0.5 * line_height;
+	}
+	double CellGap() const {
+		return CELL_GAP_IN_CHARACTERS * character_width;
+	}
+	double EdgeTolerance() const {
+		return 1.5 * character_width;
+	}
+};
+
+// A label of two lines often stands beside values centred between them. Join it to one
+// word in the row of its values.
+static void JoinLabelsAroundValues(std::vector<std::vector<PdfWord>> &rows, const TextMetrics &metrics) {
+	for (size_t r = 1; r + 1 < rows.size(); r++) {
+		auto &values = rows[r];
+		const auto above = GroupRowIntoCells(rows[r - 1], metrics.CellGap(), 0);
+		const auto below = GroupRowIntoCells(rows[r + 1], metrics.CellGap(), 0);
+		if (above.size() != 1 || below.size() != 1) {
+			continue;
+		}
+		const auto &first = *std::min_element(values.begin(), values.end(),
+		                                      [](const PdfWord &a, const PdfWord &b) { return a.xMin < b.xMin; });
+		const double top = first.yMin, bottom = first.yMax, reach = 0.9 * metrics.line_height;
+		if (!IsValue(first.text) || above[0].xMax >= first.xMin || below[0].xMax >= first.xMin ||
+		    std::fabs(above[0].xMin - below[0].xMin) > metrics.EdgeTolerance() * 2 || top - above[0].yMin > reach ||
+		    below[0].yMin - top > reach) {
+			continue;
+		}
+		PdfWord label;
+		label.xMin = std::min(above[0].xMin, below[0].xMin);
+		label.xMax = std::max(above[0].xMax, below[0].xMax);
+		label.yMin = top;
+		label.yMax = bottom;
+		label.font_size = above[0].font_size;
+		label.text = above[0].text + " " + below[0].text;
+		values.push_back(std::move(label));
+		rows.erase(rows.begin() + r + 1);
+		rows.erase(rows.begin() + r - 1);
+	}
+}
+
+// Words whose tops are at one height, from the top of the page down.
+static std::vector<std::vector<PdfWord>> RowsOfWords(std::vector<PdfWord> words, const TextMetrics &metrics) {
+	std::sort(words.begin(), words.end(), [](const PdfWord &a, const PdfWord &b) { return a.yMin < b.yMin; });
+	std::vector<std::vector<PdfWord>> rows;
+	double row_top = 0.0;
+	for (auto &word : words) {
+		if (rows.empty() || word.yMin - row_top > 0.5 * metrics.line_height) {
+			rows.emplace_back();
+			row_top = word.yMin;
+		}
+		rows.back().push_back(std::move(word));
+	}
+	JoinLabelsAroundValues(rows, metrics);
+	return rows;
+}
+
 // One table from its words alone; empty when they do not form one (prose, a single column
 // or row, irregular rows).
 static std::vector<std::vector<string>> ReconstructPageGrid(std::vector<PdfWord> page_words, bool force) {
-	std::vector<std::vector<string>> grid;
-	if (page_words.size() < 2) {
-		return grid;
-	}
-
-	// --- median line height / char width ---
-	std::vector<double> heights;
-	std::vector<double> widths;
-	heights.reserve(page_words.size());
-	for (const auto &w : page_words) {
-		double h = w.yMax - w.yMin;
-		if (h > 0) {
-			heights.push_back(h);
-		}
-		double ww = w.xMax - w.xMin;
-		size_t len = Utf8CodepointCount(w.text);
-		if (ww > 0 && len > 0) {
-			widths.push_back(ww / static_cast<double>(len));
-		}
-	}
-	double med_h = Median(heights);
-	if (med_h <= 0) {
-		med_h = 10.0;
-	}
-	double char_w = Median(widths);
-	if (char_w <= 0) {
-		char_w = med_h * 0.5;
-	}
-	double row_tol = med_h * 0.5;
-	double col_tol = char_w * 1.5;
-	double cell_gap_tol = char_w * 1.8; // words closer than this share a cell
-
-	// --- cluster into rows by yMin ---
-	std::sort(page_words.begin(), page_words.end(), [](const PdfWord &a, const PdfWord &b) { return a.yMin < b.yMin; });
-
-	std::vector<std::vector<PdfWord>> rows;
-	{
-		std::vector<PdfWord> cur;
-		double row_anchor = page_words.front().yMin;
-		for (auto &w : page_words) {
-			if (cur.empty()) {
-				cur.push_back(w);
-				row_anchor = w.yMin;
-			} else if (std::fabs(w.yMin - row_anchor) <= row_tol) {
-				cur.push_back(w);
-			} else {
-				rows.push_back(cur);
-				cur.clear();
-				cur.push_back(w);
-				row_anchor = w.yMin;
-			}
-		}
-		if (!cur.empty()) {
-			rows.push_back(cur);
-		}
-	}
-
+	const TextMetrics metrics(page_words);
+	const auto rows = RowsOfWords(std::move(page_words), metrics);
 	if (rows.size() < 2) {
-		return grid;
+		return {};
 	}
+	return ReconstructWhitespaceGrid(rows, metrics.CellGap(), metrics.EdgeTolerance(), force);
+}
 
-	// poppler-cpp text_list bboxes use a top-down y axis on the pages we see
-	// (smaller yMin = higher on the page), so ascending yMin is reading order.
-
-	return ReconstructWhitespaceGrid(rows, cell_gap_tol, col_tol, force);
+// A row whose cells stand this far apart is part of a table, not a loosely set line.
+static double ClearGap(double cell_gap) {
+	return std::max(10.0, 1.5 * cell_gap);
 }
 
 static bool IsTabularRow(const std::vector<ProvCell> &row, double clear_gap_tol) {
@@ -895,54 +997,11 @@ static std::vector<PageTable> FindWhitespaceTables(std::vector<PdfWord> page_wor
 		return tables;
 	}
 
-	std::vector<double> heights;
-	std::vector<double> widths;
-	heights.reserve(page_words.size());
-	widths.reserve(page_words.size());
-	for (const auto &w : page_words) {
-		double h = w.yMax - w.yMin;
-		if (h > 0) {
-			heights.push_back(h);
-		}
-		double ww = w.xMax - w.xMin;
-		size_t len = Utf8CodepointCount(w.text);
-		if (ww > 0 && len > 0) {
-			widths.push_back(ww / static_cast<double>(len));
-		}
-	}
-	double med_h = Median(heights);
-	if (med_h <= 0) {
-		med_h = 10.0;
-	}
-	double char_w = Median(widths);
-	if (char_w <= 0) {
-		char_w = med_h * 0.5;
-	}
-	double row_tol = med_h * 0.5;
-	double col_tol = char_w * 1.5;
-	double cell_gap_tol = char_w * 1.8;
-	double clear_gap_tol = std::max(10.0, cell_gap_tol * 1.5);
-
-	std::sort(page_words.begin(), page_words.end(), [](const PdfWord &a, const PdfWord &b) { return a.yMin < b.yMin; });
-	std::vector<std::vector<PdfWord>> word_rows;
-	std::vector<PdfWord> current;
-	double row_anchor = page_words.front().yMin;
-	for (auto &w : page_words) {
-		if (current.empty()) {
-			current.push_back(w);
-			row_anchor = w.yMin;
-		} else if (std::fabs(w.yMin - row_anchor) <= row_tol) {
-			current.push_back(w);
-		} else {
-			word_rows.push_back(std::move(current));
-			current.clear();
-			current.push_back(w);
-			row_anchor = w.yMin;
-		}
-	}
-	if (!current.empty()) {
-		word_rows.push_back(std::move(current));
-	}
+	const TextMetrics metrics(page_words);
+	const double col_tol = metrics.EdgeTolerance();
+	const double cell_gap_tol = metrics.CellGap();
+	const double clear_gap_tol = ClearGap(cell_gap_tol);
+	const auto word_rows = RowsOfWords(page_words, metrics);
 
 	std::vector<std::vector<ProvCell>> row_cells;
 	row_cells.reserve(word_rows.size());
@@ -994,6 +1053,101 @@ static std::vector<PageTable> FindWhitespaceTables(std::vector<PdfWord> page_wor
 	return tables;
 }
 
+// Whether the words between two rules are rows of a table that is `width` wide. A caption, a
+// note or prose is made of long lines without separate cells.
+static bool AreTableRows(const std::vector<PdfWord> &words, double width) {
+	const double gap_tol = TextMetrics(words).CellGap();
+	size_t rows = 0, long_lines = 0;
+	for (auto &line : WordLines(words)) {
+		const auto cells = GroupRowIntoCells(line, gap_tol, 0);
+		rows += IsTabularRow(cells, ClearGap(gap_tol));
+		long_lines += cells.size() == 1 && cells[0].xMax - cells[0].xMin > 0.5 * width;
+	}
+	return rows > long_lines;
+}
+
+// Where a table begins whose first full rule is at `top`: some tables have only that one
+// rule at the head, below the column names.
+static double TopOfHeading(const std::vector<PdfWord> &page_words, const RuleStack &stack, double top) {
+	std::vector<PdfWord> above;
+	for (auto &word : page_words) {
+		if (word.xMin >= stack.x0 - 1.0 && word.xMax <= stack.x1 + 1.0 && 0.5 * (word.yMin + word.yMax) < top) {
+			above.push_back(word);
+		}
+	}
+	const auto lines = WordLines(std::move(above));
+	for (auto line = lines.rbegin(); line != lines.rend(); ++line) {
+		const TextMetrics metrics(*line);
+		const auto &word = line->front();
+		const auto cells = GroupRowIntoCells(*line, metrics.CellGap(), 0);
+		if (top - word.yMax > metrics.line_height || cells.size() < 3 ||
+		    !IsTabularRow(cells, ClearGap(metrics.CellGap()))) {
+			break;
+		}
+		top = word.yMin - 1.0;
+	}
+	return top;
+}
+
+// Whether the rules run above the values only and the labels stand to the left of them: the
+// table starts with numbers, and most of its lines have words before it.
+static bool LeavesOutLabels(const PageTable &table, const std::vector<PdfWord> &page_words) {
+	const auto numbers = std::count_if(table.cells.begin(), table.cells.end(),
+	                                   [](const std::vector<string> &row) { return IsValue(row.front()); });
+	std::vector<PdfWord> before;
+	for (auto &word : page_words) {
+		const double middle = 0.5 * (word.yMin + word.yMax);
+		if (word.xMax < table.x0 && middle > table.y0 && middle < table.y1) {
+			before.push_back(word);
+		}
+	}
+	const size_t rows = table.cells.size();
+	return static_cast<size_t>(numbers) * 2 > rows && WordLines(std::move(before)).size() * 2 > rows;
+}
+
+// Tables between horizontal rules, which show where such a table starts and ends. The words
+// of the tables found are taken from `page_words`.
+static std::vector<PageTable> TakeTablesBetweenRules(std::vector<PdfWord> &page_words,
+                                                     const std::vector<pdf_page::Rule> &rules, bool force) {
+	std::vector<PageTable> tables;
+	for (auto &stack : FindRuleStacks(rules)) {
+		std::vector<std::vector<PdfWord>> strips(stack.y.size() - 1);
+		for (auto &word : page_words) {
+			const double x = 0.5 * (word.xMin + word.xMax), y = 0.5 * (word.yMin + word.yMax);
+			const size_t strip = RuledGrid::Band(stack.y, y);
+			if (strip < strips.size() && x >= stack.x0 && x <= stack.x1) {
+				strips[strip].push_back(word);
+			}
+		}
+		for (size_t first = 0; first < strips.size(); first++) {
+			size_t last = first;
+			while (last < strips.size() && AreTableRows(strips[last], stack.x1 - stack.x0)) {
+				last++;
+			}
+			if (last == first) {
+				continue;
+			}
+			PageTable table;
+			table.x0 = stack.x0;
+			table.y0 = TopOfHeading(page_words, stack, stack.y[first]);
+			table.x1 = stack.x1;
+			table.y1 = stack.y[last];
+			auto contains = [&](const PdfWord &word) {
+				return table.Contains(word.xMin, word.yMin, word.xMax, word.yMax);
+			};
+			std::vector<PdfWord> inside;
+			std::copy_if(page_words.begin(), page_words.end(), std::back_inserter(inside), contains);
+			table.cells = ReconstructPageGrid(std::move(inside), force);
+			if (!table.cells.empty() && !LeavesOutLabels(table, page_words)) {
+				page_words.erase(std::remove_if(page_words.begin(), page_words.end(), contains), page_words.end());
+				tables.push_back(std::move(table));
+			}
+			first = last;
+		}
+	}
+	return tables;
+}
+
 std::vector<PageTable> ReconstructTableGrids(std::vector<PdfWord> page_words, const std::vector<pdf_page::Rule> &rules,
                                              bool force) {
 	std::vector<PageTable> tables;
@@ -1024,9 +1178,14 @@ std::vector<PageTable> ReconstructTableGrids(std::vector<PdfWord> page_words, co
 		    {std::move(grid), ruled.x.front(), ruled.y.front(), ruled.x.back(), ruled.y.back(), /*is_ruled=*/true});
 		page_words = std::move(rest);
 	}
-	for (auto &found : FindWhitespaceTables(std::move(page_words), force)) {
-		tables.push_back(std::move(found));
+	auto between_rules = TakeTablesBetweenRules(page_words, rules, force);
+	std::move(between_rules.begin(), between_rules.end(), std::back_inserter(tables));
+	if (between_rules.empty() || !page_words.empty()) {
+		for (auto &found : FindWhitespaceTables(std::move(page_words), force)) {
+			tables.push_back(std::move(found));
+		}
 	}
+	std::stable_sort(tables.begin(), tables.end(), [](const PageTable &a, const PageTable &b) { return a.y0 < b.y0; });
 	return tables;
 }
 
