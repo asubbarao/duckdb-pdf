@@ -54,34 +54,34 @@ as wrong are signs we read correctly and the reference text does not: it has `6=
 
 | ID | Item | Status |
 |---|---|---|
-| F1 | `write_pdf` breaks a word that is wider than the line instead of running off the page | open |
-| F2 | `write_pdf` and `pdf_stamp` refuse NUL and control characters instead of silently cutting the text there | open |
-| F3 | `write_pdf` refuses a header or footer that is wider than the page instead of running it off the edge | open |
-| F4 | A page turned by 90, 180 or 270 degrees reads the same as upright, at every grain | open |
-| F5 | Benchmarks for text and tables against the Python tools, in `bench/` | open |
+| F1 | `write_pdf` breaks a word that is wider than the line instead of running off the page | done |
+| F2 | `write_pdf` and `pdf_stamp` refuse NUL and control characters instead of silently cutting the text there | done |
+| F3 | `write_pdf` refuses a header or footer that is wider than the page instead of running it off the edge | done |
+| F4 | A page turned by 90, 180 or 270 degrees reads the same as upright, at every grain | done |
+| F5 | Benchmarks for text and tables against the Python tools, in `bench/` | done |
 
 ## 2. Speed
 
 | ID | Item | Why | Status |
 |---|---|---|---|
-| S1 | One page reader of our own on Poppler's private API that returns the words and their fonts from a single pass | More than half of the time on GeoTopo was spent decompressing. `text_list` with fonts builds every font of a page twice, and Poppler rebuilds each embedded font on every page. Ruling lines join this pass with T1 | open |
-| S2 | Decompress each embedded font once per document | Same profile; the second half of the same cost | open |
-| S3 | Read words, lines, elements, chunks and tables on all threads, with rows in document order | Only the page grain used more than one thread, and it returned pages out of order. The others held one global lock, even across files | open |
-| S4 | Do only the work the query asks for | Page labels were parsed with qpdf, a second parse of the whole file under a lock, even when `label` was not selected | open |
-| S5 | Remove the quadratic parts of the layout engine | Column detection tried every pair of edges against every word, and the line sort recomputed its key in every comparison | open |
+| S1 | One page reader of our own on Poppler's private API that returns the words and their fonts from a single pass | More than half of the time on GeoTopo was spent decompressing. `text_list` with fonts builds every font of a page twice, and Poppler rebuilds each embedded font on every page. Ruling lines join this pass with T1 | done |
+| S2 | Decompress each embedded font once per document | Same profile; the second half of the same cost | done |
+| S3 | Read words, lines, elements, chunks and tables on all threads, with rows in document order | Only the page grain used more than one thread, and it returned pages out of order. The others held one global lock, even across files | done |
+| S4 | Do only the work the query asks for | Page labels were parsed with qpdf, a second parse of the whole file under a lock, even when `label` was not selected | done |
+| S5 | Remove the quadratic parts of the layout engine | Column detection tried every pair of edges against every word, and the line sort recomputed its key in every comparison | done |
 
 ## 3. Accuracy
 
 | ID | Item | Why | Status |
 |---|---|---|---|
 | A1 | Do not insert a space where the PDF has none | 2,900 of the 14,200 wrong characters on GeoTopo are spaces inside `x1` or `R2`, set as subscripts | open (accuracy 0.901 to 0.937 with A2) |
-| A2 | Keep two lines apart when a superscript stretches the first | Words of the next line are read into the middle of the line above | open |
-| A3 | Read columns that stand close together, and three of them, one by one | LaTeX sets two columns 10 pt apart, which was too narrow to count; the lines of both were read as one | open |
+| A2 | Keep two lines apart when a superscript stretches the first | Words of the next line are read into the middle of the line above | done |
+| A3 | Read columns that stand close together, and three of them, one by one | LaTeX sets two columns 10 pt apart, which was too narrow to count; the lines of both were read as one | done |
 | A4 | Read signs, formulas and wrapped cells the way they were typed | TeX fonts name their signs in a way Poppler does not know, so a prime came out as `0`. The parts of a fraction, or the two lines of a table cell, were lines of their own before and after the text beside them | open (accuracy 0.937 to 0.961) |
-| A5 | Read a short page from its text, not by OCR | Any page of fewer than ten words went to OCR, which took up to seconds and could replace right text with wrong: `ééé` became `Ms.`. Now OCR needs a picture, a drawing or letters that the font does not name | open |
-| T1 | Read ruling lines the way they are painted | The current reader ignores saved graphics states, form XObjects, the crop box and page rotation, and counts clip paths as lines | open |
-| T2 | One grid per table, not per page | All rules on a page are pooled, so two ruled tables on one page break each other | open |
-| T3 | Keep merged cells whole, and split rows and columns that the page leaves unruled | Common in government tables; costs both precision and recall. A merged cell stands in its first column and the others are empty, as in the Python tools | open |
+| A5 | Read a short page from its text, not by OCR | Any page of fewer than ten words went to OCR, which took up to seconds and could replace right text with wrong: `ééé` became `Ms.`. Now OCR needs a picture, a drawing or letters that the font does not name | done |
+| T1 | Read ruling lines the way they are painted | The current reader ignores saved graphics states, form XObjects, the crop box and page rotation, and counts clip paths as lines | done |
+| T2 | One grid per table, not per page | All rules on a page are pooled, so two ruled tables on one page break each other | done |
+| T3 | Keep merged cells whole, and split rows and columns that the page leaves unruled | Common in government tables; costs both precision and recall. A merged cell stands in its first column and the others are empty, as in the Python tools | done |
 | T4 | Use horizontal-only rules to find where a table starts and ends | Journal-style tables have no vertical lines. Less urgent than it was: finding columns from the gutters between words already reads most of them | planned |
 
 US documents are the development set for table work and EU documents are held
@@ -91,22 +91,22 @@ back, so a gain has to show on files nobody tuned against.
 
 | ID | Item | Why | Status |
 |---|---|---|---|
-| R1 | Split `src/pdf_extension.cpp` into modules | 11,600 lines in one file; any edit recompiled all of it | open |
-| R2 | One page scan for every text grain (`src/page_scan.cpp`) | Each grain had its own copy of the open, scan and state code | open |
+| R1 | Split `src/pdf_extension.cpp` into modules | 11,600 lines in one file; any edit recompiled all of it | done |
+| R2 | One page scan for every text grain (`src/page_scan.cpp`) | Each grain had its own copy of the open, scan and state code | done |
 | R3 | One word type | The same box exists as six structs, converted field by field | planned |
 | R4 | Markdown from the shared layout and table code | It is a separate 430-line engine that takes no BLOB, password or page range | open (five-word runs in order 0.736 to 0.875, table F1 0.480 to 0.920; pymupdf4llm 0.808 and 0.899) |
-| R5 | Remove stale files and names | `pr.md` described a merged pull request and is gone; some errors still name retired functions | open |
+| R5 | Remove stale files and names | `pr.md` described a merged pull request and is gone; some errors still name retired functions | done |
 
 ## 5. Features
 
 | ID | Item | Why | Status |
 |---|---|---|---|
-| N1 | `COPY ... TO 'x.pdf' (FORMAT pdf, LAYOUT 'table')`: a query result as a typeset PDF table | [Issue 19](https://github.com/asubbarao/duckdb-pdf/issues/19) asked for `write_pdf_table`; `COPY` already takes any query, so it needed a layout and not a new name | open |
-| N2 | Markdown for BLOBs, passwords and page ranges | Every other text format has them | open |
-| N3 | `pdf_fill_form`: fill form fields, and flatten them | They could be read but not written | open |
+| N1 | `COPY ... TO 'x.pdf' (FORMAT pdf, LAYOUT 'table')`: a query result as a typeset PDF table | [Issue 19](https://github.com/asubbarao/duckdb-pdf/issues/19) asked for `write_pdf_table`; `COPY` already takes any query, so it needed a layout and not a new name | done |
+| N2 | Markdown for BLOBs, passwords and page ranges | Every other text format has them | done |
+| N3 | `pdf_fill_form`: fill form fields, and flatten them | They could be read but not written | done |
 | N4 | Redact by removing text from the page instead of replacing the page with a picture | Keeps the rest of the page searchable and sharp | done: `pdf_redact(..., method := 'text')`. Of 583 pages of 200 sample PDFs, one random word each, 539 stay text and 44 become pictures; PyMuPDF finds nothing left under a box |
 | N5 | PDF/A checks beyond reading the claimed level | `pdf_check`: every rule of levels 1b, 2b, 2u, 3b and 3u that the public test files cover. 704 good files give no rows, 1,174 broken ones all do (`bench/pdfa.py`); 78 of the 85 files that were kept for last were right at first. Tags (level A) and PDF/A-4 are not checked | open |
-| N6 | OCR benchmark, and better OCR | `bench/ocr.py`: 22 pages drawn as scans, share of words found. At 300 dpi 98.7% became 99.0% (pytesseract 98.1%), at 200 dpi 97.4% became 98.6% (98.0%), at 150 dpi 91.6% became 97.0%. Tesseract now gets the grey picture with clean paper, not a black-and-white one, which costs 10% more time | open |
+| N6 | OCR benchmark, and better OCR | `bench/ocr.py`: 22 pages drawn as scans, share of words found. At 300 dpi 98.7% became 99.0% (pytesseract 98.1%), at 200 dpi 97.4% became 98.6% (98.0%), at 150 dpi 91.6% became 97.0%. Tesseract now gets the grey picture with clean paper, not a black-and-white one, which costs 10% more time | done |
 | N7 | Apple Vision OCR loses the end of the last word on a line | [Issue 47](https://github.com/asubbarao/duckdb-pdf/issues/47). Not reproduced in 120 test pages on macOS 15.6.1, whose Vision has no Polish; the reported letters look Polish, so a newer model may be the cause. A repair exists and mends the damage when it is put in by hand. It waits for a page that fails | waiting on a failing page |
 | N8 | PDFium as an optional, permissively licensed backend | [Issue 46](https://github.com/asubbarao/duckdb-pdf/issues/46). Also the fastest and most accurate text above. A second engine doubles what must be tested, so S1 and A1 come first | planned |
 
