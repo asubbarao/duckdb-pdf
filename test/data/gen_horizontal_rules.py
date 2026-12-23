@@ -6,6 +6,8 @@ centred between them, a note and prose, then a table whose head has one rule onl
 Page 2: rules around the values of a table but not around its labels, and a box that holds
 two columns, names and numbers.
 
+Pages 3 and 4: no table. A list of bullets, and the numbers along a chart beside prose.
+
 Needs pymupdf: python test/data/gen_horizontal_rules.py
 """
 
@@ -86,5 +88,28 @@ for number in range(4):
         [f"{number + 1} years", f"3,1{number}4", f"{number + 41} years", f"2,3{number}7"],
         [56, 136, 206, 286],
     )
+
+page = pdf.new_page(width=500, height=300)
+for number, item in enumerate(
+    [
+        "Boats that land before noon pay a lower fee than those that come later.",
+        "The hall is closed on Sundays, and on days when no boat is expected.",
+        "Ice is sold at the quay.",
+        "Buyers register once a year, in January.",
+    ]
+):
+    page.insert_text((54, 40 + number * 14), "\u00a7", fontsize=8)
+    page.insert_text((72, 40 + number * 14), item, fontsize=8)
+page = pdf.new_page(width=500, height=300)
+prose = """the price rose in every port that year,
+although fewer boats went out to sea, and
+the reason given by most of the crews was
+that fuel had become so expensive by then
+that short trips were no longer worth the
+time they took, so the boats that did go,
+went further and stayed away much longer."""
+for number, text in enumerate(prose.split("\n")):
+    page.insert_text((60, 140 + number * 13), str(700 - number * 100), fontsize=8)
+    page.insert_text((250, 140 + number * 13), text, fontsize=8)
 
 pdf.save(pathlib.Path(__file__).with_name("horizontal_rules.pdf"), deflate=True, garbage=3, no_new_id=True)
