@@ -20,8 +20,7 @@ static const Rule LAYER_NAME = {nullptr, "6.9", "Each layer configuration has a 
 static const Rule LAYER_ORDER = {nullptr, "6.9", "The Order of a layer configuration lists every layer"};
 static const Rule LAYER_AS = {nullptr, "6.9", "A layer configuration has no AS entry"};
 static const Rule PERMISSIONS = {nullptr, "6.1.12", "The permissions dictionary has only UR3 and DocMDP"};
-static const Rule SIGNATURE_DIGEST = {
-    nullptr, "6.1.12", "With DocMDP, signature references have no digest entries"};
+static const Rule SIGNATURE_DIGEST = {nullptr, "6.1.12", "With DocMDP, signature references have no digest entries"};
 static const Rule PAGE_SIZE = {nullptr, "6.1.13", "Page boxes are between 3 and 14400 units on each side"};
 static const Rule ANNOTATION_TYPE = {"6.5.2", "6.3.1", "Annotations are of the permitted types"};
 static const Rule ANNOTATION_OPAQUE = {"6.5.3", nullptr, "Annotations are fully opaque"};
@@ -29,8 +28,8 @@ static const Rule ANNOTATION_FLAGS = {"6.5.3", "6.3.2", "Annotations are printed
 static const Rule ANNOTATION_COLOR = {"6.5.3", nullptr, "Annotation colours need an RGB output profile"};
 static const Rule APPEARANCE = {"6.9", "6.3.3", "An annotation or field has an appearance"};
 static const Rule APPEARANCE_NORMAL = {"6.5.3", "6.3.3", "An appearance dictionary has only the N entry"};
-static const Rule APPEARANCE_KIND = {
-    "6.5.3", "6.3.3", "The normal appearance is a stream, or a dictionary of streams for a button"};
+static const Rule APPEARANCE_KIND = {"6.5.3", "6.3.3",
+                                     "The normal appearance is a stream, or a dictionary of streams for a button"};
 
 static void CheckFields(Checker &checker, QPDFObjectHandle fields, std::set<QPDFObjGen> &seen) {
 	if (!fields.isArray()) {
@@ -144,9 +143,9 @@ static bool IsEmptyRectangle(QPDFObjectHandle rectangle) {
 static void CheckAppearance(Checker &checker, QPDFObjectHandle annotation, const std::string &type, int page) {
 	auto appearance = annotation.getKey("/AP");
 	if (!appearance.isDictionary()) {
-		const bool needed = checker.part == 1 ? type == "/Widget"
-		                                      : type != "/Popup" && type != "/Link" &&
-		                                            !IsEmptyRectangle(annotation.getKey("/Rect"));
+		const bool needed = checker.part == 1
+		                        ? type == "/Widget"
+		                        : type != "/Popup" && type != "/Link" && !IsEmptyRectangle(annotation.getKey("/Rect"));
 		if (needed) {
 			checker.Broken(APPEARANCE, type + " without AP", annotation, page);
 		}
@@ -185,12 +184,11 @@ static void CheckAppearance(Checker &checker, QPDFObjectHandle annotation, const
 }
 
 static bool IsPermittedAnnotation(const std::string &type, int part) {
-	static const std::set<std::string> common = {"/Text",    "/Link",      "/FreeText",  "/Line",        "/Square",
-	                                             "/Circle",  "/Highlight", "/Underline", "/Squiggly",    "/StrikeOut",
-	                                             "/Stamp",   "/Ink",       "/Popup",     "/Widget",      "/PrinterMark",
-	                                             "/TrapNet"};
-	static const std::set<std::string> later = {"/Polygon",   "/PolyLine", "/Caret", "/FileAttachment",
-	                                            "/Watermark", "/Redact"};
+	static const std::set<std::string> common = {
+	    "/Text",     "/Link",      "/FreeText", "/Line", "/Square", "/Circle", "/Highlight",   "/Underline",
+	    "/Squiggly", "/StrikeOut", "/Stamp",    "/Ink",  "/Popup",  "/Widget", "/PrinterMark", "/TrapNet"};
+	static const std::set<std::string> later = {"/Polygon",        "/PolyLine",  "/Caret",
+	                                            "/FileAttachment", "/Watermark", "/Redact"};
 	return common.count(type) || (part > 1 && later.count(type));
 }
 

@@ -40,8 +40,10 @@ static Report CheckBytes(const std::string &pdf_bytes, const std::string &passwo
 	if (level.empty()) {
 		level = ClaimedLevel(doc);
 	}
-	if (level.size() != 2 || level[0] < '1' || level[0] > '3' || std::string("bua").find(level[1]) == std::string::npos) {
-		throw std::runtime_error("cannot check against PDF/A level '" + level + "' (1b, 2b, 2u, 3b and 3u are supported)");
+	if (level.size() != 2 || level[0] < '1' || level[0] > '3' ||
+	    std::string("bua").find(level[1]) == std::string::npos) {
+		throw std::runtime_error("cannot check against PDF/A level '" + level +
+		                         "' (1b, 2b, 2u, 3b and 3u are supported)");
 	}
 	Checker checker(doc, pdf_bytes, level[0] - '0', level[1], embedded);
 	CheckFileStructure(checker);

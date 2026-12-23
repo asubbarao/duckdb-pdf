@@ -14,10 +14,10 @@ static const Rule NO_ATTACHMENT = {"6.1.11", nullptr, "No files are attached"};
 static const Rule ATTACHMENT_NAMES = {nullptr, "6.8", "An attached file has its name under both F and UF"};
 static const Rule ATTACHMENT_IS_PDFA = {nullptr, "6.8", "An attached file is itself PDF/A-1 or PDF/A-2"};
 static const Rule ATTACHMENT_RELATION = {nullptr, "6.8", "An attached file says how it relates to the document"};
+static const Rule ATTACHMENT_ASSOCIATED = {nullptr, "6.8", "An attached file is in the AF array of what it belongs to"};
 static const Rule ATTACHMENT_TYPE = {nullptr, "6.8", "An attached file has its media type in Subtype"};
 static const Rule ACTION_TYPE = {"6.6.1", "6.5.1", "Actions are of the permitted types"};
-static const Rule NAMED_ACTION = {
-    "6.6.1", "6.5.1", "Named actions are NextPage, PrevPage, FirstPage or LastPage"};
+static const Rule NAMED_ACTION = {"6.6.1", "6.5.1", "Named actions are NextPage, PrevPage, FirstPage or LastPage"};
 
 static std::vector<QPDFObjectHandle> ArrayOrOne(QPDFObjectHandle value) {
 	if (value.isArray()) {
@@ -27,8 +27,8 @@ static std::vector<QPDFObjectHandle> ArrayOrOne(QPDFObjectHandle value) {
 }
 
 static void CheckFilters(Checker &checker, QPDFObjectHandle stream) {
-	static const std::set<std::string> known = {"/ASCIIHexDecode", "/ASCII85Decode",  "/FlateDecode", "/RunLengthDecode",
-	                                            "/CCITTFaxDecode", "/JBIG2Decode",    "/DCTDecode",   "/JPXDecode"};
+	static const std::set<std::string> known = {"/ASCIIHexDecode", "/ASCII85Decode", "/FlateDecode", "/RunLengthDecode",
+	                                            "/CCITTFaxDecode", "/JBIG2Decode",   "/DCTDecode",   "/JPXDecode"};
 	auto dict = stream.getDict();
 	for (const char *key : {"/F", "/FFilter", "/FDecodeParms"}) {
 		if (dict.hasKey(key)) {
@@ -156,7 +156,30 @@ static void Visit(Checker &checker, QPDFObjectHandle object, const std::string &
 	}
 }
 
+// Part 3: a file specification with a file must be in some AF array.
+static void CheckAssociated(Checker &checker) {
+	std::set<QPDFObjGen> associated;
+	std::vector<QPDFObjectHandle> attached;
+	for (auto &object : checker.doc.getAllObjects()) {
+		auto dict = object.isStream() ? object.getDict() : object;
+		for (auto &file : ArrayOrOne(dict.getKeyIfDict("/AF"))) {
+			associated.insert(file.getObjGen());
+		}
+		if (dict.isDictionary() && dict.hasKey("/EF")) {
+			attached.push_back(object);
+		}
+	}
+	for (auto &file : attached) {
+		if (!associated.count(file.getObjGen())) {
+			checker.Broken(ATTACHMENT_ASSOCIATED, "in no AF array", file);
+		}
+	}
+}
+
 void CheckObjects(Checker &checker) {
+	if (checker.part == 3) {
+		CheckAssociated(checker);
+	}
 	for (auto &object : checker.doc.getAllObjects()) {
 		Visit(checker, object, "", 0);
 	}

@@ -26,9 +26,9 @@ struct XmpValue {
 	enum Kind { Text, Structure, Bag, Seq, Alt };
 	Kind kind = Text;
 	std::string text;
-	std::string language;             // xml:lang
-	std::vector<XmpProperty> fields;  // Structure
-	std::vector<XmpValue> items;      // Bag, Seq, Alt
+	std::string language;            // xml:lang
+	std::vector<XmpProperty> fields; // Structure
+	std::vector<XmpValue> items;     // Bag, Seq, Alt
 
 	const XmpProperty *Field(const std::string &space, const std::string &name) const;
 };
@@ -36,7 +36,7 @@ struct XmpValue {
 struct XmpPacket {
 	bool valid = false; // well-formed XML and RDF
 	std::string problem;
-	bool has_bytes = false;    // attributes of the packet header
+	bool has_bytes = false; // attributes of the packet header
 	bool has_encoding = false;
 	std::vector<XmpProperty> properties;
 

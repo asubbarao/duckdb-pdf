@@ -4,6 +4,8 @@
 #include <libxml/parser.h>
 #include <libxml/tree.h>
 
+#include <qpdf/QUtil.hh>
+
 #include <memory>
 
 namespace pdf_pdfa {
@@ -190,8 +192,33 @@ static void ReadPacketHeader(const std::string &bytes, XmpPacket &packet) {
 	packet.has_encoding = header.find(" encoding=") != std::string::npos;
 }
 
-XmpPacket ParseXmp(const std::string &bytes) {
+// libxml2 reads UTF-8 and UTF-16 itself. UTF-32 becomes UTF-8 here; anything else is returned as it is.
+static std::string WithoutUtf32(const std::string &bytes) {
+	auto byte = [&](size_t i) {
+		return static_cast<unsigned>(static_cast<unsigned char>(bytes[i]));
+	};
+	auto starts_with = [&](unsigned a, unsigned b, unsigned c, unsigned d) {
+		return bytes.size() >= 4 && byte(0) == a && byte(1) == b && byte(2) == c && byte(3) == d;
+	};
+	const bool little = starts_with('<', 0, 0, 0) || starts_with(0xFF, 0xFE, 0, 0);
+	const bool big = starts_with(0, 0, 0, '<') || starts_with(0, 0, 0xFE, 0xFF);
+	if (!little && !big) {
+		return bytes;
+	}
+	std::string text;
+	for (size_t i = 0; i + 4 <= bytes.size(); i += 4) {
+		const unsigned c = little ? byte(i) | byte(i + 1) << 8 | byte(i + 2) << 16 | byte(i + 3) << 24
+		                          : byte(i + 3) | byte(i + 2) << 8 | byte(i + 1) << 16 | byte(i) << 24;
+		if (i > 0 || c != 0xFEFF) {
+			text += QUtil::toUTF8(c);
+		}
+	}
+	return text;
+}
+
+XmpPacket ParseXmp(const std::string &stream) {
 	XmpPacket packet;
+	const std::string bytes = WithoutUtf32(stream);
 	ReadPacketHeader(bytes, packet);
 	// No network, no entities from outside: the options leave libxml2's own size limits on.
 	std::unique_ptr<xmlDoc, void (*)(xmlDoc *)> document(

@@ -10,7 +10,8 @@
 
 namespace pdf_pdfa {
 
-static const Rule KNOWN_OPERATORS = {"6.2.10", "6.2.2", "Content streams use only operators that the PDF standard defines"};
+static const Rule KNOWN_OPERATORS = {"6.2.10", "6.2.2",
+                                     "Content streams use only operators that the PDF standard defines"};
 static const Rule OWN_RESOURCES = {nullptr, "6.2.2", "A content stream names what it uses in its own Resources"};
 static const Rule SAVE_DEPTH = {"6.1.12", "6.1.13", "Graphics states are saved at most 28 deep"};
 static const Rule RENDERING_INTENT = {"6.2.9", "6.2.6", "A rendering intent is one of the four standard ones"};
@@ -18,17 +19,19 @@ static const Rule NO_INLINE_LZW = {"6.1.10", "6.1.10", "An inline image uses a p
 static const Rule NO_ALTERNATES = {"6.2.4", "6.2.8", "An image has no Alternates"};
 static const Rule NO_OPI = {"6.2.4", "6.2.8", "An image has no OPI entry"};
 static const Rule NO_INTERPOLATE = {"6.2.4", "6.2.8", "An image is not interpolated"};
-static const Rule IMAGE_BITS = {"6.2.4", "6.2.8", "An image has 1, 2, 4 or 8 bits per component (from part 2 on also 16)"};
+static const Rule IMAGE_BITS = {"6.2.4", "6.2.8",
+                                "An image has 1, 2, 4 or 8 bits per component (from part 2 on also 16)"};
 static const Rule JPEG2000 = {nullptr, "6.2.8.3", "A JPEG 2000 image has permitted channels, depth and colour data"};
 static const Rule NO_FORM_POSTSCRIPT = {"6.2.5", "6.2.9", "A form has no PostScript and no OPI entry"};
 static const Rule NO_REFERENCE = {"6.2.6", "6.2.9", "There are no reference XObjects"};
 static const Rule NO_POSTSCRIPT = {"6.2.7", "6.2.9", "There are no PostScript XObjects"};
 static const Rule NO_TRANSFER = {"6.2.8", "6.2.5", "A graphics state has no transfer function"};
 static const Rule NO_HALFTONE_PHASE = {nullptr, "6.2.5", "A graphics state has no HTP entry"};
-static const Rule HALFTONE = {nullptr, "6.2.5", "A halftone has type 1 or 5, no name, and no needless transfer function"};
+static const Rule HALFTONE = {nullptr, "6.2.5",
+                              "A halftone has type 1 or 5, no name, and no needless transfer function"};
 static const Rule BLEND_MODE = {nullptr, "6.2.10", "Blend modes are those of the PDF standard"};
-static const Rule GROUP_COLOR = {
-    nullptr, "6.2.10", "A page with transparency has an output profile or a group colour space"};
+static const Rule GROUP_COLOR = {nullptr, "6.2.10",
+                                 "A page with transparency has an output profile or a group colour space"};
 static const Rule NO_TRANSPARENCY = {"6.4", nullptr, "There is no transparency"};
 
 namespace {
@@ -89,7 +92,8 @@ std::string StreamText(QPDFObjectHandle stream) {
 	return std::string(reinterpret_cast<const char *>(data->getBuffer()), data->getSize());
 }
 
-QPDFObjectHandle PageChecker::Find(const Scope &scope, const std::string &category, const std::vector<Token> &operands) {
+QPDFObjectHandle PageChecker::Find(const Scope &scope, const std::string &category,
+                                   const std::vector<Token> &operands) {
 	if (operands.empty() || operands.back().kind != Token::Name) {
 		return QPDFObjectHandle::newNull();
 	}
@@ -119,6 +123,9 @@ void PageChecker::CheckIntent(const std::string &intent, QPDFObjectHandle where)
 	}
 }
 
+// The committee behind the standard ruled that a colour counts when it is set, even if nothing is
+// painted with it (resolutions A011 and A015). Painting is checked as well: a page starts with grey
+// that nobody set, and overprinting matters only there.
 void PageChecker::Paint(const Scope &scope, const State &state, bool fill, bool stroke) {
 	if (fill) {
 		colors.Use(state.fill, scope.resources, page, {state.overprint_fill, state.overprint_mode});
@@ -138,13 +145,13 @@ void PageChecker::SetColorSpace(QPDFObjectHandle &space, const Scope &scope, con
 	} else {
 		space = Find(scope, "/ColorSpace", operands);
 	}
+	colors.Use(space, scope.resources, page, {});
 }
 
 void PageChecker::SetPattern(QPDFObjectHandle &space, const Scope &scope, const std::vector<Token> &operands,
                              const State &state, int depth) {
-	const bool is_pattern = space.isNameAndEquals("/Pattern") ||
-	                        (space.isArray() && space.getArrayNItems() > 0 &&
-	                         space.getArrayItem(0).isNameAndEquals("/Pattern"));
+	const bool is_pattern = space.isNameAndEquals("/Pattern") || (space.isArray() && space.getArrayNItems() > 0 &&
+	                                                              space.getArrayItem(0).isNameAndEquals("/Pattern"));
 	if (!is_pattern) {
 		return;
 	}
@@ -180,7 +187,8 @@ void PageChecker::CheckHalftone(QPDFObjectHandle halftone, const std::string &co
 	const bool process = colorant.empty() || colorant == "/Cyan" || colorant == "/Magenta" || colorant == "/Yellow" ||
 	                     colorant == "/Black";
 	if (colorant != "/Default" && dict.hasKey("/TransferFunction") == process) {
-		checker.Broken(HALFTONE, process ? "has TransferFunction" : "no TransferFunction for " + colorant, halftone, page);
+		checker.Broken(HALFTONE, process ? "has TransferFunction" : "no TransferFunction for " + colorant, halftone,
+		               page);
 	}
 	if (kind == 5) {
 		for (auto &entry : dict.getDictAsMap()) {
@@ -192,9 +200,10 @@ void PageChecker::CheckHalftone(QPDFObjectHandle halftone, const std::string &co
 }
 
 bool IsStandardBlendMode(const std::string &mode) {
-	static const std::set<std::string> modes = {
-	    "/Normal",    "/Compatible", "/Multiply",   "/Screen",     "/Overlay", "/Darken",     "/Lighten", "/ColorDodge", "/ColorBurn",
-	    "/HardLight", "/SoftLight",  "/Difference", "/Exclusion",  "/Hue",     "/Saturation", "/Color",   "/Luminosity"};
+	static const std::set<std::string> modes = {"/Normal",    "/Compatible", "/Multiply",   "/Screen",    "/Overlay",
+	                                            "/Darken",    "/Lighten",    "/ColorDodge", "/ColorBurn", "/HardLight",
+	                                            "/SoftLight", "/Difference", "/Exclusion",  "/Hue",       "/Saturation",
+	                                            "/Color",     "/Luminosity"};
 	return modes.count(mode) > 0;
 }
 
@@ -296,6 +305,9 @@ void PageChecker::CheckJpeg2000(QPDFObjectHandle image) {
 		if (size == 1) {
 			size = number(at + 8, 8);
 			body = at + 16;
+		}
+		if (size > end - at) {
+			size = end - at;
 		}
 		const std::string kind = data.substr(at + 4, 4);
 		if (kind == "jp2h") {
@@ -456,8 +468,9 @@ void PageChecker::InlineImage(Lexer &lexer, const Scope &scope, const State &sta
 	auto value = [&](const char *brief, const char *full) {
 		return entries.count(brief) ? entries[brief] : entries.count(full) ? entries[full] : std::vector<Token>();
 	};
-	static const std::set<std::string> filters = {"AHx", "ASCIIHexDecode",  "A85", "ASCII85Decode", "Fl",  "FlateDecode",
-	                                              "RL",  "RunLengthDecode", "CCF", "CCITTFaxDecode", "DCT", "DCTDecode"};
+	static const std::set<std::string> filters = {"AHx", "ASCIIHexDecode", "A85", "ASCII85Decode",
+	                                              "Fl",  "FlateDecode",    "RL",  "RunLengthDecode",
+	                                              "CCF", "CCITTFaxDecode", "DCT", "DCTDecode"};
 	for (auto &filter : value("F", "Filter")) {
 		const bool lzw = filter.text == "LZW" || filter.text == "LZWDecode";
 		if (filter.kind == Token::Name && (lzw || (checker.part > 1 && !filters.count(filter.text)))) {
@@ -482,9 +495,9 @@ void PageChecker::InlineImage(Lexer &lexer, const Scope &scope, const State &sta
 		// An array here is an indexed space: [/I /RGB 255 <...>].
 		const Token &name = space[0].kind == Token::ArrayOpen && space.size() > 2 ? space[2] : space[0];
 		const auto device = brief.find(name.text);
-		auto used = device != brief.end()                     ? QPDFObjectHandle::newName(device->second)
+		auto used = device != brief.end()                    ? QPDFObjectHandle::newName(device->second)
 		            : name.text.compare(0, 6, "Device") == 0 ? QPDFObjectHandle::newName("/" + name.text)
-		                                                      : Find(scope, "/ColorSpace", {name});
+		                                                     : Find(scope, "/ColorSpace", {name});
 		colors.Use(used, scope.resources, page, {state.overprint_fill, state.overprint_mode});
 	}
 	// The data ends at an EI that stands alone, with text after it.
@@ -507,10 +520,10 @@ void PageChecker::InlineImage(Lexer &lexer, const Scope &scope, const State &sta
 void PageChecker::Operator(const std::string &name, const std::vector<Token> &operands, const Scope &scope,
                            std::vector<State> &states, int depth) {
 	static const std::set<std::string> known = {
-	    "b",  "B",  "b*", "B*", "BDC", "BMC", "BT", "BX", "c",  "cm", "CS", "cs", "d",  "d0", "d1", "DP", "EMC", "ET",
-	    "EX", "f",  "F",  "f*", "G",   "g",   "gs", "h",  "i",  "j",  "J",  "K",  "k",  "l",  "m",  "M",  "MP",  "n",
-	    "q",  "Q",  "re", "RG", "rg",  "ri",  "s",  "S",  "SC", "sc", "SCN", "scn", "sh", "T*", "Tc", "Td", "TD", "Tf",
-	    "Tj", "TJ", "TL", "Tm", "Tr",  "Ts",  "Tw", "Tz", "v",  "w",  "W",  "W*", "y",  "'",  "\"", "Do"};
+	    "b",  "B",  "b*", "B*", "BDC", "BMC", "BT", "BX", "c",  "cm", "CS",  "cs",  "d",  "d0", "d1", "DP", "EMC", "ET",
+	    "EX", "f",  "F",  "f*", "G",   "g",   "gs", "h",  "i",  "j",  "J",   "K",   "k",  "l",  "m",  "M",  "MP",  "n",
+	    "q",  "Q",  "re", "RG", "rg",  "ri",  "s",  "S",  "SC", "sc", "SCN", "scn", "sh", "T*", "Tc", "Td", "TD",  "Tf",
+	    "Tj", "TJ", "TL", "Tm", "Tr",  "Ts",  "Tw", "Tz", "v",  "w",  "W",   "W*",  "y",  "'",  "\"", "Do"};
 	if (!known.count(name)) {
 		checker.Broken(KNOWN_OPERATORS, name.substr(0, 40), 0, page);
 		return;
@@ -526,9 +539,15 @@ void PageChecker::Operator(const std::string &name, const std::vector<Token> &op
 			states.pop_back();
 		}
 	} else if (name == "g" || name == "rg" || name == "k") {
-		state.fill = QPDFObjectHandle::newName(name == "g" ? "/DeviceGray" : name == "rg" ? "/DeviceRGB" : "/DeviceCMYK");
+		state.fill = QPDFObjectHandle::newName(name == "g"    ? "/DeviceGray"
+		                                       : name == "rg" ? "/DeviceRGB"
+		                                                      : "/DeviceCMYK");
+		colors.Use(state.fill, scope.resources, page, {});
 	} else if (name == "G" || name == "RG" || name == "K") {
-		state.stroke = QPDFObjectHandle::newName(name == "G" ? "/DeviceGray" : name == "RG" ? "/DeviceRGB" : "/DeviceCMYK");
+		state.stroke = QPDFObjectHandle::newName(name == "G"    ? "/DeviceGray"
+		                                         : name == "RG" ? "/DeviceRGB"
+		                                                        : "/DeviceCMYK");
+		colors.Use(state.stroke, scope.resources, page, {});
 	} else if (name == "cs" || name == "CS") {
 		SetColorSpace(name == "cs" ? state.fill : state.stroke, scope, operands);
 	} else if (name == "scn" || name == "SCN") {
@@ -542,7 +561,8 @@ void PageChecker::Operator(const std::string &name, const std::vector<Token> &op
 	} else if (name == "sh") {
 		auto shading = Find(scope, "/Shading", operands);
 		auto dict = shading.isStream() ? shading.getDict() : shading;
-		colors.Use(dict.getKeyIfDict("/ColorSpace"), scope.resources, page, {state.overprint_fill, state.overprint_mode});
+		colors.Use(dict.getKeyIfDict("/ColorSpace"), scope.resources, page,
+		           {state.overprint_fill, state.overprint_mode});
 	} else if (name == "gs") {
 		ApplyState(Find(scope, "/ExtGState", operands), scope, state, depth);
 	} else if (name == "ri" && !operands.empty()) {
@@ -579,6 +599,7 @@ void PageChecker::Run(const std::string &content, Scope scope, State state, int 
 	std::vector<Token> operands;
 	Lexer lexer(content);
 	for (auto token = lexer.Next(); token.kind != Token::End; token = lexer.Next()) {
+		CheckToken(checker, token, 0, page);
 		if (token.kind != Token::Word || token.text == "true" || token.text == "false" || token.text == "null") {
 			operands.push_back(token);
 			continue;
@@ -611,7 +632,8 @@ void PageChecker::CheckPage(QPDFPageObjectHelper &helper, int number) {
 		} else if (normal.isDictionary()) {
 			for (auto &appearance : normal.getDictAsMap()) {
 				if (appearance.second.isStream()) {
-					RunForm(appearance.second, Scope {QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull()}, State(), 0);
+					RunForm(appearance.second, Scope {QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull()},
+					        State(), 0);
 				}
 			}
 		}

@@ -54,7 +54,8 @@ void Lexer::ReadString(Token &token) {
 			c = data[position++];
 			if (c >= '0' && c <= '7') {
 				int value = c - '0';
-				for (int i = 0; i < 2 && position < data.size() && data[position] >= '0' && data[position] <= '7'; i++) {
+				for (int i = 0; i < 2 && position < data.size() && data[position] >= '0' && data[position] <= '7';
+				     i++) {
 					value = value * 8 + (data[position++] - '0');
 				}
 				token.text += static_cast<char>(value);
@@ -107,7 +108,8 @@ void Lexer::ReadName(Token &token) {
 	token.kind = Token::Name;
 	while (position < data.size() && !IsSpace(data[position]) && !IsDelimiter(data[position])) {
 		const char c = data[position++];
-		if (c == '#' && position + 1 < data.size() && HexValue(data[position]) >= 0 && HexValue(data[position + 1]) >= 0) {
+		if (c == '#' && position + 1 < data.size() && HexValue(data[position]) >= 0 &&
+		    HexValue(data[position + 1]) >= 0) {
 			token.text += static_cast<char>(HexValue(data[position]) * 16 + HexValue(data[position + 1]));
 			position += 2;
 		} else {

@@ -20,6 +20,9 @@ git clone --depth 1 https://github.com/py-pdf/sample-files
 .venv/bin/pip install pytesseract
 OMP_THREAD_LIMIT=1 .venv/bin/python bench/ocr.py --tools duckdb,pytesseract --dpi 200 --limit 11 \
     tabula-java/src/test/resources/technology/tabula/icdar2013-dataset/competition-dataset-us
+# PDF/A: public files whose names say what is wrong with them
+git clone --depth 1 https://github.com/veraPDF/veraPDF-corpus
+python bench/pdfa.py veraPDF-corpus --duckdb build/release/duckdb
 ```
 
 `GeoTopo.pdf` is in py-pdf/sample-files. None of these files are copied into this

@@ -4,33 +4,25 @@
 
 #include <qpdf/QPDFXRefEntry.hh>
 
-#include <cmath>
 #include <cstring>
 
 namespace pdf_pdfa {
 
 static const Rule HEADER = {"6.1.2", "6.1.2", "The file starts with %PDF-1.n and a line end"};
-static const Rule HEADER_COMMENT = {
-    "6.1.2", "6.1.2", "The second line is a comment that starts with four bytes above 127"};
+static const Rule HEADER_COMMENT = {"6.1.2", "6.1.2",
+                                    "The second line is a comment that starts with four bytes above 127"};
 static const Rule TRAILER_ID = {"6.1.3", "6.1.3", "The trailer has a file identifier (ID)"};
+static const Rule SAME_ID = {"6.1.3", "6.1.3", "A linearized file has the same ID in its first and last trailer"};
 static const Rule NOT_ENCRYPTED = {"6.1.3", "6.1.3", "The file is not encrypted"};
 static const Rule NOTHING_AFTER_EOF = {"6.1.3", "6.1.3", "Nothing follows the last %%EOF but one line end"};
 static const Rule XREF_LINE_END = {"6.1.4", "6.1.4", "One line end separates xref from the first subsection"};
 static const Rule XREF_SPACE = {"6.1.4", nullptr, "One space separates the two numbers that start an xref subsection"};
 static const Rule NO_XREF_STREAM = {"6.1.4", nullptr, "The cross-reference table is not a stream"};
-static const Rule HEX_EVEN = {"6.1.6", "6.1.6", "A hexadecimal string has an even number of digits"};
-static const Rule HEX_DIGITS = {"6.1.6", "6.1.6", "A hexadecimal string has only the digits 0-9, A-F and a-f"};
 static const Rule STREAM_LENGTH = {"6.1.7", "6.1.7.1", "A stream is as long as its Length says"};
-static const Rule STREAM_LINE_ENDS = {
-    "6.1.7", "6.1.7.1", "A line end follows the word stream and comes before the word endstream"};
+static const Rule STREAM_LINE_ENDS = {"6.1.7", "6.1.7.1",
+                                      "A line end follows the word stream and comes before the word endstream"};
 static const Rule OBJECT_SPACING = {
     "6.1.8", "6.1.9", "Object numbers, obj and endobj are separated by one space or line end as prescribed"};
-static const Rule LIMIT_INTEGER = {"6.1.12", "6.1.13", "Integers are between -2147483648 and 2147483647"};
-static const Rule LIMIT_REAL_1 = {"6.1.12", nullptr, "Real numbers are between -32767 and 32767"};
-static const Rule LIMIT_REAL_2 = {nullptr, "6.1.13", "Real numbers fit in single precision"};
-static const Rule LIMIT_STRING_1 = {"6.1.12", nullptr, "Strings have at most 65535 bytes"};
-static const Rule LIMIT_STRING_2 = {nullptr, "6.1.13", "Strings have at most 32767 bytes"};
-static const Rule LIMIT_NAME = {"6.1.12", "6.1.13", "Names have at most 127 bytes"};
 static const Rule LIMIT_ARRAY = {"6.1.12", nullptr, "Arrays have at most 8191 elements"};
 static const Rule LIMIT_DICTIONARY = {"6.1.12", nullptr, "Dictionaries have at most 4095 entries"};
 static const Rule LIMIT_OBJECTS = {"6.1.12", "6.1.13", "The file has at most 8388607 objects"};
@@ -70,6 +62,38 @@ static void CheckHeader(Checker &checker) {
 	}
 	if (!marked) {
 		checker.Broken(HEADER_COMMENT, "no such comment");
+	}
+}
+
+// The ID of the trailer whose keyword is at `at`, empty when it has none.
+static std::string IdOfTrailer(const std::string &bytes, size_t at) {
+	Lexer lexer(bytes, at);
+	int depth = 0;
+	bool in_id = false;
+	std::string id;
+	for (auto token = lexer.Next(); token.kind != Token::End; token = lexer.Next()) {
+		if (token.kind == Token::DictOpen) {
+			depth++;
+		} else if (token.kind == Token::DictClose && --depth <= 0) {
+			break;
+		} else if (depth == 1 && token.kind == Token::Name) {
+			in_id = token.text == "ID";
+		} else if (in_id && (token.kind == Token::String || token.kind == Token::HexString)) {
+			id += token.text;
+		}
+	}
+	return id;
+}
+
+static void CheckLinearizedId(Checker &checker) {
+	const auto &bytes = checker.bytes;
+	const size_t first = bytes.find("trailer"), last = bytes.rfind("trailer");
+	if (first == last || bytes.find("/Linearized") > 1024) {
+		return;
+	}
+	const std::string first_id = IdOfTrailer(bytes, first), last_id = IdOfTrailer(bytes, last);
+	if (!first_id.empty() && !last_id.empty() && first_id != last_id) {
+		checker.Broken(SAME_ID, "the two differ");
 	}
 }
 
@@ -142,49 +166,6 @@ static void CheckXrefTables(Checker &checker) {
 	}
 }
 
-static void CheckToken(Checker &checker, const Token &token, int object_id) {
-	switch (token.kind) {
-	case Token::Integer:
-		if (token.Number() > 2147483647.0 || token.Number() < -2147483648.0) {
-			checker.Broken(LIMIT_INTEGER, token.text.substr(0, 40), object_id, 0);
-		}
-		break;
-	case Token::Real: {
-		const double size = std::fabs(token.Number());
-		if (size > 32767) {
-			checker.Broken(LIMIT_REAL_1, token.text.substr(0, 40), object_id, 0);
-		}
-		if (size > 3.403e38 || (size != 0 && size < 1.175e-38)) {
-			checker.Broken(LIMIT_REAL_2, token.text.substr(0, 40), object_id, 0);
-		}
-		break;
-	}
-	case Token::Name:
-		if (token.text.size() > 127) {
-			checker.Broken(LIMIT_NAME, std::to_string(token.text.size()) + " bytes", object_id, 0);
-		}
-		break;
-	case Token::HexString:
-		if (token.hex_digits % 2 != 0) {
-			checker.Broken(HEX_EVEN, std::to_string(token.hex_digits) + " digits", object_id, 0);
-		}
-		if (!token.only_hex) {
-			checker.Broken(HEX_DIGITS, "another character", object_id, 0);
-		}
-		// fall through: it is also a string
-	case Token::String:
-		if (token.text.size() > 65535) {
-			checker.Broken(LIMIT_STRING_1, std::to_string(token.text.size()) + " bytes", object_id, 0);
-		}
-		if (token.text.size() > 32767) {
-			checker.Broken(LIMIT_STRING_2, std::to_string(token.text.size()) + " bytes", object_id, 0);
-		}
-		break;
-	default:
-		break;
-	}
-}
-
 // Checks the tokens of one object and returns the word that ends it: endobj, stream or nothing.
 static Token CheckValue(Checker &checker, Lexer &lexer, int object_id) {
 	std::vector<size_t> sizes; // elements so far in each open array or dictionary
@@ -217,7 +198,7 @@ static Token CheckValue(Checker &checker, Lexer &lexer, int object_id) {
 		if (token.kind == Token::ArrayOpen || token.kind == Token::DictOpen) {
 			sizes.push_back(0);
 		}
-		CheckToken(checker, token, object_id);
+		CheckToken(checker, token, object_id, 0);
 	}
 }
 
@@ -290,6 +271,7 @@ static void CheckObjectStream(Checker &checker, QPDFObjectHandle stream) {
 void CheckFileStructure(Checker &checker) {
 	CheckHeader(checker);
 	CheckTrailer(checker);
+	CheckLinearizedId(checker);
 	CheckXrefTables(checker);
 	std::set<int> object_streams;
 	for (const auto &entry : checker.doc.getXRefTable()) {

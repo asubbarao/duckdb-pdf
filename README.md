@@ -37,6 +37,7 @@ names and field types, and execution checks which fields apply to the mode.
 | `read_pdf_words` | Table | Positioned words and OCR provenance. |
 | `pdf_info` | Table | Basic metadata/permissions or detailed qpdf statistics. |
 | `pdf_objects` | Table | Eleven kinds of typed document objects. |
+| `pdf_check` | Table | What breaks PDF/A, one row per broken requirement. |
 | `pdf_text` | Scalar | Text, Markdown, HTML, XML or qpdf JSON. |
 | `pdf_render` | Scalar and table | One encoded page, streamed pages, or page-image export. |
 | `pdf_merge` | Scalar | Concatenate documents in list order. |
@@ -208,6 +209,33 @@ as `Yes` or `Off`, and that of a choice is its export value.
 `verified` checks CMS integrity, not certificate trust; whole-file coverage is
 reported separately. Revisions run oldest first. Image `format` describes the
 encoded or raw `data`; page rendering is a different operation.
+
+`pdf_check(files, standard := 'pdfa', password := '')` checks files against PDF/A, the
+archive format (ISO 19005). It returns one row per broken requirement, page and object,
+and none for a file without findings:
+
+```sql
+SELECT file, clause, requirement, page, detail
+FROM pdf_check('archive/*.pdf', standard := 'pdfa-2b');
+```
+
+| Column | Meaning |
+|---|---|
+| `file`, `standard` | The file, and the level it was checked against, such as `PDF/A-2b`. |
+| `clause`, `requirement` | The clause of the standard, and what it asks for in a few words. |
+| `page`, `object_id` | Where, NULL when it concerns the file as a whole. |
+| `detail` | What was found there. |
+
+`standard` is `pdfa-1b`, `pdfa-2b`, `pdfa-2u`, `pdfa-3b` or `pdfa-3u`. The default `pdfa`
+takes the level that the file's metadata says, and 2b when it says none. Level A is level
+U (level B in part 1) plus tags; the tags are not checked, so a file that claims level A
+is checked as the lower level. PDF/A-4 is not covered.
+
+It agrees with every one of the 1,878 public test files for these levels (veraPDF,
+Isartor and TWG, `bench/pdfa.py`): no rows for the 704 good files and at least one for
+each of the 1,174 broken ones. The rules were written with those files at hand; on the 85
+TWG files, which came last, 78 were right before any change. No rows is therefore strong
+evidence and not a certificate.
 
 ## Scalar conversion and rendering
 
@@ -428,7 +456,7 @@ SELECT ocr_image(content, {backend: 'vision'}) FROM read_blob('photo.jpg');
   | Key | Values | Effect |
   |---|---|---|
   | `recognition_level` | `accurate` (default), `fast` | Apple's lighter recognizer. On the 137-page run it was not reliably faster through `read_pdf` (208–256 ms per page against 246–258, run back to back) and found fewer words (93% against 97%), so `accurate` stays the default. |
-  | `language_correction` | `true` (default), `false` | Off returns raw recognition, without dictionary correction. |
+  | `language_correction` | `true` (default), `false` | Off returns raw recognition, without dictionary correction. It is 3 to 4 times faster and as accurate on clean pages (both 99% of characters), so it suits tables of numbers and clean scans; on poor scans it loses 5 to 6 points and can add lines of nonsense. |
   | `custom_words` | comma-separated words | Domain vocabulary preferred over the standard lexicon. |
   | `minimum_text_height` | 0–1, fraction of image height (default 0) | A speed and memory hint: Vision downscales the image, so smaller text may be misread and word boxes get coarser. It is not a filter. |
 
@@ -590,8 +618,9 @@ WebAssembly, mingw/rtools and Windows ARM64 are not supported targets.
 
 This extension provides deterministic extraction, rendering, OCR and document
 operations. It does not provide ML layout understanding, reliable merged-cell or
-complex borderless-table reconstruction, PDF/A conformance validation, or
-redaction inside pictures. PDF/A metadata detection is not validation.
+complex borderless-table reconstruction, checks of PDF/A tags (level A) or PDF/A-4, or
+redaction inside pictures. `pdfa_part` in `pdf_info` is what the file claims; use
+`pdf_check` to see whether that is true.
 
 GPL-2.0-or-later. Distribution of binaries linked with Poppler must provide the
 corresponding source. See [LICENSE](LICENSE).

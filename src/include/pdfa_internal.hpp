@@ -53,6 +53,9 @@ void CheckOutputIntents(Checker &checker); // sets output_color, so it runs befo
 void CheckPages(Checker &checker);         // content streams with their colours, pictures and fonts
 void CheckMetadata(Checker &checker);      // XMP
 
+struct Token;
+void CheckToken(Checker &checker, const Token &token, int object_id, int page); // limits of numbers, names, strings
+
 // Checks a PDF that is attached to a PDF/A-2 file, against the level it says it has.
 Report CheckAttachedPdf(const std::string &pdf_bytes);
 

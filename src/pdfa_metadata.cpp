@@ -10,7 +10,8 @@ namespace pdf_pdfa {
 static const Rule HAS_METADATA = {"6.7.2", "6.6.2.1", "The catalog has a metadata stream"};
 static const Rule METADATA_PLAIN = {"6.7.2", nullptr, "The metadata stream has no filter"};
 static const Rule INFO_MATCHES = {"6.7.3", nullptr, "The document information and the metadata say the same"};
-static const Rule PACKET_HEADER = {"6.7.5", "6.6.2.1", "The metadata packet header has no bytes and no encoding attribute"};
+static const Rule PACKET_HEADER = {"6.7.5", "6.6.2.1",
+                                   "The metadata packet header has no bytes and no encoding attribute"};
 static const Rule METADATA_VALID = {"6.7.9", "6.6.2.1", "Metadata is well-formed XMP in UTF-8"};
 static const Rule KNOWN_PROPERTY = {
     "6.7.9", "6.6.2.3.1", "Metadata properties are predefined, or described by an extension schema in the file"};
@@ -107,7 +108,8 @@ private:
 			const std::string field_type = RequireText(field, FIELD, "valueType");
 			RequireText(field, FIELD, "description");
 			RequireType(field_type);
-			structure.fields[RequireText(field, FIELD, "name")] = schemas.IsDefinedType(field_type) ? field_type : "Any";
+			structure.fields[RequireText(field, FIELD, "name")] =
+			    schemas.IsDefinedType(field_type) ? field_type : "Any";
 		}
 		schemas.AddType(name, structure);
 	}
@@ -255,6 +257,9 @@ static void CheckInfo(Checker &checker, const XmpPacket &packet, QPDFObjectHandl
 	auto compare = [&](const char *key, bool found, const std::string &in_metadata) {
 		auto value = info.getKey(key);
 		if (!value.isString()) {
+			if (!value.isNull()) {
+				checker.Broken(INFO_MATCHES, std::string(key) + " is not a string", info);
+			}
 			return;
 		}
 		std::string text = value.getUTF8Value();
@@ -283,7 +288,7 @@ static void CheckInfo(Checker &checker, const XmpPacket &packet, QPDFObjectHandl
 		}
 		const std::string text = value.getUTF8Value(), in_metadata = TextOf(packet, XMP, date.second);
 		long long left = 0, right = 0;
-		if (!ReadDate(text, left) || !ReadDate(in_metadata, right) || left != right) {
+		if (text.compare(0, 2, "D:") != 0 || !ReadDate(text, left) || !ReadDate(in_metadata, right) || left != right) {
 			checker.Broken(INFO_MATCHES, std::string(date.first) + ": " + text + " and " + in_metadata, info);
 		}
 	}

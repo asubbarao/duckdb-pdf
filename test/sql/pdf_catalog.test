@@ -24,7 +24,7 @@ FROM duckdb_functions() WHERE function_name = 'read_pdf';
 true
 
 query I
-WITH expected AS (SELECT unnest(['read_pdf', 'read_pdf_words', 'pdf_info', 'pdf_objects',
+WITH expected AS (SELECT unnest(['read_pdf', 'read_pdf_words', 'pdf_info', 'pdf_objects', 'pdf_check',
  'pdf_text', 'pdf_render', 'pdf_merge', 'pdf_pages', 'pdf_split', 'pdf_stamp', 'pdf_fill_form',
  'pdf_rewrite', 'pdf_redact', 'pdf_redact_lateral', 'pdf_sign', 'write_pdf',
  'to_pdf', 'ocr_image', 'image_barcodes', 'pdf_ocr', 'poppler_version', 'read_pdf_elements', 'pdf_to_text']) AS name),

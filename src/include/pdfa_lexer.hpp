@@ -8,10 +8,10 @@ namespace pdf_pdfa {
 struct Token {
 	enum Kind { End, Integer, Real, Name, String, HexString, ArrayOpen, ArrayClose, DictOpen, DictClose, Word };
 	Kind kind = End;
-	std::string text;   // numbers and words as written, names and strings decoded
-	size_t begin = 0;   // offset of the first byte
-	size_t hex_digits = 0;    // HexString: characters between the brackets that are not white space
-	bool only_hex = true;     // HexString: all of those are hexadecimal digits
+	std::string text;      // numbers and words as written, names and strings decoded
+	size_t begin = 0;      // offset of the first byte
+	size_t hex_digits = 0; // HexString: characters between the brackets that are not white space
+	bool only_hex = true;  // HexString: all of those are hexadecimal digits
 
 	double Number() const;
 	bool IsNumber() const {

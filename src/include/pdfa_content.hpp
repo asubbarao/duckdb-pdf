@@ -9,6 +9,13 @@
 
 namespace pdf_pdfa {
 
+struct IccHeader {
+	bool valid = false;
+	int version = 0;
+	std::string device_class; // "mntr"
+	std::string color;        // "RGB "
+};
+
 // Colour spaces as they are used for painting.
 class ColorChecker {
 public:
@@ -31,6 +38,9 @@ private:
 
 	Checker &checker;
 	std::map<std::string, std::string> separations; // colorant name to how it is made
+	// A page can paint thousands of times with the same colour space.
+	std::map<QPDFObjGen, IccHeader> headers;
+	std::set<QPDFObjGen> checked_separations; // tint functions already compared
 };
 
 // Fonts as they are used for showing text.

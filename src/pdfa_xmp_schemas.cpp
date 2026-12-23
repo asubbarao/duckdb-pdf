@@ -51,7 +51,7 @@ static const std::vector<Schema> &Schemas() {
 	      {"MetadataDate", "Date"},
 	      {"ModifyDate", "Date"},
 	      {"Nickname", "Text"},
-	      {"Rating", "Integer", 2},
+	      {"Rating", "Real", 2},
 	      {"Thumbnails", "alt Thumbnail"}}},
 	    {"http://ns.adobe.com/xap/1.0/rights/",
 	     {{"Certificate", "Text"},
@@ -158,7 +158,8 @@ static const std::vector<Schema> &Schemas() {
 	      {"Instructions", "Text"},
 	      {"Source", "Text"},
 	      {"State", "Text"},
-	      {"SupplementalCategories", "bag Text"},
+	      {"SupplementalCategories", "Text", 1, 1},
+	      {"SupplementalCategories", "bag Text", 2},
 	      {"TransmissionReference", "Text"},
 	      {"Urgency", "Integer"}}},
 	    {"http://ns.adobe.com/camera-raw-settings/1.0/",
@@ -291,7 +292,7 @@ static const std::vector<Schema> &Schemas() {
 	      {"GPSTimeStamp", "Date"},
 	      {"GPSSatellites", "Text"},
 	      {"GPSStatus", "Text"},
-	      {"GPSMeasureMode", "Text"},
+	      {"GPSMeasureMode", "Integer"},
 	      {"GPSDOP", "Rational"},
 	      {"GPSSpeedRef", "Text"},
 	      {"GPSSpeed", "Rational"},
@@ -327,8 +328,7 @@ static const StructureMap &Structures() {
 	    {"Thumbnail",
 	     {"http://ns.adobe.com/xap/1.0/g/img/",
 	      {{"height", "Integer"}, {"width", "Integer"}, {"format", "Text"}, {"image", "Text"}}}},
-	    {"Dimensions",
-	     {std::string(RESOURCE) + "Dimensions#", {{"w", "Real"}, {"h", "Real"}, {"unit", "Text"}}}},
+	    {"Dimensions", {std::string(RESOURCE) + "Dimensions#", {{"w", "Real"}, {"h", "Real"}, {"unit", "Text"}}}},
 	    {"ResourceRef",
 	     {std::string(RESOURCE) + "ResourceRef#",
 	      {{"instanceID", "Text"},
@@ -407,6 +407,7 @@ static const StructureMap &Structures() {
 	      {{"startTime", "Time"},
 	       {"duration", "Time"},
 	       {"comment", "Text"},
+	       {"name", "Text"},
 	       {"chapter", "Text"},
 	       {"location", "Text"},
 	       {"target", "Text"},
@@ -423,8 +424,7 @@ static const StructureMap &Structures() {
 	     {MEDIA, {{"quality", "Text"}, {"frameSize", "Real"}, {"frameOverlappingPercentage", "Real"}}}},
 	    {"ResampleStretch", {MEDIA, {{"quality", "Text"}}}},
 	    {"BeatSpliceStretch",
-	     {MEDIA,
-	      {{"useFileBeatsMarker", "Boolean"}, {"riseInDecibel", "Real"}, {"riseInTimeDuration", "Time"}}}},
+	     {MEDIA, {{"useFileBeatsMarker", "Boolean"}, {"riseInDecibel", "Real"}, {"riseInTimeDuration", "Time"}}}},
 	};
 	return *structures;
 }
@@ -463,9 +463,8 @@ static std::string Simplified(std::string type) {
 }
 
 static std::string ItemType(const std::string &type, XmpValue::Kind &kind) {
-	static const std::vector<std::pair<const char *, XmpValue::Kind>> arrays = {{"bag", XmpValue::Bag},
-	                                                                          {"seq", XmpValue::Seq},
-	                                                                          {"alt", XmpValue::Alt}};
+	static const std::vector<std::pair<const char *, XmpValue::Kind>> arrays = {
+	    {"bag", XmpValue::Bag}, {"seq", XmpValue::Seq}, {"alt", XmpValue::Alt}};
 	if (type.size() < 5 || type[3] != ' ') {
 		return "";
 	}
@@ -480,7 +479,8 @@ static std::string ItemType(const std::string &type, XmpValue::Kind &kind) {
 }
 
 static const std::map<std::string, std::regex> &TextTypes() {
-	static const std::string date = "\\d{4}(-\\d\\d(-\\d\\d(T\\d\\d:\\d\\d(:\\d\\d(\\.\\d+)?)?(Z|[+-]\\d\\d:\\d\\d)?)?)?)?";
+	static const std::string date =
+	    "\\d{4}(-\\d\\d(-\\d\\d(T\\d\\d:\\d\\d(:\\d\\d(\\.\\d+)?)?(Z|[+-]\\d\\d:\\d\\d)?)?)?)?";
 	static const auto *const types = new std::map<std::string, std::regex> {
 	    {"Integer", std::regex("[+-]?\\d+")},
 	    {"Real", std::regex("[+-]?(\\d+\\.?\\d*|\\.\\d+)")},
@@ -494,9 +494,9 @@ static const std::map<std::string, std::regex> &TextTypes() {
 }
 
 bool XmpSchemas::IsDefinedType(const std::string &written) const {
-	static const std::vector<std::string> plain = {"Text",   "Lang Alt",       "URI",       "URL",   "ProperName", "AgentName",
-	                                               "Locale", "RenditionClass", "GUID",      "XPath", "Structure",  "Any",
-	                                               "Choice", "FrameCount",     "FrameRate", "Lang alt"};
+	static const std::vector<std::string> plain = {
+	    "Text", "Lang Alt", "URI",       "URL", "ProperName", "AgentName",  "Locale",    "RenditionClass",
+	    "GUID", "XPath",    "Structure", "Any", "Choice",     "FrameCount", "FrameRate", "Lang alt"};
 	const std::string type = Simplified(written);
 	for (auto &name : plain) {
 		if (type == name) {
@@ -536,6 +536,9 @@ bool XmpSchemas::Fits(const XmpValue &value, const std::string &written) const {
 	}
 	const auto structure = structures.find(type);
 	if (structure != structures.end()) {
+		if (structure->second.fields.empty()) {
+			return value.fields.empty(); // a type of the file's own that is described as having no fields
+		}
 		for (auto &field : value.fields) {
 			const auto expected = structure->second.fields.find(field.name);
 			if (field.space != structure->second.space || expected == structure->second.fields.end() ||

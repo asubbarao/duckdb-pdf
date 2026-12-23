@@ -5,36 +5,35 @@
 
 namespace pdf_pdfa {
 
-static const Rule OUTPUT_PROFILE = {
-    "6.2.2", "6.2.3", "The output profile is an ICC printer or display profile for grey, RGB or CMYK"};
+static const Rule OUTPUT_PROFILE = {"6.2.2", "6.2.3",
+                                    "The output profile is an ICC printer or display profile for grey, RGB or CMYK"};
 static const Rule ONE_OUTPUT_PROFILE = {"6.2.2", "6.2.3", "All output intents use the same profile"};
-static const Rule NO_PROFILE_REFERENCE = {nullptr, "6.2.3", "A PDF/X output intent does not refer to an outside profile"};
+static const Rule NO_PROFILE_REFERENCE = {nullptr, "6.2.3",
+                                          "A PDF/X output intent does not refer to an outside profile"};
 static const Rule ICC_PROFILE = {"6.2.3.2", "6.2.4.2", "An ICC colour space holds a valid profile that fits it"};
-static const Rule ICC_OVERPRINT = {
-    nullptr, "6.2.4.2", "Overprint mode 1 is not used with an ICC CMYK colour space that overprints"};
+static const Rule ICC_OVERPRINT = {nullptr, "6.2.4.2",
+                                   "Overprint mode 1 is not used with an ICC CMYK colour space that overprints"};
 static const Rule DEVICE_RGB = {"6.2.3.3", "6.2.4.3", "DeviceRGB needs an RGB output profile or a default RGB space"};
-static const Rule DEVICE_CMYK = {"6.2.3.3", "6.2.4.3", "DeviceCMYK needs a CMYK output profile or a default CMYK space"};
+static const Rule DEVICE_CMYK = {"6.2.3.3", "6.2.4.3",
+                                 "DeviceCMYK needs a CMYK output profile or a default CMYK space"};
 static const Rule DEVICE_GRAY = {"6.2.3.3", "6.2.4.3", "DeviceGray needs an output profile or a default grey space"};
 static const Rule COLORANTS = {nullptr, "6.2.4.4", "Each spot colour of a DeviceN space is described in Colorants"};
-static const Rule SAME_SEPARATION = {
-    nullptr, "6.2.4.4", "Separation spaces of the same name are made in the same way"};
+static const Rule SAME_SEPARATION = {nullptr, "6.2.4.4", "Separation spaces of the same name are made in the same way"};
 static const Rule MANY_COLORANTS_1 = {"6.1.12", nullptr, "A DeviceN space has at most 8 colorants"};
 static const Rule MANY_COLORANTS_2 = {nullptr, "6.1.13", "A DeviceN space has at most 32 colorants"};
-
-struct IccHeader {
-	bool valid = false;
-	int version = 0;
-	std::string device_class; // "mntr"
-	std::string color;        // "RGB "
-};
 
 static IccHeader ReadIccHeader(QPDFObjectHandle stream) {
 	IccHeader header;
 	if (!stream.isStream()) {
 		return header;
 	}
-	const auto data = stream.getStreamData(qpdf_dl_generalized);
-	const std::string bytes(reinterpret_cast<const char *>(data->getBuffer()), data->getSize());
+	std::string bytes;
+	try {
+		const auto data = stream.getStreamData(qpdf_dl_generalized);
+		bytes.assign(reinterpret_cast<const char *>(data->getBuffer()), data->getSize());
+	} catch (const std::exception &) {
+		return header; // cannot be decoded
+	}
 	if (bytes.size() < 128) {
 		return header;
 	}
@@ -133,14 +132,19 @@ void ColorChecker::UseDevice(const std::string &name, QPDFObjectHandle resources
 			return;
 		}
 		if (device.profile ? checker.output_color != device.profile : checker.output_color.empty()) {
-			checker.Broken(device.rule, checker.output_color.empty() ? "no output profile" : "profile for " + checker.output_color,
+			checker.Broken(device.rule,
+			               checker.output_color.empty()
+			                   ? "no output profile"
+			                   : "profile for " + checker.output_color.substr(0, checker.output_color.find(' ')),
 			               0, page);
 		}
 	}
 }
 
 void ColorChecker::CheckProfile(QPDFObjectHandle profile, int page, const Overprint &overprint) {
-	const auto header = ReadIccHeader(profile);
+	const auto known = headers.find(profile.getObjGen());
+	const auto header = known != headers.end() ? known->second : ReadIccHeader(profile);
+	headers[profile.getObjGen()] = header;
 	static const std::map<std::string, int> components = {{"GRAY", 1}, {"RGB ", 3}, {"Lab ", 3}, {"CMYK", 4}};
 	static const std::set<std::string> classes = {"prtr", "mntr", "scnr", "spac"};
 	auto count = profile.isStream() ? profile.getDict().getKey("/N") : QPDFObjectHandle::newNull();
@@ -148,8 +152,8 @@ void ColorChecker::CheckProfile(QPDFObjectHandle profile, int page, const Overpr
 	if (!classes.count(header.device_class) || expected == components.end() || !count.isInteger() ||
 	    count.getIntValue() != expected->second || header.version > (checker.part == 1 ? 2 : 4)) {
 		checker.Broken(ICC_PROFILE,
-		               header.valid ? "ICC version " + std::to_string(header.version) + ", class " + header.device_class +
-		                                  ", colours " + header.color + ", N " + count.unparse()
+		               header.valid ? "ICC version " + std::to_string(header.version) + ", class " +
+		                                  header.device_class + ", colours " + header.color + ", N " + count.unparse()
 		                            : std::string("not an ICC profile"),
 		               profile, page);
 	}
@@ -159,6 +163,10 @@ void ColorChecker::CheckProfile(QPDFObjectHandle profile, int page, const Overpr
 }
 
 void ColorChecker::CheckSeparation(QPDFObjectHandle space, int page) {
+	auto tint = space.getArrayItem(3);
+	if (tint.isIndirect() && !checked_separations.insert(tint.getObjGen()).second) {
+		return;
+	}
 	const std::string name = space.getArrayItem(1).unparse();
 	const std::string made = Spelled(space.getArrayItem(2)) + " " + Spelled(space.getArrayItem(3));
 	const auto known = separations.emplace(name, made);
@@ -204,7 +212,8 @@ void ColorChecker::CheckColorants(QPDFObjectHandle space, int page) {
 	}
 }
 
-void ColorChecker::Use(QPDFObjectHandle space, QPDFObjectHandle resources, int page, const Overprint &overprint, int depth) {
+void ColorChecker::Use(QPDFObjectHandle space, QPDFObjectHandle resources, int page, const Overprint &overprint,
+                       int depth) {
 	if (depth > 8) {
 		return;
 	}
