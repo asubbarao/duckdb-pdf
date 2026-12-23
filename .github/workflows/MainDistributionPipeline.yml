@@ -2,11 +2,11 @@
 # Build, test, and (on tags) publish extension binaries.
 #
 # Single supported DuckDB host: DuckDB v2.0.0 (d54cbbe3df17e8e5ce68312f483b4155836112aa)
-# Platforms (extension-ci-tools): linux_amd64, linux_arm64, osx_amd64,
-#   osx_arm64, windows_amd64
-# Excludes: wasm / MinGW / rtools / windows_arm64
-#
-# Tag push (v*) attaches artifacts to the GitHub Release.
+# Runs that start by themselves (pull requests, main, tags) use Linux machines only. Mac and Windows binaries
+# are built only by hand: Actions > Main Extension Distribution Pipeline > Run workflow.
+# Started by hand on a tag, the run adds the Mac and Windows binaries to that tag's GitHub Release, next to the
+# Linux ones that the tag push put there.
+# Never built: wasm / MinGW / rtools / windows_arm64
 #
 name: Main Extension Distribution Pipeline
 on:
@@ -18,8 +18,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref || '' }}-${{ github.base_ref || '' }}-${{ github.sha }}
-  cancel-in-progress: false
+  # A newer commit stops the run of the one before it.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   duckdb-stable-build:
@@ -29,7 +30,7 @@ jobs:
       duckdb_version: v2.0.0
       ci_tools_version: fe955ed3a046b0324cac2c691e73d8d776a7d5cc
       extension_name: pdf
-      exclude_archs: wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw;windows_amd64_rtools;windows_arm64
+      exclude_archs: wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw;windows_amd64_rtools;windows_arm64${{ github.event_name != 'workflow_dispatch' && ';windows_amd64;osx_amd64;osx_arm64' || '' }}
       opt_in_archs: osx_amd64
       reduced_ci_mode: disabled
       vcpkg_commit: 84bab45d415d22042bd0b9081aea57f362da3f35
@@ -38,7 +39,7 @@ jobs:
   # read_pdf_columns.test) are gated on PDF_NETWORK_TESTS so an offline machine
   # still gets a green `make test`. They run here, in their own job on one
   # platform, rather than inside the matrix above: blobs.duckdb.org being slow
-  # or down must not turn a release build red on five platforms at once.
+  # or down must not turn a release build red on every platform at once.
   #
   # This is a second call to the same reusable workflow rather than hand-rolled
   # build steps, because the assertions only execute inside
