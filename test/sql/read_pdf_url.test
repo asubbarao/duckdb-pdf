@@ -61,22 +61,14 @@ WHERE line <= 2 ORDER BY line;
 1	KalDB: Log analytics with DuckDB
 2	Suman Karumuri
 
-# A slide deck's tables are sparse — six rows across twelve pages — which is
-# exactly the shape that catches a table reader inventing structure.
+# The deck has no tables. What could pass for one: bullets on pages 3 and 9, indented on
+# one level or two, and decorative strokes that cut through the words of the legal
+# disclaimer on page 11.
 query I
-SELECT COUNT(*) = 6
+SELECT COUNT(*)
 FROM read_pdf('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', grain := 'table');
 ----
-true
-
-# Decorative strokes on the legal-disclaimer page cut through words. They
-# must not turn its prose into a ruled table, while the sparse tables remain.
-query I
-SELECT len(coalesce(list(page), [])) = 0
-FROM read_pdf('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', grain := 'table')
-WHERE page = 11;
-----
-true
+0
 
 # ── "One Size Fits All" (ICDE 2015): a real two-column paper ────────────────
 #
