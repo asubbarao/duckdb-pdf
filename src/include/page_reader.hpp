@@ -31,6 +31,7 @@ struct Word {
 	double y1 = 0.0;
 	std::string text;
 	std::string font_name;
+	bool has_font = false; // true for the words of the page itself, false for what OCR read
 	double font_size = 0.0;
 	double baseline = 0.0; // y of the baseline; its x for quarter-turned text
 	int rotation = 0;      // quarter turns clockwise, 0 for upright text

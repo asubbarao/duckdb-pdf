@@ -112,4 +112,41 @@ for number, text in enumerate(prose.split("\n")):
     page.insert_text((60, 140 + number * 13), str(700 - number * 100), fontsize=8)
     page.insert_text((250, 140 + number * 13), text, fontsize=8)
 
+# One tall ruled row whose entries are only parted by blank lines, the same height in both columns.
+page = pdf.new_page(width=500, height=300)
+for y in (40, 56, 176):
+    line(page, y, 50, 410)
+for x in (50, 130, 270, 410):
+    page.draw_line((x, 40), (x, 176), width=0.6)
+row(page, 51, ["Gear", "Used for", "Seen on"], [56, 136, 276])
+blocks = [
+    (68, "Trawl", ["Cod and haddock near", "the sea floor"], ["Large boats that stay", "out for days"]),
+    (102, "Creel", ["Crab and lobster"], ["Small boats, most of", "them open"]),
+    (136, "Line", ["Mackerel, and now and", "then a tuna"], ["Boats of any size"]),
+]
+for y, name, uses, boats in blocks:
+    row(page, y, [name], [56])
+    for number, text in enumerate(uses):
+        row(page, y + number * 10, [text], [136])
+    for number, text in enumerate(boats):
+        row(page, y + number * 10, [text], [276])
+
+# A bullet list with a heading between its items.
+page = pdf.new_page(width=500, height=300)
+for number, item in enumerate(
+    [
+        "Boats that land before noon pay a lower fee than those that come later.",
+        "The hall is closed on Sundays, and on days when no boat is expected.",
+        None,
+        "Ice is sold at the quay.",
+        "Buyers register once a year, in January.",
+        "Lorries wait behind the hall.",
+    ]
+):
+    if item is None:
+        page.insert_text((54, 40 + number * 14), "Buyers", fontsize=8)
+        continue
+    page.insert_text((54, 40 + number * 14), "\u00a7", fontsize=8)
+    page.insert_text((72, 40 + number * 14), item, fontsize=8)
+
 pdf.save(pathlib.Path(__file__).with_name("horizontal_rules.pdf"), deflate=True, garbage=3, no_new_id=True)

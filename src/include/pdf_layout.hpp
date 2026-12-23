@@ -39,24 +39,6 @@ struct LayoutWord {
 	string text;
 };
 
-struct MergedTextBox {
-	double x0 = 0.0;
-	double y0 = 0.0;
-	double x1 = 0.0;
-	double y1 = 0.0;
-	string text;
-	string font_name;
-	double font_size = 0.0;
-	double baseline = 0.0; // with has_font only; see pdf_page::Word
-	bool has_font = false;
-	bool has_space_after = true;
-	int drawn_at = -1; // where in the page's content the word starts; -1 when unknown (OCR)
-	bool space_drawn_before = false;
-	bool space_drawn_after = false;
-	int rotation = 0;
-	pdf_page::FontStyle style;
-};
-
 // Where a word sits along the direction its line is read, so that sorting a line's
 // words by this key reads them in order. Upright text runs left to right; a quarter
 // turn runs top to bottom (1) or bottom to top (3), and upside-down text right to left.
@@ -75,7 +57,7 @@ static constexpr double LAYOUT_LINE_OVERLAP_MIN_RATIO = 0.5;
 
 // Poppler reports a ligature run, or a superscript such as "26" + "th", as separate
 // boxes and the extension would join them with a space. Merge them back into one word.
-std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes);
+std::vector<pdf_page::Word> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes);
 
 // A word of letters, as prose is made of, rather than a number, code or symbol.
 bool LayoutIsAlphabeticWord(const string &text);
@@ -145,8 +127,10 @@ string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, d
 
 // poppler text_list() -> the layout engine's word grain. Boxes that carry no
 // glyphs are dropped so they cannot anchor a phantom line.
-LayoutWord LayoutWordFromBox(const MergedTextBox &box);
-std::vector<LayoutWord> LayoutWordsFromBoxes(const std::vector<MergedTextBox> &boxes);
+LayoutWord LayoutWordFromBox(const pdf_page::Word &box);
+// The same for a word OCR read, which has no font.
+LayoutWord LayoutWordFromOcr(const pdf_ocr::Word &read);
+std::vector<LayoutWord> LayoutWordsFromBoxes(const std::vector<pdf_page::Word> &boxes);
 
 string LayoutAwarePageText(const PdfPage &page, bool auto_layout, poppler::page::text_layout_enum layout,
                            double page_width, double page_height);

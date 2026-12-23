@@ -44,29 +44,13 @@ double LayoutReadingKey(const LayoutWord &w) {
 // test the same from footnote to display type, including boxes with no font info.
 static constexpr double LAYOUT_JOIN_MAX_GAP_RATIO = 0.1;
 
-std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes) {
-	std::vector<MergedTextBox> merged;
+std::vector<pdf_page::Word> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes) {
+	std::vector<pdf_page::Word> merged;
 	merged.reserve(boxes.size());
-	for (auto &box : boxes) {
-		if (!pdf_ocr::HasGlyphs(box.text)) {
+	for (auto &current : boxes) {
+		if (!pdf_ocr::HasGlyphs(current.text)) {
 			continue;
 		}
-		MergedTextBox current;
-		current.x0 = box.x0;
-		current.y0 = box.y0;
-		current.x1 = box.x1;
-		current.y1 = box.y1;
-		current.text = std::move(box.text);
-		current.has_font = true;
-		current.font_name = std::move(box.font_name);
-		current.font_size = box.font_size;
-		current.baseline = box.baseline;
-		current.has_space_after = box.has_space_after;
-		current.drawn_at = box.drawn_at;
-		current.space_drawn_before = box.space_drawn_before;
-		current.space_drawn_after = box.space_drawn_after;
-		current.rotation = box.rotation;
-		current.style = box.style;
 		if (!merged.empty()) {
 			auto &previous = merged.back();
 			double gap = current.x0 - previous.x1;
@@ -1231,7 +1215,7 @@ string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, d
 static constexpr double LAYOUT_GLYPH_ASCENT = 0.75;
 static constexpr double LAYOUT_GLYPH_DESCENT = 0.22;
 
-static void TrimToGlyphs(const MergedTextBox &box, LayoutWord &word) {
+static void TrimToGlyphs(const pdf_page::Word &box, LayoutWord &word) {
 	const double up = LAYOUT_GLYPH_ASCENT * box.font_size;
 	const double down = LAYOUT_GLYPH_DESCENT * box.font_size;
 	switch (box.rotation & 3) {
@@ -1254,7 +1238,7 @@ static void TrimToGlyphs(const MergedTextBox &box, LayoutWord &word) {
 	}
 }
 
-LayoutWord LayoutWordFromBox(const MergedTextBox &box) {
+LayoutWord LayoutWordFromBox(const pdf_page::Word &box) {
 	LayoutWord word;
 	word.x0 = box.x0;
 	word.y0 = box.y0;
@@ -1272,7 +1256,17 @@ LayoutWord LayoutWordFromBox(const MergedTextBox &box) {
 	return word;
 }
 
-std::vector<LayoutWord> LayoutWordsFromBoxes(const std::vector<MergedTextBox> &boxes) {
+LayoutWord LayoutWordFromOcr(const pdf_ocr::Word &read) {
+	LayoutWord word;
+	word.x0 = read.x0;
+	word.y0 = read.y0;
+	word.x1 = read.x1;
+	word.y1 = read.y1;
+	word.text = read.text;
+	return word;
+}
+
+std::vector<LayoutWord> LayoutWordsFromBoxes(const std::vector<pdf_page::Word> &boxes) {
 	std::vector<LayoutWord> words;
 	words.reserve(boxes.size());
 	for (const auto &box : boxes) {

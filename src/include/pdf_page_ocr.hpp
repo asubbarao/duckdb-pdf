@@ -17,7 +17,7 @@ pdf_ocr::Options MakeOcrOptions(const PdfOptions &po, bool best_effort);
 // Windows retains the global guard. Caller owns the returned poppler::image.
 poppler::image RenderPageForOcr(poppler::page *page, int dpi);
 
-bool NativeLayerIsAStampOverAScan(const PdfPage &page, const std::vector<MergedTextBox> &boxes);
+bool NativeLayerIsAStampOverAScan(const PdfPage &page, const std::vector<pdf_page::Word> &boxes);
 
 struct GlyphTally {
 	size_t readable = 0;
@@ -26,16 +26,16 @@ struct GlyphTally {
 
 bool TextLayerIsUnreadable(const GlyphTally &t);
 
-GlyphTally TallyBoxes(const std::vector<MergedTextBox> &boxes);
+GlyphTally TallyBoxes(const std::vector<pdf_page::Word> &boxes);
 
 // Words of the native layer a reader could use: none of their glyphs is unreadable.
 // OCR replaces a native layer only when it reads more than this.
-size_t ReadableWordCount(const std::vector<MergedTextBox> &boxes);
+size_t ReadableWordCount(const std::vector<pdf_page::Word> &boxes);
 
 // The one auto_ocr decision for every grain: a page with no native text, a
 // native layer that is only a stamp over a scan (see above), or one that is
 // unreadable.
-bool AutoOcrWantsPage(const PdfPage &page, const std::vector<MergedTextBox> &boxes);
+bool AutoOcrWantsPage(const PdfPage &page, const std::vector<pdf_page::Word> &boxes);
 
 // Page and line grains hold the native text as a string. Only a short one can
 // be a stamp, so the word boxes are fetched again only then.
@@ -47,16 +47,10 @@ size_t GlyphCount(const string &s);
 size_t ReadableGlyphCount(const string &s);
 
 // Word-level OCR result shape used by read_pdf_words / read_pdf(grain := 'table').
-struct OcrWord {
-	string text;
-	double x0, y0, x1, y1;
-	float confidence;
-};
-
 // read_pdf_words and read_pdf(grain := 'element') must make the same OCR/native choice
 // for a page so their text and geometry cannot drift apart.
-bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<MergedTextBox> &boxes,
-                      std::vector<OcrWord> &ocr_boxes);
+bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<pdf_page::Word> &boxes,
+                      std::vector<pdf_ocr::Word> &ocr_boxes);
 
 template <class Result, class Recognize>
 std::pair<Result, int32_t> OcrAtCandidateDpis(const PdfOptions &po, Recognize recognize) {
@@ -87,7 +81,7 @@ double LayerAgreement(const string &layer, const string &ocr);
 // Word-level OCR with the same preprocessing + confidence-retry semantics as
 // OcrPage. On retry the higher-confidence pass wins, so the returned words carry
 // the confidences of whichever attempt was kept.
-std::vector<OcrWord> OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort);
+std::vector<pdf_ocr::Word> OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort);
 
 } // namespace pdf
 } // namespace duckdb

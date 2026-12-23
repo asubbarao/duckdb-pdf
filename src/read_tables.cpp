@@ -45,29 +45,23 @@ static unique_ptr<GlobalTableFunctionState> ReadPdfTablesInit(ClientContext &con
 	return make_uniq<ReadPdfTablesScan>(context, bind.files[0], bind.opt);
 }
 
-static std::vector<PdfWord> TableWordsFromOcr(const std::vector<OcrWord> &boxes) {
-	std::vector<PdfWord> words;
+static std::vector<LayoutWord> TableWordsFromOcr(const std::vector<pdf_ocr::Word> &boxes) {
+	std::vector<LayoutWord> words;
 	words.reserve(boxes.size());
 	for (auto &box : boxes) {
-		PdfWord word;
-		word.xMin = box.x0;
-		word.yMin = box.y0;
-		word.xMax = box.x1;
-		word.yMax = box.y1;
-		word.text = box.text;
-		words.push_back(std::move(word));
+		words.push_back(LayoutWordFromOcr(box));
 	}
 	return words;
 }
 
-static std::vector<PdfWord> TableWords(const PdfPage &page, const PdfOptions &opt) {
+static std::vector<LayoutWord> TableWords(const PdfPage &page, const PdfOptions &opt) {
 	if (opt.force_ocr) {
 		// Prefer OCR; fall back to native when the raster is blank.
 		auto words = TableWordsFromOcr(OcrPageWords(page.get(), opt, /*best_effort=*/true));
 		return words.empty() ? TableWordsFromBoxes(MergeSpacelessBoxes(page.Words())) : words;
 	}
-	std::vector<MergedTextBox> boxes;
-	std::vector<OcrWord> ocr_boxes;
+	std::vector<pdf_page::Word> boxes;
+	std::vector<pdf_ocr::Word> ocr_boxes;
 	return LoadWordsForPage(page, opt, boxes, ocr_boxes) ? TableWordsFromOcr(ocr_boxes) : TableWordsFromBoxes(boxes);
 }
 

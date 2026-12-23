@@ -69,7 +69,7 @@ static constexpr double STAMP_PROBE_MIN_INK = 0.002;
 
 static constexpr size_t STAMP_PROBE_MAX_TEXT_BYTES = 400;
 
-bool NativeLayerIsAStampOverAScan(const PdfPage &page, const std::vector<MergedTextBox> &boxes) {
+bool NativeLayerIsAStampOverAScan(const PdfPage &page, const std::vector<pdf_page::Word> &boxes) {
 	if (!page || boxes.empty() || boxes.size() > STAMP_ONLY_MAX_WORDS) {
 		return false;
 	}
@@ -205,7 +205,7 @@ bool TextLayerIsUnreadable(const GlyphTally &t) {
 	return glyphs >= UNREADABLE_MIN_GLYPHS && t.unreadable * 10 >= glyphs * UNREADABLE_GLYPHS_PER_TEN;
 }
 
-GlyphTally TallyBoxes(const std::vector<MergedTextBox> &boxes) {
+GlyphTally TallyBoxes(const std::vector<pdf_page::Word> &boxes) {
 	GlyphTally t;
 	for (auto &b : boxes) {
 		auto bt = TallyGlyphs(b.text);
@@ -215,7 +215,7 @@ GlyphTally TallyBoxes(const std::vector<MergedTextBox> &boxes) {
 	return t;
 }
 
-size_t ReadableWordCount(const std::vector<MergedTextBox> &boxes) {
+size_t ReadableWordCount(const std::vector<pdf_page::Word> &boxes) {
 	size_t n = 0;
 	for (auto &b : boxes) {
 		auto t = TallyGlyphs(b.text);
@@ -262,7 +262,7 @@ static size_t AlphanumericWordCount(const string &text) {
 	return count;
 }
 
-static size_t AlphanumericWordCount(const std::vector<MergedTextBox> &boxes) {
+static size_t AlphanumericWordCount(const std::vector<pdf_page::Word> &boxes) {
 	size_t count = 0;
 	for (auto &box : boxes) {
 		count += AlphanumericWordCount(box.text);
@@ -272,7 +272,7 @@ static size_t AlphanumericWordCount(const std::vector<MergedTextBox> &boxes) {
 
 static constexpr size_t AUTO_OCR_MIN_CONTENT_WORDS = 10;
 
-bool AutoOcrWantsPage(const PdfPage &page, const std::vector<MergedTextBox> &boxes) {
+bool AutoOcrWantsPage(const PdfPage &page, const std::vector<pdf_page::Word> &boxes) {
 	if (TextLayerIsUnreadable(TallyBoxes(boxes))) {
 		return true;
 	}
@@ -332,8 +332,8 @@ static pdf_ocr::WordsResult OcrBitmapWords(const poppler::image &img, const pdf_
 	}
 }
 
-bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<MergedTextBox> &boxes,
-                      std::vector<OcrWord> &ocr_boxes) {
+bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<pdf_page::Word> &boxes,
+                      std::vector<pdf_ocr::Word> &ocr_boxes) {
 	boxes.clear();
 	ocr_boxes.clear();
 	if (opt.force_ocr) {
@@ -452,7 +452,7 @@ static string OcrPage(poppler::page *page, const PdfOptions &po, bool best_effor
 	return OcrPageResult(page, po, best_effort).text;
 }
 
-std::vector<OcrWord> OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort) {
+std::vector<pdf_ocr::Word> OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort) {
 	auto opt = MakeOcrOptions(po, best_effort);
 	std::vector<std::pair<int32_t, double>> raster_heights;
 	auto [first, dpi] = OcrAtCandidateDpis<pdf_ocr::WordsResult>(po, [&](int32_t candidate_dpi) {
@@ -479,19 +479,13 @@ std::vector<OcrWord> OcrPageWords(poppler::page *page, const PdfOptions &po, boo
 			raster_height_points = img2.height() * 72.0 / (dpi * 2);
 		}
 	}
-	std::vector<OcrWord> out;
-	out.reserve(first.words.size());
-	for (auto &w : first.words) {
-		OcrWord ow;
-		ow.text = w.text;
-		ow.x0 = w.x0;
-		ow.y0 = raster_height_points - w.y1;
-		ow.x1 = w.x1;
-		ow.y1 = raster_height_points - w.y0;
-		ow.confidence = w.confidence;
-		out.push_back(std::move(ow));
+	// From the raster, whose y goes up, to the page, whose y goes down.
+	for (auto &word : first.words) {
+		const double top = raster_height_points - word.y1;
+		word.y1 = raster_height_points - word.y0;
+		word.y0 = top;
 	}
-	return out;
+	return std::move(first.words);
 }
 
 } // namespace pdf

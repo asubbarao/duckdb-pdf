@@ -421,6 +421,7 @@ std::vector<Word> PageReader::Words(int page_index) {
 		Word word;
 		word.text = JoinNegations(TakeText(source.getText()));
 		source.getBBox(&word.x0, &word.y0, &word.x1, &word.y1);
+		word.has_font = true;
 		word.font_size = source.getFontSize();
 		word.baseline = source.getBaseline();
 		word.drawn_at = source.getCharPos();
