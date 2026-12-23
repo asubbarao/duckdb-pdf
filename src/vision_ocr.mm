@@ -218,15 +218,7 @@ std::string RecognizeLines(CGImageRef image, CGImagePropertyOrientation orientat
 			                                                                    orientation:orientation
 			                                                                        options:@{}];
 			NSError *failure = nil;
-			bool recognized = [handler performRequests:@[ request ] error:&failure];
-			// On a busy Mac the first request after a while can fail while macOS still loads
-			// the recognizer (CRImageReaderError 1 on macOS 27). The same request then works.
-			for (int retry = 0; !recognized && retry < 2; retry++) {
-				[NSThread sleepForTimeInterval:0.5];
-				failure = nil;
-				recognized = [handler performRequests:@[ request ] error:&failure];
-			}
-			if (!recognized) {
+			if (![handler performRequests:@[ request ] error:&failure]) {
 				return "recognition failed: " + FromNSString(failure.localizedDescription);
 			}
 			NSCharacterSet *space = [NSCharacterSet whitespaceAndNewlineCharacterSet];
