@@ -1,0 +1,114 @@
+# name: test/sql/markdown_features.test
+# description: what the Markdown of pdf_text keeps of a page, and the inputs and options it takes
+# group: [sql]
+
+require pdf
+
+statement ok
+CREATE TABLE lines AS
+SELECT unnest(string_split(pdf_text('test/data/markdown_features.pdf', {format: 'markdown', last_page: 1}), chr(10))) AS line;
+
+# headings by the size of their type, then by weight alone
+query I
+SELECT line FROM lines WHERE line LIKE '#%';
+----
+# A Field Guide to Rivers
+## 1. Water and its ways
+### Measuring the flow
+
+# bold, italic and both; a hyphen at the end of a line goes when a word runs on in
+# lower case and stays in front of a capital; an indented line starts a paragraph
+query I
+SELECT line FROM lines WHERE line LIKE 'Rain%' OR line LIKE 'A second%';
+----
+Rain falls on the **upper valley** and feeds the *springs* that rise there; the ***hydrological*** year begins in autumn. Records of the Rhine-Main region cover the wet winter and the dry summer months, and they end where the hills begin.
+A second paragraph is set in from the margin, as in most books, and no gap parts it from the one above. It runs on for another line.
+
+# nested lists, and markers Markdown does not know
+query I
+SELECT replace(line, ' ', '_') FROM lines WHERE ltrim(line) LIKE '- %';
+----
+-_first_point_|_with_a_pipe
+____-_a_point_below_it
+-_second_point
+-_a)_one_way
+-_b)_another_way
+
+# code keeps its lines and indents; a table stands where it does on the page
+query I
+SELECT replace(line, ' ', '_') FROM (SELECT line, row_number() OVER () AS n FROM lines)
+WHERE n > 17 AND line <> '';
+----
+The_gauge_is_read_by_this_program:
+```
+while_open:
+____read(gauge)
+close()
+```
+The_table_shows_two_rivers.
+|River|Length|
+|---|---|
+|Elbe|1094|
+|Main|527|
+Both_reach_the_sea_in_the_end.
+
+# a page range; the level of a heading comes from the pages that are read
+query I
+SELECT replace(pdf_text('test/data/markdown_features.pdf', {format: 'markdown', first_page: 2}), chr(10), '~');
+----
+# 2. Land and its uses~~Fields need water in spring, and the rivers bring it down from the hills.~
+
+statement error
+SELECT pdf_text('test/data/markdown_features.pdf', {format: 'markdown', first_page: 0});
+----
+pdf_text: first_page must be >= 1 (got 0)
+
+statement error
+SELECT pdf_text('test/data/markdown_features.pdf', {format: 'markdown', last_page: 0});
+----
+pdf_text: last_page must be >= 1 (got 0)
+
+statement error
+SELECT pdf_text('test/data/markdown_features.pdf', {format: 'markdown', first_page: 2, last_page: 1});
+----
+pdf_text: last_page (1) must be >= first_page (2)
+
+statement error
+SELECT pdf_text('test/data/markdown_features.pdf', {format: 'html', first_page: 1});
+----
+inapplicable option 'first_page'
+
+# a document in memory, also one that is no PDF
+query I
+SELECT pdf_text(content, {format: 'markdown'}) = pdf_text('test/data/markdown_features.pdf', {format: 'markdown'})
+FROM read_blob('test/data/markdown_features.pdf');
+----
+true
+
+statement error
+SELECT pdf_text('no document'::BLOB, {format: 'markdown'});
+----
+could not open '<blob>'
+
+# passwords
+statement ok
+SELECT pdf_rewrite('test/data/markdown_features.pdf', '{TEST_DIR}/markdown_encrypted.pdf',
+                   {mode: 'encrypt', password: 'secret'});
+
+query I
+SELECT pdf_text('{TEST_DIR}/markdown_encrypted.pdf', {format: 'markdown', password: 'secret'})
+     = pdf_text('test/data/markdown_features.pdf', {format: 'markdown'});
+----
+true
+
+statement error
+SELECT pdf_text('{TEST_DIR}/markdown_encrypted.pdf', {format: 'markdown', password: 'wrong'});
+----
+is encrypted
+
+# pages that are only a picture are read when asked for
+query II
+SELECT pdf_text('test/data/scanned.pdf', {format: 'markdown'}),
+       contains(pdf_text('test/data/scanned.pdf', {format: 'markdown', auto_ocr: true}), '|Bananas|');
+----
+(empty)	true

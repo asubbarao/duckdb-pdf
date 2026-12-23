@@ -9,3 +9,4 @@ test/python/__pycache__/
 .cache/
 *.log
 vcpkg_installed/
+bench/__pycache__/

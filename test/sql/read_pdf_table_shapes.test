@@ -1,0 +1,59 @@
+# name: test/sql/read_pdf_table_shapes.test
+# description: Tables whose rules or gaps are easy to misread (test/data/gen_table_shapes.py)
+# group: [sql]
+
+require pdf
+
+# Two tables side by side, each with its own rows. The first is drawn under a scale that
+# ends with the graphics state it was set in.
+query III
+SELECT table_index, row_index, array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 1;
+----
+0	0	Fruit|Count
+0	1	Apple|3
+0	2	Pear|5
+1	0	Tool|Price
+1	1	Saw|10
+
+# A merged heading, and a clip path through it that is not a line.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 2;
+----
+Results of the year||
+Name|Spring|Autumn
+Ada|12|14
+
+# Rows and columns that the page leaves unruled.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 3;
+----
+Age|People|
+|Men|Women
+0-19|110|104
+20-39|95|99
+40-59|71|80
+
+# No rules at all: a heading between rows stays a row, a wrapped label does not become one.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 4;
+----
+Region|2024|2025
+Europe||
+North|14|15
+Central and eastern|21|22
+South ........|31|35
+West|40|44
+
+# A framed table of contents is not a table.
+query I
+SELECT count() FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 5;
+----
+0
+
+# Drawn inside a form, on a turned and cropped page.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 6;
+----
+Fruit|Count
+Apple|3
+Pear|5

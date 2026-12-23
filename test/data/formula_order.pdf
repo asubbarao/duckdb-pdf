@@ -1,0 +1,97 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 7 0 R /F2 8 0 R >> >> >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 7 0 R /F2 8 0 R >> >> >>
+endobj
+5 0 obj
+<< /Length 866 >>
+stream
+BT
+/F1 10 Tf 1 0 0 1 72 700 Tm (g =) Tj
+/F1 10 Tf 1 0 0 1 92 706.5 Tm (a + b) Tj
+/F1 10 Tf 1 0 0 1 92 693.5 Tm (c + d) Tj
+/F1 10 Tf 1 0 0 1 122 700 Tm (holds) Tj
+/F1 10 Tf 1 0 0 1 72 660 Tm (M =) Tj
+/F1 10 Tf 1 0 0 1 96 668 Tm (p q) Tj
+/F1 10 Tf 1 0 0 1 96 652 Tm (r s) Tj
+/F1 10 Tf 1 0 0 1 72 620 Tm (Total) Tj
+/F1 10 Tf 1 0 0 1 120 626 Tm (number of) Tj
+/F1 10 Tf 1 0 0 1 120 614 Tm (students) Tj
+/F1 10 Tf 1 0 0 1 190 620 Tm (154) Tj
+/F1 10 Tf 1 0 0 1 72 580 Tm (x) Tj
+/F2 10 Tf 1 0 0 1 77 580 Tm (A) Tj
+/F2 10 Tf 1 0 0 1 84 580 Tm (B) Tj
+/F1 10 Tf 1 0 0 1 84 580 Tm (=) Tj
+/F1 10 Tf 1 0 0 1 94 580 Tm (y) Tj
+/F2 10 Tf 1 0 0 1 104 580 Tm (C) Tj
+/F1 10 Tf 1 0 0 1 116 580 Tm (z) Tj
+/F1 10 Tf 1 0 0 1 72 560 Tm (1,) Tj
+/F1 10 Tf 1 0 0 1 82 560 Tm (.) Tj
+/F1 10 Tf 1 0 0 1 86.5 560 Tm (.) Tj
+/F1 10 Tf 1 0 0 1 91 560 Tm (.) Tj
+/F1 10 Tf 1 0 0 1 97 560 Tm (, n) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Length 1535 >>
+stream
+BT
+/F1 10 Tf 1 0 0 1 72 700 Tm (A0 Basis of the first space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 72 686 Tm (A1 Torus of the first space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 72 672 Tm (A2 Kreis of the first space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 72 658 Tm (A3 Gruppe of the first space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 72 644 Tm (A4 Rand of the first space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 72 630 Tm (A5 Bild of the first space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 72 616 Tm (A6 Raum of the first space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 72 602 Tm (A7 Weg of the first space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 72 588 Tm (A8 Ring of the first space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 72 574 Tm (A9 Menge of the first space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 267 700 Tm (B0 Basis of the second space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 267 686 Tm (B1 Torus of the second space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 267 672 Tm (B2 Kreis of the second space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 267 658 Tm (B3 Gruppe of the second space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 267 644 Tm (B4 Rand of the second space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 267 630 Tm (B5 Bild of the second space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 267 616 Tm (B6 Raum of the second space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 267 602 Tm (B7 Weg of the second space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 267 588 Tm (B8 Ring of the second space, set to run on) Tj
+/F1 10 Tf 1 0 0 1 267 574 Tm (B9 Menge of the second space, set to run on) Tj
+ET
+endstream
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+8 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /TeXSigns /FirstChar 65 /LastChar 67 /Widths [280 0 1000] /Encoding << /Type /Encoding /Differences [65 /prime /negationslash /mapsto] >> /FontDescriptor 9 0 R >>
+endobj
+9 0 obj
+<< /Type /FontDescriptor /FontName /TeXSigns /Flags 4 /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000263 00000 n 
+0000000399 00000 n 
+0000001316 00000 n 
+0000002903 00000 n 
+0000002973 00000 n 
+0000003192 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+3358
+%%EOF

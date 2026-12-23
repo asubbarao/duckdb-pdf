@@ -1,0 +1,97 @@
+%PDF-1.4
+%ту╧╙
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [8 0 R 10 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Times-BoldItalic /Encoding /WinAnsiEncoding >>
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 9 0 R /Resources << /Font << /R 3 0 R /B 4 0 R /I 5 0 R /X 6 0 R /C 7 0 R >> >> >>
+endobj
+9 0 obj
+<< /Length 2001 >>
+stream
+BT 1 0 0 1 72 740 Tm /B 20 Tf (A Field Guide to Rivers) Tj ET
+BT 1 0 0 1 72 705 Tm /B 14 Tf (1. Water and its ways) Tj ET
+BT 1 0 0 1 72 685 Tm /R 10 Tf (Rain falls on the ) Tj /B 10 Tf (upper valley) Tj /R 10 Tf ( and feeds the ) Tj /I 10 Tf (springs) Tj ET
+BT 1 0 0 1 260 685 Tm /R 10 Tf ( that rise there; the ) Tj /X 10 Tf (hydro-) Tj ET
+BT 1 0 0 1 72 673 Tm /X 10 Tf (logical) Tj /R 10 Tf ( year begins in autumn. Records of the Rhine-) Tj ET
+BT 1 0 0 1 72 661 Tm /R 10 Tf (Main region cover the wet winter and the dry summer months, and they end where the hills) Tj ET
+BT 1 0 0 1 72 649 Tm /R 10 Tf (begin.) Tj ET
+BT 1 0 0 1 84 637 Tm /R 10 Tf (A second paragraph is set in from the margin, as in most books, and no gap parts it) Tj ET
+BT 1 0 0 1 72 625 Tm /R 10 Tf (from the one above. It runs on for another line.) Tj ET
+BT 1 0 0 1 72 601 Tm /B 10 Tf (Measuring the flow) Tj ET
+BT 1 0 0 1 72 589 Tm /R 10 Tf (Gauges are read once a day.) Tj ET
+BT 1 0 0 1 80 560 Tm /R 10 Tf (Х first point | with a pipe) Tj ET
+BT 1 0 0 1 100 546 Tm /R 10 Tf (Х a point below it) Tj ET
+BT 1 0 0 1 80 532 Tm /R 10 Tf (Х second point) Tj ET
+BT 1 0 0 1 80 508 Tm /R 10 Tf (a\) one way) Tj ET
+BT 1 0 0 1 80 494 Tm /R 10 Tf (b\) another way) Tj ET
+BT 1 0 0 1 72 470 Tm /R 10 Tf (The gauge is read by this program:) Tj ET
+BT 1 0 0 1 72 446 Tm /C 10 Tf (while open:) Tj ET
+BT 1 0 0 1 96 434 Tm /C 10 Tf (read\(gauge\)) Tj ET
+BT 1 0 0 1 72 422 Tm /C 10 Tf (close\(\)) Tj ET
+BT 1 0 0 1 72 390 Tm /R 10 Tf (The table shows two rivers.) Tj ET
+72 370 m 252 370 l S
+72 350 m 252 350 l S
+72 330 m 252 330 l S
+72 310 m 252 310 l S
+72 370 m 72 310 l S
+172 370 m 172 310 l S
+252 370 m 252 310 l S
+BT 1 0 0 1 76 356 Tm /R 10 Tf (River) Tj ET
+BT 1 0 0 1 176 356 Tm /R 10 Tf (Length) Tj ET
+BT 1 0 0 1 76 336 Tm /R 10 Tf (Elbe) Tj ET
+BT 1 0 0 1 176 336 Tm /R 10 Tf (1094) Tj ET
+BT 1 0 0 1 76 316 Tm /R 10 Tf (Main) Tj ET
+BT 1 0 0 1 176 316 Tm /R 10 Tf (527) Tj ET
+BT 1 0 0 1 72 280 Tm /R 10 Tf (Both reach the sea in the end.) Tj ET
+
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 11 0 R /Resources << /Font << /R 3 0 R /B 4 0 R /I 5 0 R /X 6 0 R /C 7 0 R >> >> >>
+endobj
+11 0 obj
+<< /Length 171 >>
+stream
+BT 1 0 0 1 72 705 Tm /B 14 Tf (2. Land and its uses) Tj ET
+BT 1 0 0 1 72 685 Tm /R 10 Tf (Fields need water in spring, and the rivers bring it down from the hills.) Tj ET
+
+endstream
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000128 00000 n 
+0000000227 00000 n 
+0000000325 00000 n 
+0000000425 00000 n 
+0000000529 00000 n 
+0000000624 00000 n 
+0000000785 00000 n 
+0000002838 00000 n 
+0000003001 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+3224
+%%EOF

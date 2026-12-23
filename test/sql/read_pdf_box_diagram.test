@@ -1,0 +1,12 @@
+# name: test/sql/read_pdf_box_diagram.test
+# description: the touching boxes of a diagram are not a table, a form with empty columns is one
+# group: [sql]
+
+require pdf
+
+query III
+SELECT table_index, count(row_index), any_value(cells) FILTER (row_index = 0)
+FROM read_pdf('test/data/box_diagram.pdf', grain := 'table')
+GROUP BY ALL;
+----
+0	5	[Day, Shift, Name, Start, End, Break, Total, Sign]

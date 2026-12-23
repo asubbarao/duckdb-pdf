@@ -1,0 +1,22 @@
+# name: test/sql/read_pdf_short_page.test
+# description: a short page is not a scan, so auto_ocr leaves its text alone
+# group: [sql]
+
+require pdf
+
+# Three accented words. OCR reads them as "Ms.", and used to replace them with it.
+query I
+SELECT text FROM read_pdf('test/data/chunks_utf8.pdf', auto_ocr := true);
+----
+ééé
+
+query II
+SELECT DISTINCT source, page FROM read_pdf_words('test/data/formula_text.pdf', auto_ocr := true);
+----
+text	1
+
+# A page number over a scan is short too, and there the scan is read.
+query I
+SELECT DISTINCT source FROM read_pdf_words('test/data/scan_under_page_stamp.pdf', auto_ocr := true) WHERE page = 1;
+----
+ocr

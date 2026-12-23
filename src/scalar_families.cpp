@@ -1,4 +1,38 @@
-// Consolidated scalar PDF operations. Included after PdfLoader and the shared helpers.
+// Scalar functions with an options STRUCT.
+#include "document_ops.hpp"
+#include "registry.hpp"
+#include "export_markdown.hpp"
+#include "export_text.hpp"
+#include "ocr_image.hpp"
+#include "pdf_input.hpp"
+#include "pdf_options.hpp"
+#include "pdf_output.hpp"
+#include "render_pages.hpp"
+
+namespace duckdb {
+namespace pdf {
+
+// The fields argument of pdf_fill_form: a STRUCT, or a MAP with text keys, of plain values.
+static void PdfFillFormResolveFields(ResolveScalarFunctionTypesInput &input) {
+	auto &type = input.GetArgumentType(2);
+	if (type.id() == LogicalTypeId::UNKNOWN)
+		throw ParameterNotResolvedException();
+	auto check_value = [](const string &name, const LogicalType &value) {
+		if (value.IsNested())
+			throw BinderException("pdf_fill_form: the value of %s must be text, a number, a date or a BOOLEAN, not %s",
+			                      name, value.ToString());
+	};
+	if (type.id() == LogicalTypeId::MAP && MapType::KeyType(type).id() == LogicalTypeId::VARCHAR) {
+		check_value("a field", MapType::ValueType(type));
+	} else if (type.id() == LogicalTypeId::STRUCT && !StructType::IsUnnamed(type)) {
+		for (auto &field : StructType::GetChildTypes(type))
+			check_value("field '" + field.first.GetIdentifierName() + "'", field.second);
+	} else if (type.id() != LogicalTypeId::SQLNULL) {
+		throw BinderException("pdf_fill_form: fields must be a STRUCT or a MAP from field name to value");
+	}
+	input.GetBoundFunction().GetArguments()[2] = type;
+}
+
 static void PdfFamilyResolveOptions(ResolveScalarFunctionTypesInput &input) {
 	auto &function = input.GetBoundFunction();
 	auto index = input.GetArgumentCount() - 1;
@@ -13,11 +47,13 @@ static void PdfFamilyResolveOptions(ResolveScalarFunctionTypesInput &input) {
 	for (auto &field : StructType::GetChildTypes(type)) {
 		auto key = StringUtil::Lower(field.first.GetIdentifierName());
 		bool allowed =
-		    (name == "pdf_text" && (key == "format" || key == "layout" || key == "password")) ||
+		    (name == "pdf_text" && (key == "format" || key == "layout" || key == "password" || key == "first_page" ||
+		                            key == "last_page" || key == "auto_ocr")) ||
 		    (name == "pdf_render" && (key == "format" || key == "dpi")) ||
 		    (name == "pdf_pages" && (key == "rotate" || key == "rotate_pages")) ||
 		    (name == "pdf_stamp" &&
 		     (key == "mode" || key == "text" || key == "opacity" || key == "prefix" || key == "start")) ||
+		    (name == "pdf_fill_form" && (key == "flatten" || key == "password")) ||
 		    (name == "pdf_rewrite" && (key == "mode" || key == "password" || key == "owner_password")) ||
 		    (name == "ocr_image" && (key == "language" || key == "psm" || key == "oem" || key == "tessdata_dir" ||
 		                             key == "preprocess" || key == "vars" || key == "config" || key == "dpi" ||
@@ -26,8 +62,8 @@ static void PdfFamilyResolveOptions(ResolveScalarFunctionTypesInput &input) {
 		if (!allowed)
 			throw BinderException("%s: unknown option '%s'", name, key);
 		bool numeric = key == "dpi" || key == "rotate" || key == "opacity" || key == "start" || key == "psm" ||
-		               key == "oem" || key == "ocr_smooth";
-		bool boolean = key == "preprocess", map = key == "vars";
+		               key == "oem" || key == "ocr_smooth" || key == "first_page" || key == "last_page";
+		bool boolean = key == "preprocess" || key == "flatten" || key == "auto_ocr", map = key == "vars";
 		if (field.second.id() != LogicalTypeId::SQLNULL && (numeric   ? !field.second.IsNumeric()
 		                                                    : boolean ? field.second.id() != LogicalTypeId::BOOLEAN
 		                                                    : map     ? field.second.id() != LogicalTypeId::MAP
@@ -81,6 +117,10 @@ struct PdfFamilyOptions {
 		auto it = values.find(key);
 		return it == values.end() ? fallback : DoubleValue::Get(it->second.DefaultCastAs(LogicalType::DOUBLE));
 	}
+	bool Bool(const string &key, bool fallback) const {
+		auto it = values.find(key);
+		return it == values.end() ? fallback : BooleanValue::Get(it->second);
+	}
 	void Validate(const char *function, const std::initializer_list<const char *> &allowed) const {
 		for (auto &item : values) {
 			bool found = false;
@@ -125,7 +165,7 @@ static void PdfFamilyOcrImage(DataChunk &args, ExpressionState &state, Vector &r
 		o.tessdata_dir = opt.Text("tessdata_dir");
 		o.config = opt.Text("config");
 		if (opt.Has("preprocess"))
-			o.preprocess = BooleanValue::Get(opt.values.at("preprocess"));
+			o.preprocess = opt.Bool("preprocess", true);
 		if (opt.Has("vars"))
 			ParseStringMapValueStd(opt.values.at("vars"), o.vars, "ocr_image: vars");
 		if (o.psm < 0 || o.psm > 13)
@@ -214,6 +254,17 @@ static void PdfFamilyImageBarcodes(DataChunk &args, ExpressionState &state, Vect
 	}
 }
 
+static PdfOptions MarkdownOptions(const PdfFamilyOptions &opt) {
+	PdfOptions options;
+	options.function = "pdf_text";
+	options.password = opt.Text("password");
+	options.auto_ocr = opt.Bool("auto_ocr", false);
+	options.first_page = opt.Int("first_page", 1);
+	options.last_page = opt.Int("last_page", -1);
+	ValidatePageRange(options);
+	return options;
+}
+
 static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &result) {
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto &context = state.GetContext();
@@ -234,7 +285,7 @@ static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &resul
 			else if (f == "html" || f == "xml" || f == "json")
 				opt.Validate("pdf_text", {"format", "password"});
 			else if (f == "markdown")
-				opt.Validate("pdf_text", {"format"});
+				opt.Validate("pdf_text", {"format", "password", "first_page", "last_page", "auto_ocr"});
 			else
 				throw InvalidInputException("pdf_text: unknown format '%s'", f);
 		}
@@ -246,12 +297,6 @@ static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &resul
 		auto value = StringValue::Get(input);
 		if (!blob)
 			PdfCheckAccess(context, value);
-		if (format == "markdown") {
-			if (blob)
-				throw InvalidInputException("pdf_text: markdown requires a path");
-			result.SetValue(row, Value(DocToMarkdown(context, value)));
-			continue;
-		}
 		string bytes;
 		if (blob)
 			bytes = value;
@@ -265,10 +310,14 @@ static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &resul
 			}
 			continue;
 		}
-		auto doc = LoadDoc(bytes, opt.Text("password"), blob ? "<blob>" : value);
-		string output = format == "text"   ? DocToText(*doc, opt.Text("layout", "auto"))
-		                : format == "html" ? DocToHtml(*doc)
-		                                   : DocToXml(*doc);
+		if (format == "markdown") {
+			result.SetValue(row, Value(DocToMarkdown(context, bytes, blob ? "<blob>" : value, MarkdownOptions(opt))));
+			continue;
+		}
+		auto doc = LoadDoc("pdf_text", bytes, opt.Text("password"), blob ? "<blob>" : value);
+		string output = format == "text"   ? DocToText(doc, opt.Text("layout", "auto"))
+		                : format == "html" ? DocToHtml(doc)
+		                                   : DocToXml(doc);
 		result.SetValue(row, Value(output));
 	}
 }
@@ -317,7 +366,7 @@ static void PdfFamilyRender(DataChunk &args, ExpressionState &state, Vector &res
 			bytes = value;
 		else
 			ReadAllBytes(context, value, bytes);
-		auto doc = LoadDoc(bytes, "", blob ? "<blob>" : value);
+		auto doc = LoadDoc("pdf_render", bytes, "", blob ? "<blob>" : value);
 		auto page_no = IntegerValue::Get(page), dpi = opt.Int("dpi", 150);
 		auto output = format == "png" ? DocToPng(*doc, page_no, dpi) : DocToSvg(*doc, page_no, dpi);
 		result.SetValue(row, Value::BLOB(const_data_ptr_cast(output.data()), output.size()));
@@ -472,13 +521,59 @@ static void PdfFamilyRewrite(DataChunk &args, ExpressionState &state, Vector &re
 	}
 }
 
-static void RegisterPdfFamilyScalars(PdfLoader &loader) {
+// Field names and values as text; NULL is empty, which clears the field.
+static std::vector<pdf_qpdf::FormValue> PdfFormValues(const Value &fields) {
+	std::vector<pdf_qpdf::FormValue> result;
+	auto add = [&](const string &name, const Value &value) {
+		result.push_back(
+		    {name, value.IsNull() ? string() : StringValue::Get(value.DefaultCastAs(LogicalType::VARCHAR))});
+	};
+	if (fields.type().id() == LogicalTypeId::MAP) {
+		for (auto &entry : MapValue::GetChildren(fields)) {
+			auto &pair = StructValue::GetChildren(entry);
+			add(StringValue::Get(pair[0]), pair[1]);
+		}
+		return result;
+	}
+	auto &types = StructType::GetChildTypes(fields.type());
+	auto &values = StructValue::GetChildren(fields);
+	for (idx_t i = 0; i < types.size(); i++)
+		add(types[i].first.GetIdentifierName(), values[i]);
+	return result;
+}
+
+static void PdfFamilyFillForm(DataChunk &args, ExpressionState &state, Vector &result) {
+	PdfCheckPairArgs(state.GetContext(), args);
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	for (idx_t row = 0; row < args.size(); row++) {
+		state.GetContext().BlockingInterruptCheck();
+		auto input = args.GetValue(0, row), output = args.GetValue(1, row), fields = args.GetValue(2, row);
+		if (input.IsNull() || output.IsNull() || fields.IsNull() ||
+		    (args.ColumnCount() > 3 && args.GetValue(3, row).IsNull())) {
+			FlatVector::SetNull(result, row, true);
+			continue;
+		}
+		PdfFamilyOptions opt =
+		    args.ColumnCount() > 3 ? PdfFamilyOptions(args.GetValue(3, row), "pdf_fill_form") : PdfFamilyOptions();
+		if (opt.HasNull()) {
+			FlatVector::SetNull(result, row, true);
+			continue;
+		}
+		string in = StringValue::Get(input), out = StringValue::Get(output);
+		auto flatten = opt.Has("flatten") && BooleanValue::Get(opt.values.at("flatten"));
+		result.SetValue(row, Value(PdfStagedOperation("pdf_fill_form", in, out, [&](const string &path) {
+			                pdf_qpdf::FillForm(in, path, PdfFormValues(fields), flatten, opt.Text("password"));
+		                })));
+	}
+}
+
+void RegisterScalarFamilies(PdfRegistry &registry) {
 	ScalarFunctionSet image_ocr("ocr_image");
 	image_ocr.AddFunction(ScalarFunction({LogicalType::BLOB}, LogicalType::VARCHAR, PdfFamilyOcrImage));
 	ScalarFunction image_ocr_options({LogicalType::BLOB, LogicalType::ANY}, LogicalType::VARCHAR, PdfFamilyOcrImage);
 	image_ocr_options.SetResolveTypesCallback(PdfFamilyResolveOptions);
 	image_ocr.AddFunction(std::move(image_ocr_options));
-	loader.RegisterFunction(std::move(image_ocr));
+	registry.RegisterFunction(std::move(image_ocr));
 	ScalarFunctionSet image_barcodes("image_barcodes");
 	image_barcodes.AddFunction(
 	    ScalarFunction({LogicalType::BLOB}, LogicalType::LIST(ImageBarcodeType()), PdfFamilyImageBarcodes));
@@ -486,7 +581,7 @@ static void RegisterPdfFamilyScalars(PdfLoader &loader) {
 	                                      PdfFamilyImageBarcodes);
 	image_barcodes_options.SetResolveTypesCallback(PdfFamilyResolveOptions);
 	image_barcodes.AddFunction(std::move(image_barcodes_options));
-	loader.RegisterFunction(std::move(image_barcodes));
+	registry.RegisterFunction(std::move(image_barcodes));
 	ScalarFunctionSet text_set("pdf_text"), render_set("pdf_render");
 	for (auto input : {LogicalType::VARCHAR, LogicalType::BLOB}) {
 		text_set.AddFunction(ScalarFunction({input}, LogicalType::VARCHAR, PdfFamilyText));
@@ -505,15 +600,15 @@ static void RegisterPdfFamilyScalars(PdfLoader &loader) {
 		if (f.GetSignature().GetParameterCount() == 3)
 			f.SetResolveTypesCallback(PdfFamilyResolveOptions);
 	});
-	loader.RegisterFunction(std::move(text_set));
+	registry.RegisterFunction(std::move(text_set));
 	ScalarFunctionSet legacy_text("pdf_to_text");
 	for (auto input : {LogicalType::VARCHAR, LogicalType::BLOB}) {
 		legacy_text.AddFunction(ScalarFunction({input}, LogicalType::VARCHAR, PdfLegacyText));
 		legacy_text.AddFunction(ScalarFunction({input, LogicalType::VARCHAR}, LogicalType::VARCHAR, PdfLegacyText));
 	}
 	legacy_text.ApplyToFunctions([](ScalarFunction &f) { f.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY); });
-	loader.RegisterFunction(std::move(legacy_text));
-	loader.RegisterFunction(std::move(render_set));
+	registry.RegisterFunction(std::move(legacy_text));
+	registry.RegisterFunction(std::move(render_set));
 	ScalarFunctionSet pages("pdf_pages");
 	pages.AddFunction(ScalarFunction({LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                                 LogicalType::VARCHAR, PdfFamilyPages));
@@ -529,15 +624,31 @@ static void RegisterPdfFamilyScalars(PdfLoader &loader) {
 		if (f.GetSignature().GetParameterCount() == 4)
 			f.SetResolveTypesCallback(PdfFamilyResolveOptions);
 	});
-	loader.RegisterFunction(std::move(pages));
+	registry.RegisterFunction(std::move(pages));
 	ScalarFunction stamp("pdf_stamp", {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::ANY},
 	                     LogicalType::VARCHAR, PdfFamilyStamp);
 	stamp.SetVolatile();
 	stamp.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	loader.RegisterFunction(std::move(stamp));
+	registry.RegisterFunction(std::move(stamp));
+	ScalarFunctionSet fill_form("pdf_fill_form");
+	ScalarFunction fill({LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::ANY}, LogicalType::VARCHAR,
+	                    PdfFamilyFillForm);
+	fill.SetResolveTypesCallback(PdfFillFormResolveFields);
+	fill_form.AddFunction(std::move(fill));
+	ScalarFunction fill_options({LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::ANY, LogicalType::ANY},
+	                            LogicalType::VARCHAR, PdfFamilyFillForm);
+	fill_options.SetResolveTypesCallback([](ResolveScalarFunctionTypesInput &input) {
+		PdfFillFormResolveFields(input);
+		PdfFamilyResolveOptions(input);
+	});
+	fill_form.AddFunction(std::move(fill_options));
+	registry.RegisterVolatile(std::move(fill_form));
 	ScalarFunction rewrite("pdf_rewrite", {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::ANY},
 	                       LogicalType::VARCHAR, PdfFamilyRewrite);
 	rewrite.SetVolatile();
 	rewrite.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	loader.RegisterFunction(std::move(rewrite));
+	registry.RegisterFunction(std::move(rewrite));
 }
+
+} // namespace pdf
+} // namespace duckdb

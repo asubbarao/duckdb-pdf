@@ -1,0 +1,11 @@
+# name: test/sql/ocr_grey_scan.test
+# description: OCR reads the grey picture, so thin strokes of a low-resolution scan survive
+# group: [sql]
+
+require pdf
+
+# Made black and white first, this scan read "tavel ... of the fis" and "af" for "affiliates".
+query I
+SELECT replace(text, chr(10), ' ') FROM read_pdf('test/data/grey_scan.pdf', ocr_dpi := 150);
+----
+Travel and other unallowable costs of the fiscal year according to the analysis of income for all affiliates. The office differs in 25 of 40 filings, requiring an independent review of the 2011 total for the state.

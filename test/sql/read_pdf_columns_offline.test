@@ -190,3 +190,19 @@ FROM read_pdf('test/data/single_column_loss_run.pdf', grain := 'line')
 WHERE starts_with(text, 'POL D3501') AND contains(text, ' $0 $1,135 $0 $0 $') AND ends_with(text, ',318');
 ----
 true
+
+# columns 10 pt apart, and three of them: each is read to its end
+query III
+SELECT page, line, text FROM read_pdf('test/data/close_columns.pdf', grain := 'line')
+WHERE line % 24 < 2 ORDER BY page, line;
+----
+1	1	the left river runs down to the wide and open sea near here
+1	24	the left river runs down to the wide and open sea near here
+1	25	the right river runs down to the wide and open sea near here
+1	48	the right river runs down to the wide and open sea near here
+2	1	the left river runs down to the sea
+2	24	the left river runs down to the sea
+2	25	the middle river runs down to the sea
+2	48	the middle river runs down to the sea
+2	49	the right river runs down to the sea
+2	72	the right river runs down to the sea

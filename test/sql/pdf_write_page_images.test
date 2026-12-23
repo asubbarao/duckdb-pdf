@@ -95,12 +95,12 @@ SELECT * FROM pdf_render('test/data/hello.pdf', output_dir := '__TEST_DIR__/bad_
 ----
 dpi must be between
 
-# ── empty out_dir rejected ───────────────────────────────────────────────────
+# ── empty output_dir rejected ───────────────────────────────────────────────────
 
 statement error
 SELECT * FROM pdf_render('test/data/hello.pdf', output_dir := '');
 ----
-out_dir must not be empty
+pdf_render: output_dir must not be empty
 
 # ── overwrite is silent (second write succeeds, still valid PNG) ─────────────
 

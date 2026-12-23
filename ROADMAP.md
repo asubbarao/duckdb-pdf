@@ -1,79 +1,128 @@
 # Roadmap
 
-This file describes the current source branch, not a published release.
-See [README.md](README.md) for the callable API and migration contracts.
+What this extension should do next, in order, with the measurement or the reason
+behind each item. Update an item's row in the pull request that changes it.
+Rejected ideas stay in "Not doing" with the reason, so nobody has to rediscover
+them. [README.md](README.md) describes what the extension does today.
 
-## Implemented: 48 to 19 public names
+Status: **done**, **open** (in an open pull request), **next**, **planned**,
+**waiting** (on something named in the row).
 
-The previous four-name cleanup (52 to 48) is the base of this change.
-The broader consolidation now exposes 19 names without retired aliases:
+## Where it stands
 
-| Family | Selection |
+Measured 2026-12-23 with S1 to S5, A1 to A4 and T1 to T3 in place, on a 4-core cloud machine. The scripts
+are in `bench/` and print these lines again.
+
+Text of the 117-page GeoTopo book, native text only. Times are the median of 100
+runs, except pdftotext (20), pypdf and pdfplumber (5). Accuracy is the share of
+characters that match the hand-corrected text from
+[py-pdf/benchmarks](https://github.com/py-pdf/benchmarks).
+
+| Tool | Median time | Accuracy |
+|---|---:|---:|
+| duckdb-pdf, 4 threads | 0.15 s (0.73 s before) | 0.961 (0.901 before) |
+| pypdfium2 | 0.18 s | 0.967 |
+| PyMuPDF | 0.20 s | 0.955 |
+| duckdb-pdf, 1 thread | 0.43 s (2.76 s before) | 0.961 |
+| pdftotext | 0.78 s | 0.921 |
+| pypdf | 1.80 s | 0.952 |
+| pdfplumber | 11.03 s | 0.755 |
+
+Lines, elements and chunks went from 2.8 s to 0.2 s on 4 threads, since they used
+only one before.
+
+Tables of the ICDAR 2013 competition set (67 government PDFs, cell-adjacency
+score, mean over documents):
+
+| Tool | Precision | Recall | F1 | Time |
+|---|---:|---:|---:|---:|
+| duckdb-pdf | 0.944 (0.652 before) | 0.952 (0.621 before) | 0.948 (0.637 before) | 0.3 s |
+| PyMuPDF | 0.761 | 0.673 | 0.715 | 96.0 s |
+| Camelot, stream | 0.519 | 0.800 | 0.630 | 15.9 s |
+| pdfplumber | 0.609 | 0.563 | 0.585 | 30.5 s |
+| Camelot, lattice | 0.593 | 0.554 | 0.573 | 81.9 s |
+
+On the 27 EU documents, which nobody tuned against, F1 is 0.985; on the 40 US
+documents used for development it is 0.924.
+
+So duckdb-pdf leads on table accuracy and on speed. On plain text it passes PyMuPDF
+and pypdf, and pypdfium2 is 0.006 ahead. About one in fifteen characters still counted
+as wrong are signs we read correctly and the reference text does not: it has `6=` for
+≠ and `7→` for ↦. The rest is mostly spacing inside formulas.
+
+## 1. Fixes that were finished but never merged
+
+| ID | Item | Status |
+|---|---|---|
+| F1 | `write_pdf` breaks a word that is wider than the line instead of running off the page | done |
+| F2 | `write_pdf` and `pdf_stamp` refuse NUL and control characters instead of silently cutting the text there | done |
+| F3 | `write_pdf` refuses a header or footer that is wider than the page instead of running it off the edge | done |
+| F4 | A page turned by 90, 180 or 270 degrees reads the same as upright, at every grain | done |
+| F5 | Benchmarks for text and tables against the Python tools, in `bench/` | done |
+
+## 2. Speed
+
+| ID | Item | Why | Status |
+|---|---|---|---|
+| S1 | One page reader of our own on Poppler's private API that returns the words and their fonts from a single pass | More than half of the time on GeoTopo was spent decompressing. `text_list` with fonts builds every font of a page twice, and Poppler rebuilds each embedded font on every page. Ruling lines join this pass with T1 | done |
+| S2 | Decompress each embedded font once per document | Same profile; the second half of the same cost | done |
+| S3 | Read words, lines, elements, chunks and tables on all threads, with rows in document order | Only the page grain used more than one thread, and it returned pages out of order. The others held one global lock, even across files | done |
+| S4 | Do only the work the query asks for | Page labels were parsed with qpdf, a second parse of the whole file under a lock, even when `label` was not selected | done |
+| S5 | Remove the quadratic parts of the layout engine | Column detection tried every pair of edges against every word, and the line sort recomputed its key in every comparison | done |
+
+## 3. Accuracy
+
+| ID | Item | Why | Status |
+|---|---|---|---|
+| A1 | Do not insert a space where the PDF has none | 2,900 of the 14,200 wrong characters on GeoTopo are spaces inside `x1` or `R2`, set as subscripts | open (accuracy 0.901 to 0.937 with A2) |
+| A2 | Keep two lines apart when a superscript stretches the first | Words of the next line are read into the middle of the line above | done |
+| A3 | Read columns that stand close together, and three of them, one by one | LaTeX sets two columns 10 pt apart, which was too narrow to count; the lines of both were read as one | done |
+| A4 | Read signs, formulas and wrapped cells the way they were typed | TeX fonts name their signs in a way Poppler does not know, so a prime came out as `0`. The parts of a fraction, or the two lines of a table cell, were lines of their own before and after the text beside them | open (accuracy 0.937 to 0.961) |
+| A5 | Read a short page from its text, not by OCR | Any page of fewer than ten words went to OCR, which took up to seconds and could replace right text with wrong: `ééé` became `Ms.`. Now OCR needs a picture, a drawing or letters that the font does not name | done |
+| T1 | Read ruling lines the way they are painted | The current reader ignores saved graphics states, form XObjects, the crop box and page rotation, and counts clip paths as lines | done |
+| T2 | One grid per table, not per page | All rules on a page are pooled, so two ruled tables on one page break each other | done |
+| T3 | Keep merged cells whole, and split rows and columns that the page leaves unruled | Common in government tables; costs both precision and recall. A merged cell stands in its first column and the others are empty, as in the Python tools | done |
+| T4 | Use horizontal-only rules to find where a table starts and ends | Journal-style tables have no vertical lines: headings over groups of columns were lost, and notes or prose beside the table got in. Labels of two lines beside one line of values, and labels left outside the ruled values, are read too. F1 0.924 to 0.948; on 237 other PDFs it finds 358 tables where it found 356 | done |
+| T5 | Do not read the axis labels of a chart beside prose as a table | The largest source of false cells left in the competition set | planned |
+
+US documents are the development set for table work and EU documents are held
+back, so a gain has to show on files nobody tuned against.
+
+## 4. Smaller and simpler code
+
+| ID | Item | Why | Status |
+|---|---|---|---|
+| R1 | Split `src/pdf_extension.cpp` into modules | 11,600 lines in one file; any edit recompiled all of it | done |
+| R2 | One page scan for every text grain (`src/page_scan.cpp`) | Each grain had its own copy of the open, scan and state code | done |
+| R3 | One word type | The same box exists as six structs, converted field by field | planned |
+| R4 | Markdown from the shared layout and table code | It is a separate 430-line engine that takes no BLOB, password or page range | open (five-word runs in order 0.736 to 0.875, table F1 0.480 to 0.920; pymupdf4llm 0.808 and 0.899) |
+| R5 | Remove stale files and names | `pr.md` described a merged pull request and is gone; some errors still name retired functions | done |
+| R6 | Build without downloading from gitlab.freedesktop.org | Poppler and FreeType come from there, and it answers 429 (too many requests) to GitHub's machines now and then, which fails a build that has nothing wrong | planned |
+
+## 5. Features
+
+| ID | Item | Why | Status |
+|---|---|---|---|
+| N1 | `COPY ... TO 'x.pdf' (FORMAT pdf, LAYOUT 'table')`: a query result as a typeset PDF table | [Issue 19](https://github.com/asubbarao/duckdb-pdf/issues/19) asked for `write_pdf_table`; `COPY` already takes any query, so it needed a layout and not a new name | done |
+| N2 | Markdown for BLOBs, passwords and page ranges | Every other text format has them | done |
+| N3 | `pdf_fill_form`: fill form fields, and flatten them | They could be read but not written | done |
+| N4 | Redact by removing text from the page instead of replacing the page with a picture | Keeps the rest of the page searchable and sharp | done: `pdf_redact(..., method := 'text')`. Of 583 pages of 200 sample PDFs, one random word each, 539 stay text and 44 become pictures; PyMuPDF finds nothing left under a box |
+| N5 | PDF/A checks beyond reading the claimed level | `pdf_check`: every rule of levels 1b, 2b, 2u, 3b and 3u that the public test files cover. 704 good files give no rows, 1,174 broken ones all do (`bench/pdfa.py`); 78 of the 85 files that were kept for last were right at first. Tags (level A) and PDF/A-4 are not checked | open |
+| N6 | OCR benchmark, and better OCR | `bench/ocr.py`: 22 pages drawn as scans, share of words found. At 300 dpi 98.7% became 99.0% (pytesseract 98.1%), at 200 dpi 97.4% became 98.6% (98.0%), at 150 dpi 91.6% became 97.0%. Tesseract now gets the grey picture with clean paper, not a black-and-white one, which costs 10% more time | done |
+| N7 | Apple Vision OCR loses the end of the last word on a line | [Issue 47](https://github.com/asubbarao/duckdb-pdf/issues/47). Not reproduced in 120 test pages on macOS 15.6.1, whose Vision has no Polish; the reported letters look Polish, so a newer model may be the cause. A repair exists and mends the damage when it is put in by hand. It waits for a page that fails | waiting on a failing page |
+| N8 | PDFium as an optional, permissively licensed backend | [Issue 46](https://github.com/asubbarao/duckdb-pdf/issues/46). Also the fastest and most accurate text above. A second engine doubles what must be tested, so S1 and A1 come first | planned |
+
+## Not doing
+
+| Idea | Why not |
 |---|---|
-| `read_pdf` | grain: page, line, element, table, chunk |
-| `read_pdf_words` | positioned words |
-| `pdf_info` | detail: basic or qpdf |
-| `pdf_objects` | kind: outline, structure, destinations, fonts, form_fields, annotations, attachments, images, signatures, revisions, pages |
-| `pdf_text` | scalar options format: text, markdown, html, xml, json |
-| `pdf_render` | scalar and table forms; png/svg, in memory or page-image export |
-| `pdf_merge` | concatenate documents |
-| `pdf_pages` | extract/reorder, rotate a complete document, or rotate extracted pages |
-| `pdf_split` | mode: page or blank |
-| `pdf_stamp` | scalar options mode: watermark or bates |
-| `pdf_rewrite` | scalar options mode: compress, repair, encrypt, decrypt |
-| `pdf_redact` | constant-input raster redaction |
-| `pdf_redact_lateral` | per-row raster redaction |
-| `pdf_sign` | detached CMS signing |
-| `write_pdf` | native text-to-PDF |
-| `to_pdf` | LibreOffice conversion |
-| `ocr_image` | scalar per-row OCR and table output with confidence |
-| `pdf_ocr` | persist searchable OCR layers |
-| `poppler_version` | runtime version |
+| Machine-learned layout or entity extraction | Needs a model download and a runtime; DuckDB has other extensions for that |
+| Aliases for retired function names | They were removed on purpose; the README has the migration table |
+| A Rust rewrite of hot paths | The time is spent decompressing and re-reading fonts, which is work to avoid and not work to translate |
+| A separate OCR extension | Two binaries would each carry Tesseract and its English model |
+| Announcing source changes as released | A change counts as released only once the community build carries it |
 
-Since then, Apple Vision became a second OCR backend on macOS
-(`ocr_backend := 'vision'`), and `image_barcodes` (Vision barcode and QR
-detection) brought the public names to 20.
+## Done
 
-This corrects omissions in the earlier 19-family sketch: tagged structure and
-persisted OCR remain available. It does not add the proposed sniff_pdf or
-pdf_help helpers. Existing catalog descriptions, parameter names and examples
-provide discoverable help without another public registration.
-
-Table selectors choose schemas at bind time and dispatch directly to the native
-reader callbacks, retaining projection, file scheduling and page bounds.
-Unsupported options are rejected for the selected mode. Scalar STRUCT options
-are checked for valid names and types; transform side effects remain volatile
-and outputs are staged atomically.
-
-Scalar pdf_render returns encoded BLOB bytes for both formats; SVG callers use
-decode for VARCHAR. The table form streams PNG BLOBs or SVG strings and can
-export either format to disk. Scalar ocr_image preserves row-wise image OCR;
-its table counterpart retains confidence reporting. Whole-document rotation is
-separate from page extraction within pdf_pages, so rotating does not discard
-the document catalog, metadata or bookmarks.
-
-The earlier column-normalization sketch is not bundled into these removals:
-existing per-grain schemas remain explicit in the README, including file versus
-filename, page versus page_number, and object-specific bbox column spellings.
-The existing read_pdf page/text and first_page/last_page contract stays intact.
-The scalar path/BLOB text contract moves to pdf_text.
-
-## Planned
-
-- **Content-stream redaction**: remove selected text/vector operators while
-  retaining unaffected vector content. Current redaction replaces affected
-  pages with rasters and removes their underlying text.
-- **PDF/A validation**: validate conformance beyond reading pdfaid metadata.
-- **Table PDF authoring**: typeset a query result as a multi-column PDF table.
-- **Standalone OCR extension**: factor generic image OCR after the surface
-  stabilizes.
-- **Shared document open for mixed output**: avoid reopening a document when a
-  caller needs page images and text grains together. Text grains already share
-  the word-walk implementation where appropriate.
-
-## Non-goals
-
-- ML document understanding, semantic layout models and entity extraction.
-- Reliable merged-cell or complex borderless-table reconstruction.
-- Deprecation aliases that keep retired public function names alive.
-- Claiming source changes are available in community binaries before release.
+- 48 public functions became 20 (`README.md`, Migration from 48 names).
+- Apple Vision as a second OCR backend and `image_barcodes` on macOS.

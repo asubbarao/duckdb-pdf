@@ -30,7 +30,7 @@ include_directories(src/include)
 # GLOB *.a later will auto-include libhpdf.a (and its libpng.a etc). * local
 # POSIX (brew): we seed common paths (homebrew on arm64/x86, macports, etc). The
 # include_directories below ensures headers are found for the compile of
-# pdf_extension.cpp.
+# write_pdf.cpp.
 find_path(
   HPDF_INCLUDE_DIR
   NAMES hpdf.h
@@ -49,11 +49,12 @@ else()
   endif()
 endif()
 
-# pdf_extension.cpp — DuckDB + poppler (no tesseract/leptonica/qpdf headers).
-# ocr_ops.cpp       — tesseract + leptonica only (no duckdb/poppler/qpdf).
-# qpdf_ops.cpp      — qpdf only, forced C++17 (see below). base14_font_data.cpp
-# — generated: embedded URW base-14 OTFs for poppler. tessdata_embed.cpp  —
-# generated: eng.traineddata (tessdata_fast) for zero-host OCR.
+# the other sources — DuckDB + poppler-cpp (no tesseract/leptonica/qpdf
+# headers). ocr_ops.cpp       — tesseract + leptonica only (no
+# duckdb/poppler/qpdf). qpdf_ops.cpp      — qpdf only, forced C++17 (see below).
+# base14_font_data.cpp — generated: embedded URW base-14 OTFs for poppler.
+# tessdata_embed.cpp  — generated: eng.traineddata (tessdata_fast) for zero-host
+# OCR.
 #
 # Community-extensions ship a single .duckdb_extension binary (no companion data
 # files). Fonts are compiled in and registered via GlobalParams::addFontFile so
@@ -104,10 +105,68 @@ add_custom_command(
   VERBATIM)
 set(EXTENSION_SOURCES
     src/pdf_extension.cpp
+    src/registry.cpp
+    src/native_reader.cpp
+    src/pdf_common.cpp
+    src/pdf_input.cpp
+    src/pdf_output.cpp
+    src/pdf_options.cpp
+    src/pdf_layout.cpp
+    src/pdf_ruled_tables.cpp
+    src/pdf_table_grid.cpp
+    src/pdf_page_ocr.cpp
+    src/read_pages.cpp
+    src/read_words.cpp
+    src/read_lines.cpp
+    src/pdf_elements.cpp
+    src/read_elements.cpp
+    src/read_chunks.cpp
+    src/read_tables.cpp
+    src/inspect_document.cpp
+    src/inspect_objects.cpp
+    src/inspect_revisions.cpp
+    src/signatures.cpp
+    src/export_text.cpp
+    src/export_markdown.cpp
+    src/render_pages.cpp
+    src/ocr_image.cpp
+    src/to_pdf.cpp
+    src/haru_document.cpp
+    src/write_pdf.cpp
+    src/write_pdf_table.cpp
+    src/copy_pdf.cpp
+    src/document_ops.cpp
+    src/split_pdf.cpp
+    src/searchable_ocr.cpp
+    src/redact.cpp
+    src/scalar_families.cpp
     src/ocr_ops.cpp
     src/ocr_renderer.cpp
     src/qpdf_ops.cpp
+    src/qpdf_forms.cpp
     src/poppler_private_ops.cpp
+    src/glyph_names.cpp
+    src/content_redactor.cpp
+    src/page_drawing.cpp
+    src/page_reader.cpp
+    src/qpdf_redact.cpp
+    src/check_pdf.cpp
+    src/pdfa_check.cpp
+    src/pdfa_color.cpp
+    src/pdfa_document.cpp
+    src/pdfa_file_structure.cpp
+    src/pdfa_font.cpp
+    src/pdfa_fonts.cpp
+    src/pdfa_glyph_list.cpp
+    src/pdfa_lexer.cpp
+    src/pdfa_limits.cpp
+    src/pdfa_metadata.cpp
+    src/pdfa_objects.cpp
+    src/pdfa_pages.cpp
+    src/pdfa_xmp.cpp
+    src/pdfa_xmp_schemas.cpp
+    src/redact_text.cpp
+    src/page_scan.cpp
     ${BASE14_FONT_GEN}
     ${TESSDATA_GEN})
 
@@ -146,23 +205,41 @@ endif()
 set_source_files_properties(${BASE14_FONT_GEN} PROPERTIES GENERATED TRUE)
 set_source_files_properties(${TESSDATA_GEN} PROPERTIES GENERATED TRUE)
 
-# C++ isolation (NOT on pdf_extension.cpp — ODR with C++11 libduckdb_static):
-# qpdf_ops.cpp — qpdf headers need C++17 (string_view). ocr_renderer.cpp —
-# Tesseract's renderer.h needs C++14 (deduced return type).
-# poppler_private_ops.cpp + base14_font_data.cpp — GlobalParams.h / Error.h from
-# poppler private-api now need C++20 (std::span, string::starts_with /
-# ends_with). C++17 is not enough on current vcpkg poppler. C++11 still cannot
-# parse them; private-api feature installs the headers. Per-source
-# COMPILE_OPTIONS (not target CXX_STANDARD).
+# C++ isolation (NOT on the DuckDB-facing sources — ODR with C++11
+# libduckdb_static): qpdf_*.cpp + content_redactor.cpp — qpdf headers need C++17
+# (string_view). ocr_renderer.cpp — Tesseract's renderer.h needs C++14 (deduced
+# return type). poppler_private_ops.cpp + page_reader.cpp + page_drawing.cpp +
+# base14_font_data.cpp — GlobalParams.h / Error.h from poppler private-api now
+# need C++20 (std::span, string::starts_with / ends_with). C++17 is not enough
+# on current vcpkg poppler. C++11 still cannot parse them; private-api feature
+# installs the headers. Per-source COMPILE_OPTIONS (not target CXX_STANDARD).
 set(_PDF_CXX17 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++17,-std=c++17>")
 set(_PDF_CXX14 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++14,-std=c++14>")
 set(_PDF_CXX20 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++20,-std=c++20>")
-set_source_files_properties(src/qpdf_ops.cpp PROPERTIES COMPILE_OPTIONS
-                                                        "${_PDF_CXX17}")
+set_source_files_properties(
+  src/qpdf_ops.cpp
+  src/qpdf_forms.cpp
+  src/qpdf_redact.cpp
+  src/content_redactor.cpp
+  src/pdfa_check.cpp
+  src/pdfa_color.cpp
+  src/pdfa_document.cpp
+  src/pdfa_file_structure.cpp
+  src/pdfa_font.cpp
+  src/pdfa_fonts.cpp
+  src/pdfa_lexer.cpp
+  src/pdfa_limits.cpp
+  src/pdfa_metadata.cpp
+  src/pdfa_objects.cpp
+  src/pdfa_pages.cpp
+  src/pdfa_xmp.cpp
+  src/pdfa_xmp_schemas.cpp
+  PROPERTIES COMPILE_OPTIONS "${_PDF_CXX17}")
 set_source_files_properties(src/ocr_renderer.cpp PROPERTIES COMPILE_OPTIONS
                                                             "${_PDF_CXX14}")
-set_source_files_properties(src/poppler_private_ops.cpp
-                            PROPERTIES COMPILE_OPTIONS "${_PDF_CXX20}")
+set_source_files_properties(
+  src/poppler_private_ops.cpp src/page_reader.cpp src/page_drawing.cpp
+  src/pdfa_glyph_list.cpp PROPERTIES COMPILE_OPTIONS "${_PDF_CXX20}")
 set_source_files_properties(${BASE14_FONT_GEN} PROPERTIES COMPILE_OPTIONS
                                                           "${_PDF_CXX20}")
 
@@ -501,6 +578,23 @@ else()
 
   target_link_libraries(${EXTENSION_NAME} ${WIN_PDF_LIBS})
   target_link_libraries(${LOADABLE_EXTENSION_NAME} ${WIN_PDF_LIBS})
+endif()
+
+# FreeType and libxml2 for pdf_check. The static builds have both already, below
+# poppler and tesseract, and link them with every other archive.
+find_path(PDF_LIBXML2_INCLUDE_DIR libxml/parser.h PATH_SUFFIXES libxml2
+                                                                REQUIRED)
+find_path(PDF_FREETYPE_INCLUDE_DIR ft2build.h PATH_SUFFIXES freetype2 REQUIRED)
+include_directories(${PDF_LIBXML2_INCLUDE_DIR} ${PDF_FREETYPE_INCLUDE_DIR})
+if(VCPKG_TOOLCHAIN OR WIN32)
+  add_compile_definitions(LIBXML_STATIC)
+else()
+  find_library(PDF_LIBXML2_LIBRARY xml2 REQUIRED)
+  find_library(PDF_FREETYPE_LIBRARY freetype REQUIRED)
+  target_link_libraries(${EXTENSION_NAME} ${PDF_LIBXML2_LIBRARY}
+                        ${PDF_FREETYPE_LIBRARY})
+  target_link_libraries(${LOADABLE_EXTENSION_NAME} ${PDF_LIBXML2_LIBRARY}
+                        ${PDF_FREETYPE_LIBRARY})
 endif()
 
 install(

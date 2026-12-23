@@ -9,11 +9,12 @@
 // archive AND implicitly-inline definitions in a C++17 TU — `ld` then fails
 // with "multiple definition of duckdb::FileFlags::FILE_FLAGS_READ".
 //
-// The fix: qpdf_ops.cpp is the ONLY C++17 TU (pinned in CMakeLists.txt) and
-// includes qpdf + the standard library ONLY — no duckdb headers, no poppler.
+// The fix: qpdf_ops.cpp and qpdf_forms.cpp are the C++17 TUs (pinned in
+// CMakeLists.txt) and include qpdf + the standard library ONLY — no duckdb
+// headers, no poppler.
 // This header is the boundary: plain std types in, plain std types out, no
-// qpdf types, no duckdb types. pdf_extension.cpp compiles at DuckDB's own
-// standard and never sees a qpdf header.
+// qpdf types, no duckdb types. The callers compile at DuckDB's own
+// standard and never see a qpdf header.
 //
 // Error contract: every function reports failure by throwing an exception
 // derived from std::exception (qpdf's own QPDFExc, or std::runtime_error);
@@ -31,9 +32,6 @@ namespace pdf_qpdf {
 // reads through DuckDB's filesystem, so every reader works on https:// and s3://
 // as well as local paths. Writers take paths, because qpdf streams the source
 // lazily into the output file it writes.
-
-// Reports whether the document catalog contains a /PageLabels entry.
-bool HasPageLabels(const std::string &pdf_bytes, const std::string &password);
 
 // Concatenates the inputs' pages in list order into `output`.
 // The caller validates that inputs exist and the output directory exists.
@@ -78,8 +76,8 @@ void Pages(const std::string &input, const std::string &output, const std::strin
 // Extracts each page range in `ranges` (1-based, inclusive [first, last])
 // into its own output PDF at <output_dir>/<stem>_doc<K>.pdf (K 1-based,
 // zero-padded to ranges.size()'s digit width); appends each written path to
-// `emitted`, in range order. Used by pdf_split_blank: the caller (poppler
-// side, pdf_extension.cpp) detects blank-page separators and computes the
+// `emitted`, in range order. Used by pdf_split(mode := 'blank'): the caller (poppler
+// side, split_pdf.cpp) detects blank-page separators and computes the
 // content-page ranges; this function only does the qpdf extraction, exactly
 // like Split above but for arbitrary multi-page ranges instead of one page
 // each. The caller validates input/output_dir and computes stem/ranges; an
@@ -99,6 +97,17 @@ struct FormField {
 	bool is_required = false;
 };
 std::vector<FormField> ReadFormFields(const std::string &pdf_bytes);
+
+// A value for a form field, as text: a state name, true or false for check boxes and radio groups. Empty clears it.
+struct FormValue {
+	std::string name; // fully qualified
+	std::string text; // UTF-8
+};
+
+// Writes a copy of `input` with the fields set and drawn. `flatten` turns every field into page content.
+// Throws for unknown names and invalid values, listing the valid ones, and for signed documents.
+void FillForm(const std::string &input, const std::string &output, const std::vector<FormValue> &values, bool flatten,
+              const std::string &password);
 
 // One entry per page annotation. `subtype` is qpdf's raw name ('/Link', ...);
 // uri is populated for Link annotations with an /A /URI action.
@@ -136,30 +145,6 @@ struct StructureElement {
 // One structure element in depth-first document order. Malformed or cyclic
 // descendants are skipped after the readable prefix has been collected.
 std::vector<StructureElement> ReadStructure(const std::string &pdf_bytes, const std::string &password);
-
-// One axis-aligned-ish ruled line segment collected from a page content stream,
-// used to recover lattice (bordered) tables. Endpoints are in PDF user space
-// (origin bottom-left) as produced by the content-stream path interpreter after
-// applying the CTM. `page_height` is that page's MediaBox height, carried so the
-// geometry consumer can flip horizontal rules into poppler's top-down text_list
-// coordinate space. All length filtering, axis classification, y-flipping, and
-// clustering into rule positions happen in the caller (pure geometry, no qpdf);
-// this struct is only the raw qpdf-collected boundary.
-struct RuledSegment {
-	int page = 0; // 1-based
-	double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-	double page_height = 0;
-};
-
-// Parse every page's content stream and return the axis-aligned stroke/rectangle
-// segments usable as table ruling lines, each tagged with its 1-based page and
-// that page's MediaBox height. The document is read from an in-memory byte
-// buffer so the caller keeps reading files through its own filesystem; an empty
-// `password` opens an unencrypted document. Best-effort per page: a page whose
-// content stream fails to parse contributes no segments rather than aborting the
-// whole document. A fundamental open failure (bad password / corrupt file) is
-// reported via the error contract (throws).
-std::vector<RuledSegment> ExtractRulingLines(const std::string &pdf_bytes, const std::string &password);
 
 // One entry per filled AcroForm /Sig field (empty/unsigned signature fields
 // are skipped). Detection metadata plus OpenSSL CMS verification of the
@@ -266,7 +251,26 @@ struct RedactGeometry {
 };
 std::vector<RedactGeometry> ReadRedactGeometry(const std::string &input, const std::string &password);
 
-// One output page for pdf_redact. When `redacted` is true, the page is REPLACED
+// A string a page draws, split into its glyphs, for taking some of them out.
+struct RedactedGlyph {
+	size_t bytes = 0;
+	double advance = 0.0; // the number that moves as far in a TJ array
+	bool is_removed = false;
+};
+struct RedactedString {
+	std::string bytes;
+	std::vector<RedactedGlyph> glyphs;
+};
+
+// A black box, in the page's own coordinates.
+struct RedactBar {
+	double x = 0, y = 0, w = 0, h = 0;
+};
+
+enum class RedactMethod { IMAGE, TEXT };
+
+// One output page for pdf_redact. With RedactMethod::TEXT the page stays as it is, less
+// the removed glyphs of `strings`, and `bars` are painted over it. With IMAGE, the page is REPLACED
 // by an image-only page whose sole content is a single DeviceRGB image XObject
 // (8 bits/component) drawn to fill a MediaBox of `media_w` x `media_h` points —
 // there is no text object left on the page, so text under the redaction boxes
@@ -276,11 +280,14 @@ std::vector<RedactGeometry> ReadRedactGeometry(const std::string &input, const s
 // metadata and interactive annotations are removed when any page is redacted.
 struct RebuiltPage {
 	bool redacted = false;
-	int width = 0;      // raster pixel width  (redacted pages only)
-	int height = 0;     // raster pixel height (redacted pages only)
-	double media_w = 0; // target MediaBox width in points  (redacted pages only)
-	double media_h = 0; // target MediaBox height in points (redacted pages only)
-	std::string rgb;    // width*height*3 packed RGB bytes  (redacted pages only)
+	RedactMethod method = RedactMethod::IMAGE;
+	std::vector<RedactedString> strings; // every string of the page, in drawing order (TEXT only)
+	std::vector<RedactBar> bars;         // (TEXT only)
+	int width = 0;                       // raster pixel width  (redacted pages only)
+	int height = 0;                      // raster pixel height (redacted pages only)
+	double media_w = 0;                  // target MediaBox width in points  (redacted pages only)
+	double media_h = 0;                  // target MediaBox height in points (redacted pages only)
+	std::string rgb;                     // width*height*3 packed RGB bytes  (redacted pages only)
 };
 
 // Compose `output` from `input`: every page flagged `redacted` in `pages` has its
@@ -289,9 +296,14 @@ struct RebuiltPage {
 // A fresh catalog omits document metadata, forms, annotations, and attachments. `pages.size()` MUST equal the input's
 // page count (the caller enforces this). `password` may be empty (unencrypted / owner-open). The caller validates paths
 // and that input != output; a bad password or unreadable file surfaces via the error contract (thrown std::exception).
-// Runs under QpdfMutex.
-void RebuildPagesAsImages(const std::string &input, const std::string &output, const std::vector<RebuiltPage> &pages,
-                          const std::string &password);
+// When a page cannot be redacted with TEXT, nothing is written, and all such pages are
+// returned with the reason. Runs under QpdfMutex.
+struct PageFailure {
+	size_t page = 0; // from 0
+	std::string reason;
+};
+std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std::string &output,
+                                            const std::vector<RebuiltPage> &pages, const std::string &password);
 
 //===--------------------------------------------------------------------===//
 // Structure / encryption / repair / JSON — high-value qpdf inspection surface

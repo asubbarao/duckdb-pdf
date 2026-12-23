@@ -44,15 +44,20 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "Inspect metadata, permissions and features (detail basic), or qpdf structural and encryption statistics (detail "
      "qpdf). Basic supports projection pushdown and ignore_errors.",
      "SELECT * FROM pdf_info('document.pdf', detail := 'basic');"},
+    {"pdf_check", "files",
+     "List what breaks PDF/A, the archive format (ISO 19005): one row per broken requirement, none for a file without "
+     "findings. Named parameter standard: pdfa (default, the level that the file says it has), pdfa-1b, pdfa-2b, "
+     "pdfa-2u, pdfa-3b or pdfa-3u.",
+     "SELECT * FROM pdf_check('document.pdf', standard := 'pdfa-2b');"},
     {"pdf_objects", "files",
      "Inspect typed PDF objects; kind is required: outline, structure, destinations, fonts, form_fields, annotations, "
      "attachments, images, signatures, revisions or pages. Each kind has its own schema. Signature verification checks "
      "integrity, not certificate trust.",
      "SELECT * FROM pdf_objects('document.pdf', kind := 'outline');"},
     {"pdf_text", "input,options",
-     "Convert a path or PDF BLOB to VARCHAR. Optional STRUCT: format text (default), markdown, html, xml or json; text "
-     "Text layout defaults to auto; accepted values are auto, reading, physical or raw. Password is supported except "
-     "for Markdown. Markdown requires a path.",
+     "Convert a path or PDF BLOB to VARCHAR. Optional STRUCT: format text (default), markdown, html, xml or json; "
+     "password. For text only: layout auto (default), reading, physical or raw. For markdown only: first_page, "
+     "last_page and auto_ocr (default false).",
      "SELECT pdf_text('document.pdf', {format: 'markdown'});"},
     {"pdf_render", "input,page,options",
      "Scalar: render one page to encoded PNG or SVG bytes (BLOB); optional STRUCT format defaults to png, dpi to 150. "
@@ -73,6 +78,13 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "Stamp a local PDF. STRUCT mode watermark requires text, optional opacity defaults to 0.30; mode bates requires "
      "prefix and start. Output is atomically published.",
      "SELECT pdf_stamp('document.pdf', 'marked.pdf', {mode: 'watermark', text: 'DRAFT'});"},
+    {"pdf_fill_form", "input,output,fields,options",
+     "Fill the form fields of a local PDF from a STRUCT or a MAP of field name to value, and draw the values so that "
+     "every viewer shows them. Check boxes take true, false or a state name; radio groups and choices take one of "
+     "their values; NULL clears a field. An unknown name or value raises an error that lists the valid ones. Optional "
+     "STRUCT: flatten (default false) turns the fields into page content, password opens an encrypted input. Values "
+     "print in WinAnsiEncoding (cp1252). List the fields with pdf_objects kind form_fields.",
+     "SELECT pdf_fill_form('form.pdf', 'filled.pdf', {name: 'Ada', subscribe: true});"},
     {"pdf_rewrite", "input,output,options",
      "Rewrite a local PDF. STRUCT mode is compress, repair, encrypt or decrypt. Encrypt/decrypt require password; "
      "encrypt optionally accepts owner_password. Repair optionally accepts password. Output is atomically published.",

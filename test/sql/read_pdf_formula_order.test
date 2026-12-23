@@ -1,0 +1,32 @@
+# name: test/sql/read_pdf_formula_order.test
+# description: Fractions, wrapped cells, TeX glyph names and short-lined columns (test/data/gen_formula_order.py)
+# group: [sql]
+
+require pdf
+
+# The text of the PDF itself is under test, so no query reads the page image.
+
+# What stands beside a fraction, a matrix or a wrapped cell stays one line with it, in
+# the order it was drawn. The signs have names only TeX's fonts use, and a slash drawn
+# across "=" makes one character with it.
+query I
+SELECT unnest(string_split(text, chr(10))) FROM read_pdf('test/data/formula_order.pdf', auto_ocr := false, last_page := 1);
+----
+g = a + b c + d holds
+M = p q r s
+Total number of students 154
+x′ ≠ y ↦ z
+1, ... , n
+
+query I
+SELECT contains(text, 'g = a + b c + d holds')
+FROM read_pdf('test/data/formula_order.pdf', auto_ocr := false, last_page := 1, grain := 'element') WHERE element_idx = 1;
+----
+true
+
+# Two columns nine points apart, each drawn from top to bottom.
+query II
+SELECT string_split(text, chr(10))[2], string_split(text, chr(10))[11]
+FROM read_pdf('test/data/formula_order.pdf', auto_ocr := false, first_page := 2);
+----
+A1 Torus of the first space, set to run on	B0 Basis of the second space, set to run on

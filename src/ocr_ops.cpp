@@ -93,7 +93,7 @@ PluginHandle LoadPlugin(const std::string &path) {
 #ifdef _WIN32
 	HMODULE lib = LoadLibraryA(path.c_str());
 	if (!lib) {
-		throw std::runtime_error("read_pdf OCR external: could not LoadLibrary '" + path + "'");
+		throw std::runtime_error("external OCR: could not LoadLibrary '" + path + "'");
 	}
 	auto recognize = reinterpret_cast<PluginRecognizeFn>(GetProcAddress(lib, "pdf_ocr_plugin_recognize"));
 	auto free_fn = reinterpret_cast<PluginFreeFn>(GetProcAddress(lib, "pdf_ocr_plugin_free"));
@@ -101,7 +101,7 @@ PluginHandle LoadPlugin(const std::string &path) {
 	void *lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
 	if (!lib) {
 		const char *err = dlerror();
-		throw std::runtime_error(std::string("read_pdf OCR external: could not dlopen '") + path +
+		throw std::runtime_error(std::string("external OCR: could not dlopen '") + path +
 		                         "': " + (err ? err : "unknown error"));
 	}
 	// Clear any prior error, then resolve symbols.
@@ -110,7 +110,7 @@ PluginHandle LoadPlugin(const std::string &path) {
 	const char *sym_err = dlerror();
 	if (sym_err || !recognize) {
 		dlclose(lib);
-		throw std::runtime_error(std::string("read_pdf OCR external: missing symbol "
+		throw std::runtime_error(std::string("external OCR: missing symbol "
 		                                     "pdf_ocr_plugin_recognize in '") +
 		                         path + "': " + (sym_err ? sym_err : "null"));
 	}
@@ -120,7 +120,7 @@ PluginHandle LoadPlugin(const std::string &path) {
 	sym_err = dlerror();
 	if (sym_err || !free_fn) {
 		dlclose(lib);
-		throw std::runtime_error(std::string("read_pdf OCR external: missing symbol "
+		throw std::runtime_error(std::string("external OCR: missing symbol "
 		                                     "pdf_ocr_plugin_free in '") +
 		                         path + "': " + (sym_err ? sym_err : "null"));
 	}
@@ -131,7 +131,7 @@ PluginHandle LoadPlugin(const std::string &path) {
 #else
 		dlclose(lib);
 #endif
-		throw std::runtime_error("read_pdf OCR external: plugin '" + path +
+		throw std::runtime_error("external OCR: plugin '" + path +
 		                         "' is missing pdf_ocr_plugin_recognize / pdf_ocr_plugin_free");
 	}
 	cached.lib = lib;
@@ -150,16 +150,16 @@ TextResult RecognizeExternal(const unsigned char *data, int width, int height, i
 	}
 	if (opt.external_plugin.empty()) {
 		// No plugin, no shell: the SQL pipeline is the supported path.
-		// Message is actionable — points at pdf_page_images / pdf_to_png + llm.
+		// Message is actionable — points at pdf_render + llm.
 		if (opt.best_effort) {
 			return out;
 		}
-		std::string msg = "read_pdf OCR external: no plugin loaded. Either (a) pass "
+		std::string msg = "external OCR: no plugin loaded. Either (a) pass "
 		                  "ocr_plugin := '/path/to/libyour_ocr.so' implementing the "
 		                  "pdf_ocr_plugin_recognize C ABI (see ocr_ops.hpp), or (b) render "
-		                  "pages with pdf_page_images / pdf_to_png and send the PNG BLOB to a "
+		                  "pages with pdf_render and send the PNG BLOB to a "
 		                  "vision-LLM via the DuckDB llm/ai extension (SOTA path without "
-		                  "recompiling read_pdf).";
+		                  "recompiling the extension).";
 		if (!opt.external_endpoint.empty()) {
 			msg += " Note: ocr_endpoint was set but in-process HTTP is not wired "
 			       "(no shell-out); use the SQL image pipeline instead.";
@@ -179,7 +179,7 @@ TextResult RecognizeExternal(const unsigned char *data, int width, int height, i
 		if (opt.best_effort) {
 			return out;
 		}
-		throw std::runtime_error("read_pdf OCR external: plugin '" + opt.external_plugin + "' returned error code " +
+		throw std::runtime_error("external OCR: plugin '" + opt.external_plugin + "' returned error code " +
 		                         std::to_string(rc));
 	}
 	if (text_ptr) {
@@ -330,13 +330,37 @@ Pix *BufferToPix(const unsigned char *base, int w, int h, int bpr, ImageFormat f
 	return pix;
 }
 
+// Everything that is not ink, or next to it, becomes one even shade of paper.
+// The letters keep their grey edges: Tesseract's recognizer reads grey, and a
+// black-and-white picture costs it thin strokes ("Travel" becomes "Travet").
+// The shade is the paper's own. Pure white would put an edge around each word,
+// and Tesseract then takes some paragraphs for pictures and skips them.
+static constexpr int INK_MARGIN = 5; // pixels, 2 on each side
+static constexpr int SPECK_SIZE = 2; // a smaller spot is dust, at SPECK_MIN_DPI and above
+static constexpr int SPECK_MIN_DPI = 300;
+
+void ClearPaper(Pix *grey, Pix *ink, int dpi) {
+	Pix *letters = dpi >= SPECK_MIN_DPI
+	                   ? pixSelectBySize(ink, SPECK_SIZE, SPECK_SIZE, 8, L_SELECT_IF_EITHER, L_SELECT_IF_GTE, nullptr)
+	                   : pixClone(ink);
+	Pix *paper = letters ? pixDilateBrick(nullptr, letters, INK_MARGIN, INK_MARGIN) : nullptr;
+	if (paper) {
+		pixInvert(paper, paper);
+		l_float32 shade = 0.0f;
+		if (pixGetRankValueMasked(grey, paper, 0, 0, 4, 0.5f, &shade, nullptr) == 0) {
+			pixSetMasked(grey, paper, static_cast<l_uint32>(shade));
+		}
+	}
+	pixDestroy(&paper);
+	pixDestroy(&letters);
+}
+
 // Conservative OCR preprocessing pipeline. Every leptonica call is null-guarded;
 // on any failure we return the best Pix produced so far (or nullptr).
 //   1. grayscale
 //   2. deskew (if |angle| > 0.3°)
 //   3. optional halftone smoothing
-//   4. binarize (Otsu)
-//   5. despeckle (light 2x2 close-open at >=300 dpi)
+//   4. clear the paper between the letters (see ClearPaper)
 Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, bool deskew = true) {
 	if (!pixs) {
 		return nullptr;
@@ -352,7 +376,7 @@ Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, bool deskew = true) 
 	if (depth >= 24) {
 		pixg = pixConvertRGBToGray(pixs, 0.0f, 0.0f, 0.0f);
 	} else if (depth == 8) {
-		pixg = pixClone(pixs);
+		pixg = pixCopy(nullptr, pixs);
 	} else {
 		pixg = pixConvertTo8(pixs, 0);
 	}
@@ -397,18 +421,10 @@ Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, bool deskew = true) 
 		pixSetResolution(pixg, dpi, dpi);
 		return pixg;
 	}
-	pixDestroy(&pixg);
-
-	if (dpi >= 300) {
-		char seq[] = "c2.2 o2.2";
-		Pix *pixc = pixMorphCompSequence(pixb, seq, 0);
-		if (pixc) {
-			pixDestroy(&pixb);
-			pixb = pixc;
-		}
-	}
-	pixSetResolution(pixb, dpi, dpi);
-	return pixb;
+	ClearPaper(pixg, pixb, dpi);
+	pixDestroy(&pixb);
+	pixSetResolution(pixg, dpi, dpi);
+	return pixg;
 }
 
 // Silence tesseract/leptonica tprintf spam during Init only. Root cause of
@@ -489,7 +505,7 @@ struct StderrSilence {
 };
 
 static std::string MissingModelMessage(const Options &opt) {
-	std::string msg = "read_pdf OCR: could not load the Tesseract model for language '" + opt.language + "'.";
+	std::string msg = "OCR: could not load the Tesseract model for language '" + opt.language + "'.";
 	if (HasBundledTessdata(opt.language)) {
 		msg += " English (eng) is bundled in this extension; this usually means tessdata_dir pointed "
 		       "at a broken path, or the temp extract of the bundled model failed.";
@@ -1041,7 +1057,7 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 		if (opt.best_effort) {
 			return out;
 		}
-		// Shared by tesseract_ocr scalar and ocr_image TVF — keep name-neutral.
+		// The callers put the name of the function in front.
 		throw std::runtime_error("empty image BLOB");
 	}
 	if (opt.backend == Backend::External) {
@@ -1073,7 +1089,7 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 			return out;
 		}
 		throw std::runtime_error("could not decode image BLOB "
-		                         "(expected PNG/JPEG/etc. readable by leptonica, e.g. from pdf_to_png)");
+		                         "(expected PNG/JPEG/etc. readable by leptonica, e.g. from pdf_render)");
 	}
 
 	TessCallGuard call_guard(opt);
