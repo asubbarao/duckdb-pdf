@@ -17,9 +17,7 @@ struct ReadPdfTablesBindData : public TableFunctionData {
 	PdfOptions opt;
 };
 
-using TableGrid = std::vector<std::vector<std::string>>;
-
-using ReadPdfTablesScan = PdfWholeFileScan<std::vector<TableGrid>>;
+using ReadPdfTablesScan = PdfWholeFileScan<std::vector<PageTable>>;
 
 struct TableRow {
 	int page = 0;        // 1-based
@@ -54,22 +52,6 @@ static unique_ptr<GlobalTableFunctionState> ReadPdfTablesInit(ClientContext &con
 		throw InvalidInputException("read_pdf_tables: %s", ed.HasError() ? ed.RawMessage() : string(e.what()));
 	}
 	return std::move(g);
-}
-
-static std::vector<PdfWord> TableWordsFromBoxes(const std::vector<MergedTextBox> &boxes) {
-	std::vector<PdfWord> words;
-	words.reserve(boxes.size());
-	for (auto &box : boxes) {
-		PdfWord word;
-		word.xMin = box.x0;
-		word.yMin = box.y0;
-		word.xMax = box.x1;
-		word.yMax = box.y1;
-		word.font_size = box.has_font ? box.font_size : 0.0;
-		word.text = box.text;
-		words.push_back(std::move(word));
-	}
-	return words;
 }
 
 static std::vector<PdfWord> TableWordsFromOcr(const std::vector<OcrWord> &boxes) {
@@ -111,9 +93,10 @@ static void ReadPdfTablesDecode(ClientContext &context, TableFunctionInput &data
 		if (lane.lane == 0) {
 			int page_number = g.FirstPage();
 			int table_index = 0;
-			for (auto &grids : g.WaitForPages()) {
+			for (auto &tables : g.WaitForPages()) {
 				page_number++;
-				for (auto &grid : grids) {
+				for (auto &table : tables) {
+					auto &grid = table.cells;
 					if (grid.size() < 2 || grid.front().size() < 2) {
 						continue;
 					}

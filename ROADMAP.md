@@ -90,7 +90,7 @@ back, so a gain has to show on files nobody tuned against.
 | R1 | Split `src/pdf_extension.cpp` into modules | 11,600 lines in one file; any edit recompiled all of it | open |
 | R2 | One page scan for every text grain (`src/page_scan.cpp`) | Each grain had its own copy of the open, scan and state code | open |
 | R3 | One word type | The same box exists as six structs, converted field by field | planned |
-| R4 | Markdown from the shared layout and table code | It is a separate 430-line engine that takes no BLOB, password or page range | planned |
+| R4 | Markdown from the shared layout and table code | It is a separate 430-line engine that takes no BLOB, password or page range | open (five-word runs in order 0.736 to 0.875, table F1 0.480 to 0.920; pymupdf4llm 0.808 and 0.899) |
 | R5 | Remove stale files and names | `pr.md` described a merged pull request and is gone; some errors still name retired functions | planned |
 
 ## 5. Features
@@ -98,7 +98,7 @@ back, so a gain has to show on files nobody tuned against.
 | ID | Item | Why | Status |
 |---|---|---|---|
 | N1 | `write_pdf_table`: a query result as a typeset PDF table | [Issue 19](https://github.com/asubbarao/duckdb-pdf/issues/19) | planned |
-| N2 | Markdown for BLOBs, passwords and page ranges | Every other text format has them | planned |
+| N2 | Markdown for BLOBs, passwords and page ranges | Every other text format has them | open |
 | N3 | Fill form fields | They can be read but not written | planned |
 | N4 | Redact by removing text from the page instead of replacing the page with a picture | Keeps the rest of the page searchable and sharp | planned |
 | N5 | PDF/A checks beyond reading the claimed level | Today the claim in the metadata is reported as it stands | planned |

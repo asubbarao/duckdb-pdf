@@ -46,6 +46,19 @@ void PdfCheckOcrPaths(ClientContext &context, const PdfOptions &opt) {
 		PdfCheckAccess(context, opt.tessdata_dir, FileType::FILE_TYPE_DIR);
 }
 
+void ValidatePageRange(const PdfOptions &o, const char *function) {
+	if (o.first_page < 1) {
+		throw InvalidInputException("%s: first_page must be >= 1 (got %d)", function, o.first_page);
+	}
+	if (o.last_page == 0 || o.last_page < -1) {
+		throw InvalidInputException("%s: last_page must be >= 1 (got %d)", function, o.last_page);
+	}
+	if (o.last_page > 0 && o.last_page < o.first_page) {
+		throw InvalidInputException("%s: last_page (%d) must be >= first_page (%d)", function, o.last_page,
+		                            o.first_page);
+	}
+}
+
 void ParseNamed(const named_argument_map_t &params, PdfOptions &o) {
 	bool ocr_explicitly_disabled = false;
 	bool auto_ocr_explicitly_enabled = false;
@@ -178,15 +191,7 @@ void ParseNamed(const named_argument_map_t &params, PdfOptions &o) {
 		    "ocr_smooth must be between 0 and 50 (tenths of a pixel at 300 DPI; maximum 5 pixels)");
 	}
 	ValidateLayout(o.layout);
-	if (o.first_page < 1) {
-		throw InvalidInputException("read_pdf: first_page must be >= 1 (got %d)", o.first_page);
-	}
-	if (o.last_page == 0 || o.last_page < -1) {
-		throw InvalidInputException("read_pdf: last_page must be >= 1 (got %d)", o.last_page);
-	}
-	if (o.last_page > 0 && o.last_page < o.first_page) {
-		throw InvalidInputException("read_pdf: last_page (%d) must be >= first_page (%d)", o.last_page, o.first_page);
-	}
+	ValidatePageRange(o, "read_pdf");
 	// ocr_backend name is validated via BackendFromString so typos fail fast.
 	try {
 		(void)pdf_ocr::BackendFromString(o.ocr_backend, "read_pdf");

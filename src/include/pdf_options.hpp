@@ -57,6 +57,8 @@ void ParseStringMapValueStd(const Value &v, std::vector<std::pair<std::string, s
 
 void PdfCheckOcrPaths(ClientContext &context, const PdfOptions &opt);
 
+void ValidatePageRange(const PdfOptions &o, const char *function);
+
 void ParseNamed(const named_argument_map_t &params, PdfOptions &o);
 
 // Optional named parameters are a typed "**kwargs" schema on the signature: a call that

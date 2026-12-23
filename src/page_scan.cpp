@@ -7,6 +7,15 @@ namespace pdf {
 PdfPageScan::PdfPageScan(ClientContext &context, const string &path, const PdfOptions &opt)
     : path(path), password(opt.password) {
 	bytes = &BorrowAllBytes(context, path, owned_bytes);
+	Open(context, opt);
+}
+
+PdfPageScan::PdfPageScan(ClientContext &context, const string &bytes, const string &name, const PdfOptions &opt)
+    : path(name), password(opt.password), bytes(&bytes) {
+	Open(context, opt);
+}
+
+void PdfPageScan::Open(ClientContext &context, const PdfOptions &opt) {
 	auto document = LoadDoc(*bytes, password, path);
 	page_count = document->pages();
 	first_page = opt.first_page > 0 ? opt.first_page - 1 : 0;

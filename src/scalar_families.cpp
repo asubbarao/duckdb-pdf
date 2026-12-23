@@ -26,7 +26,8 @@ static void PdfFamilyResolveOptions(ResolveScalarFunctionTypesInput &input) {
 	for (auto &field : StructType::GetChildTypes(type)) {
 		auto key = StringUtil::Lower(field.first.GetIdentifierName());
 		bool allowed =
-		    (name == "pdf_text" && (key == "format" || key == "layout" || key == "password")) ||
+		    (name == "pdf_text" && (key == "format" || key == "layout" || key == "password" || key == "first_page" ||
+		                            key == "last_page" || key == "auto_ocr")) ||
 		    (name == "pdf_render" && (key == "format" || key == "dpi")) ||
 		    (name == "pdf_pages" && (key == "rotate" || key == "rotate_pages")) ||
 		    (name == "pdf_stamp" &&
@@ -39,8 +40,8 @@ static void PdfFamilyResolveOptions(ResolveScalarFunctionTypesInput &input) {
 		if (!allowed)
 			throw BinderException("%s: unknown option '%s'", name, key);
 		bool numeric = key == "dpi" || key == "rotate" || key == "opacity" || key == "start" || key == "psm" ||
-		               key == "oem" || key == "ocr_smooth";
-		bool boolean = key == "preprocess", map = key == "vars";
+		               key == "oem" || key == "ocr_smooth" || key == "first_page" || key == "last_page";
+		bool boolean = key == "preprocess" || key == "auto_ocr", map = key == "vars";
 		if (field.second.id() != LogicalTypeId::SQLNULL && (numeric   ? !field.second.IsNumeric()
 		                                                    : boolean ? field.second.id() != LogicalTypeId::BOOLEAN
 		                                                    : map     ? field.second.id() != LogicalTypeId::MAP
@@ -94,6 +95,10 @@ struct PdfFamilyOptions {
 		auto it = values.find(key);
 		return it == values.end() ? fallback : DoubleValue::Get(it->second.DefaultCastAs(LogicalType::DOUBLE));
 	}
+	bool Bool(const string &key, bool fallback) const {
+		auto it = values.find(key);
+		return it == values.end() ? fallback : BooleanValue::Get(it->second);
+	}
 	void Validate(const char *function, const std::initializer_list<const char *> &allowed) const {
 		for (auto &item : values) {
 			bool found = false;
@@ -138,7 +143,7 @@ static void PdfFamilyOcrImage(DataChunk &args, ExpressionState &state, Vector &r
 		o.tessdata_dir = opt.Text("tessdata_dir");
 		o.config = opt.Text("config");
 		if (opt.Has("preprocess"))
-			o.preprocess = BooleanValue::Get(opt.values.at("preprocess"));
+			o.preprocess = opt.Bool("preprocess", true);
 		if (opt.Has("vars"))
 			ParseStringMapValueStd(opt.values.at("vars"), o.vars, "ocr_image: vars");
 		if (o.psm < 0 || o.psm > 13)
@@ -227,6 +232,16 @@ static void PdfFamilyImageBarcodes(DataChunk &args, ExpressionState &state, Vect
 	}
 }
 
+static PdfOptions MarkdownOptions(const PdfFamilyOptions &opt) {
+	PdfOptions options;
+	options.password = opt.Text("password");
+	options.auto_ocr = opt.Bool("auto_ocr", false);
+	options.first_page = opt.Int("first_page", 1);
+	options.last_page = opt.Int("last_page", -1);
+	ValidatePageRange(options, "pdf_text");
+	return options;
+}
+
 static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &result) {
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto &context = state.GetContext();
@@ -247,7 +262,7 @@ static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &resul
 			else if (f == "html" || f == "xml" || f == "json")
 				opt.Validate("pdf_text", {"format", "password"});
 			else if (f == "markdown")
-				opt.Validate("pdf_text", {"format"});
+				opt.Validate("pdf_text", {"format", "password", "first_page", "last_page", "auto_ocr"});
 			else
 				throw InvalidInputException("pdf_text: unknown format '%s'", f);
 		}
@@ -259,12 +274,6 @@ static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &resul
 		auto value = StringValue::Get(input);
 		if (!blob)
 			PdfCheckAccess(context, value);
-		if (format == "markdown") {
-			if (blob)
-				throw InvalidInputException("pdf_text: markdown requires a path");
-			result.SetValue(row, Value(DocToMarkdown(context, value)));
-			continue;
-		}
 		string bytes;
 		if (blob)
 			bytes = value;
@@ -276,6 +285,10 @@ static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &resul
 			} catch (const std::exception &e) {
 				throw IOException("pdf_text: %s", string(e.what()));
 			}
+			continue;
+		}
+		if (format == "markdown") {
+			result.SetValue(row, Value(DocToMarkdown(context, bytes, blob ? "<blob>" : value, MarkdownOptions(opt))));
 			continue;
 		}
 		auto doc = LoadDoc(bytes, opt.Text("password"), blob ? "<blob>" : value);

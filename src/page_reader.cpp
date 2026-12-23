@@ -14,9 +14,12 @@
 #include "goo/GooString.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <deque>
+#include <initializer_list>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <set>
 #include <type_traits>
@@ -53,6 +56,31 @@ std::string TakeText(std::unique_ptr<std::string> text) {
 std::string TakeText(GooString *text) {
 	std::unique_ptr<GooString> owned(text);
 	return owned ? owned->toStr() : std::string();
+}
+
+FontStyle StyleOf(const TextFontInfo &font) {
+	std::string name = font.getFontName() ? font.getFontName()->toStr() : std::string();
+	if (name.size() > 7 && name[6] == '+') {
+		name.erase(0, 7); // the tag of an embedded subset
+	}
+	std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+	auto contains = [&](std::initializer_list<const char *> parts) {
+		return std::any_of(parts.begin(), parts.end(),
+		                   [&](const char *part) { return name.find(part) != std::string::npos; });
+	};
+	// TeX names its fonts by family, weight and shape: cmbx is Computer Modern bold
+	// extended, cmti text italic, cmmi math italic and cmtt typewriter; sf and ec are the
+	// same fonts with accented letters.
+	const std::string tex = name.rfind("cm", 0) == 0 || name.rfind("sf", 0) == 0 || name.rfind("ec", 0) == 0
+	                            ? name.substr(2)
+	                            : std::string();
+	const bool is_math = tex.rfind("mi", 0) == 0 || tex.rfind("sy", 0) == 0 || contains({"math"});
+	FontStyle style;
+	style.bold = font.isBold() || contains({"bold", "black", "heavy"}) || tex.rfind("bx", 0) == 0;
+	style.italic = !is_math && (font.isItalic() || contains({"italic", "oblique"}) || tex.rfind("ti", 0) == 0);
+	style.monospaced =
+	    font.isFixedWidth() || contains({"courier", "mono", "consolas", "menlo"}) || tex.rfind("tt", 0) == 0;
+	return style;
 }
 
 // The list changed from get(i) to a vector in Poppler 25.
@@ -351,6 +379,7 @@ std::vector<Word> PageReader::Words(int page_index) {
 	if (!list) {
 		return words;
 	}
+	std::map<const TextFontInfo *, FontStyle> styles;
 	ForEachWord(*list, [&](const TextWord &source) {
 		Word word;
 		word.text = TakeText(source.getText());
@@ -364,6 +393,13 @@ std::vector<Word> PageReader::Words(int page_index) {
 		if (source.getLength() > 0) {
 			if (const GooString *name = source.getFontName(0)) {
 				word.font_name = name->toStr();
+			}
+			if (const TextFontInfo *font = source.getFontInfo(0)) {
+				auto known = styles.find(font);
+				if (known == styles.end()) {
+					known = styles.emplace(font, StyleOf(*font)).first;
+				}
+				word.style = known->second;
 			}
 		}
 		words.push_back(std::move(word));

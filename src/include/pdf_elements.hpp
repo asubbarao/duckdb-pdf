@@ -3,20 +3,28 @@
 
 #include "page_scan.hpp"
 #include "pdf_layout.hpp"
+#include "pdf_table_grid.hpp"
 
 namespace duckdb {
 namespace pdf {
 
+// A heading by size is at least this multiple of the body's font size.
+static constexpr double ELEM_HEADING_SIZE_RATIO = 1.15;
+
 struct PdfElementRow {
 	int page_number = 0; // 1-based
 	int element_idx = 0; // 1-based within page, reading order
-	string element_type; // heading | paragraph | list_item | other
+	string element_type; // heading | paragraph | list_item | other, and table when asked for
 	string text;
 	double font_size = 0.0;
 	bool has_font = false;
 	string font_name;
 	bool has_font_name = false;
 	double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
+	double relative_size = 0.0; // text size over the body's, 0 when unknown
+	// The lines of the page it is made of, the end exclusive.
+	size_t first_line = 0;
+	size_t end_line = 0;
 };
 
 // Rule 5: does this line text open with a bullet glyph or numeric marker?
@@ -31,16 +39,20 @@ struct ElemWord : MergedTextBox {
 	}
 	double size_signal = 0.0; // OCR box height, standing in for the font size it lacks
 	bool has_size_signal = false;
+	bool space_before = false; // whether a space parts it from the word before it on its line
+	int table = -1;            // stands for a whole table: its index in the page's tables
 };
 
 struct ElemLine {
 	double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
 	double reading_y0 = 0.0, reading_y1 = 0.0; // extent down the page as the text is read
+	double column_x1 = 0.0;                    // how far right the lines of its column reach
 	std::vector<ElemWord> words;
 	string text;
 	double font_size = 0.0;   // dominant (modal by char count); 0 => unknown
 	double size_signal = 0.0; // classification size; font size or OCR box height
 	bool has_font = false;
+	int table = -1; // the table this line stands for: its index in the page's tables
 };
 
 // Character-count-weighted font-size histogram; keys are sizes rounded to
@@ -53,12 +65,14 @@ struct PdfElementPage {
 	double height = 0.0;
 	bool is_ocr = false;
 	std::vector<ElemLine> lines;
+	std::vector<PageTable> tables;
 	ElemFontHistogram font_sizes;
 };
 
 using PdfElementScan = PdfWholeFileScan<PdfElementPage>;
 
-PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptions &opt);
+// With `find_tables`, the words of each table leave the lines, and one line stands for it.
+PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptions &opt, bool find_tables = false);
 
 // Helps to read the pages of a file; the results are in scan.WaitForPages().
 inline void ReadElementPages(ClientContext &context, PdfElementScan &scan, const PdfOptions &opt) {

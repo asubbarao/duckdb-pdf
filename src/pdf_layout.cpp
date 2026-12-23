@@ -62,6 +62,7 @@ std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes
 		current.space_drawn_before = box.space_drawn_before;
 		current.space_drawn_after = box.space_drawn_after;
 		current.rotation = box.rotation;
+		current.style = box.style;
 		if (!merged.empty()) {
 			auto &previous = merged.back();
 			double gap = current.x0 - previous.x1;
@@ -176,7 +177,7 @@ static constexpr double LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO = 0.5;
 // A word of letters, with hyphens or apostrophes inside it and punctuation at its
 // edges, as prose is made of. Any byte of a multi-byte UTF-8 sequence counts as a
 // letter, so accented and non-Latin words count; digits, `$`, `/` and `_` do not.
-static bool LayoutIsAlphabeticWord(const string &text) {
+bool LayoutIsAlphabeticWord(const string &text) {
 	static const char *edge_punctuation = ".,;:()[]{}\"!?*";
 	size_t begin = 0;
 	size_t end = text.size();
@@ -550,7 +551,8 @@ std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, dou
 		// Turned text (a margin stamp, an axis label) is not body text either: its box
 		// runs across lines, so it would join lines that never meet in the fallback's
 		// page-wide grouping and inflate the words a corridor appears to cross.
-		if (w.rotation == 0 && (body <= 0.0 || w.font_size <= 0.0 || w.font_size <= LAYOUT_DISPLAY_FONT_RATIO * body)) {
+		if (w.rotation == 0 && !w.is_table &&
+		    (body <= 0.0 || w.font_size <= 0.0 || w.font_size <= LAYOUT_DISPLAY_FONT_RATIO * body)) {
 			body_words.push_back(w);
 		}
 	}
@@ -685,6 +687,7 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 		bool rotated; // a line of turned text (rotation != 0)
 		double x0;
 		double x1;
+		bool is_table = false;
 	};
 	std::vector<size_t> order(words.size());
 	for (size_t i = 0; i < order.size(); i++) {
@@ -705,8 +708,13 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 	// stamp word used to swallow the next three to five lines and interleave their words.
 	std::vector<LineGroup> fragments;
 	std::vector<size_t> turned;
+	std::vector<size_t> tables;
 	for (size_t idx : order) {
 		const auto &w = words[idx];
+		if (w.is_table) {
+			tables.push_back(idx);
+			continue;
+		}
 		if (w.rotation != 0) {
 			turned.push_back(idx);
 			continue;
@@ -728,6 +736,21 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 		} else {
 			fragments.push_back({{idx}, bands[idx], w.y0, w.y1, false, false, w.x0, w.x1});
 		}
+	}
+	// A table comes after the lines to its left and before those to its right, so that it
+	// does not cut the text beside it in two.
+	const size_t text_fragments = fragments.size();
+	for (size_t idx : tables) {
+		const auto &table = words[idx];
+		double y0 = table.y0;
+		for (size_t i = 0; i < text_fragments; i++) {
+			const auto &line = fragments[i];
+			const bool beside = line.band == bands[idx] && line.y1 > table.y0 && line.y0 < table.y1;
+			if (beside && line.x0 < table.x0) {
+				y0 = MaxValue<double>(y0, std::nextafter(line.y0, line.y1));
+			}
+		}
+		fragments.push_back({{idx}, bands[idx], y0, table.y1, false, false, table.x0, table.x1, true});
 	}
 	// A line of turned text is the same test turned with it: words of one rotation in
 	// one band whose boxes overlap across the direction they are read. Upside-down
@@ -831,10 +854,10 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 		if (consumed[i]) {
 			continue;
 		}
-		bool merge = fragments[i].spanning;
-		if (!merge && !fragments[i].rotated) {
+		bool merge = fragments[i].spanning && !fragments[i].is_table;
+		if (!merge && !fragments[i].rotated && !fragments[i].is_table) {
 			for (size_t j = 0; j < fragments.size(); j++) {
-				if (fragments[j].spanning && overlaps(fragments[i], fragments[j])) {
+				if (fragments[j].spanning && !fragments[j].is_table && overlaps(fragments[i], fragments[j])) {
 					merge = true;
 					break;
 				}
@@ -847,8 +870,8 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 			while (changed) {
 				changed = false;
 				for (size_t j = 0; j < fragments.size(); j++) {
-					if (consumed[j] || fragments[j].rotated || !overlaps(group, fragments[j]) ||
-					    !connects(group, fragments[j])) {
+					if (consumed[j] || fragments[j].rotated || fragments[j].is_table ||
+					    !overlaps(group, fragments[j]) || !connects(group, fragments[j])) {
 						continue;
 					}
 					group.members.insert(group.members.end(), fragments[j].members.begin(), fragments[j].members.end());
@@ -960,7 +983,7 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 // removes when the line continues. Before 26.05 that is '-' alone; from 26.05 it
 // is also the soft hyphen and the characters its default
 // EndOfLineHyphenMode::RemoveAll treats as hyphens (TextOutputDev isHyphenChar).
-static size_t TrailingLineHyphenBytes(const string &line) {
+size_t TrailingLineHyphenBytes(const string &line) {
 #if POPPLER_VERSION_MAJOR > 26 || (POPPLER_VERSION_MAJOR == 26 && POPPLER_VERSION_MINOR >= 5)
 	static const char *const HYPHENS[] = {"-", "\xC2\xAD", "\xE2\x80\x90", "\xEF\xB9\xA3", "\xEF\xBC\x8D"};
 #else

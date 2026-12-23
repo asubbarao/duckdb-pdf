@@ -1,445 +1,563 @@
 // pdf_text(format: 'markdown')
 #include "export_markdown.hpp"
-#include "pdf_input.hpp"
-#include "pdf_layout.hpp"
-#include "pdf_table_grid.hpp"
 #include "pdf_elements.hpp"
+
+#include "duckdb/parallel/task_executor.hpp"
 
 namespace duckdb {
 namespace pdf {
 
-//===--------------------------------------------------------------------===//
-// pdf_to_markdown(path) — layout-aware GitHub-flavoured Markdown using
-// poppler's positioned word list + font info (no AI). Headings by relative
-// size, tables via ReconstructPageGrid, bold via "Bold" in font, lists by
-// prefix, paragraphs by vertical gap. Deterministic geometry only.
-//===--------------------------------------------------------------------===//
+namespace {
 
-struct MdWord {
-	double xMin = 0.0;
-	double yMin = 0.0;
-	double xMax = 0.0;
-	double yMax = 0.0;
-	string text;
-	string font_name;
-	double font_size = 0.0;
-	int rotation = 0;
+using LineIterator = std::vector<ElemLine>::const_iterator;
+
+class ReadMarkdownPages : public BaseExecutorTask {
+public:
+	ReadMarkdownPages(TaskExecutor &executor, ClientContext &context, PdfElementScan &scan, const PdfOptions &opt)
+	    : BaseExecutorTask(executor), context(context), scan(scan), opt(opt) {
+	}
+	static void Run(ClientContext &context, PdfElementScan &scan, const PdfOptions &opt) {
+		scan.ReadPages(context, [&](const PdfPage &page, int page_idx) {
+			return ReadElementPage(page, page_idx, opt, /*find_tables=*/true);
+		});
+	}
+	void ExecuteTask() override {
+		Run(context, scan, opt);
+	}
+	string TaskType() const override {
+		return "ReadMarkdownPages";
+	}
+
+private:
+	ClientContext &context;
+	PdfElementScan &scan;
+	const PdfOptions &opt;
 };
 
-string DocToMarkdown(ClientContext &context, const string &path) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
-	auto handle = LoadRenderDoc("pdf_to_markdown", path, context);
-	auto &doc = handle.doc;
-	int n = doc->pages();
+//===--------------------------------------------------------------------===//
+// Text with bold, italic and code
+//===--------------------------------------------------------------------===//
 
-	std::vector<std::vector<MdWord>> pages_words(n);
-	std::vector<double> page_widths(n, 0.0);
-	std::vector<double> page_heights(n, 0.0);
-	std::vector<double> all_font_sizes;
-	for (int p = 0; p < n; p++) {
-		auto page = doc.Page(p);
-		if (!page) {
+// A run of characters in one style.
+struct Span {
+	string text;
+	pdf_page::FontStyle style;
+	bool space_before = false;
+};
+
+bool SameStyle(const pdf_page::FontStyle &a, const pdf_page::FontStyle &b) {
+	return a.bold == b.bold && a.italic == b.italic && a.monospaced == b.monospaced;
+}
+
+bool HasLetterOrDigit(const string &text) {
+	return std::any_of(text.begin(), text.end(), [](unsigned char c) { return isalnum(c) || c >= 0x80; });
+}
+
+bool StartsLowerCase(const string &text) {
+	utf8proc_int32_t first = 0;
+	utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data()), UnsafeNumericCast<int64_t>(text.size()),
+	                 &first);
+	return utf8proc_category(first) == UTF8PROC_CATEGORY_LL;
+}
+
+// Whether a line's last hyphen divides a word that goes on in `next`. German and English
+// also end a line in a hyphen that stands for a later word: "Vor- und Nachteile".
+bool HyphenDividesWord(const string &line_end, const string &next) {
+	const size_t hyphen = TrailingLineHyphenBytes(line_end);
+	return hyphen > 0 && line_end.size() > hyphen &&
+	       HasLetterOrDigit(line_end.substr(line_end.size() - hyphen - 1, 1)) && next != "und" && next != "oder" &&
+	       next != "and" && next != "or";
+}
+
+// Ranges ("2018–23") and addresses are broken after a dash or a slash, which stays.
+bool BreaksInsideWord(const string &line_end) {
+	return (StringUtil::EndsWith(line_end, "\xE2\x80\x93") || StringUtil::EndsWith(line_end, "/")) &&
+	       HasLetterOrDigit(line_end.substr(0, 1));
+}
+
+// The words of some lines, without line breaks and without the hyphens at them.
+std::vector<Span> JoinLines(LineIterator line, LineIterator end) {
+	std::vector<Span> words;
+	for (; line != end; ++line) {
+		for (size_t i = 0; i < line->words.size(); i++) {
+			auto &word = line->words[i];
+			bool space_before = i == 0 ? !words.empty() : word.space_before;
+			if (i == 0 && !words.empty() && BreaksInsideWord(words.back().text)) {
+				space_before = false;
+			} else if (i == 0 && !words.empty() && HyphenDividesWord(words.back().text, word.text)) {
+				space_before = false;
+				if (StartsLowerCase(word.text)) {
+					auto &last = words.back().text;
+					last.resize(last.size() - TrailingLineHyphenBytes(last));
+				}
+			}
+			words.push_back({word.text, word.style, space_before});
+		}
+	}
+	return words;
+}
+
+string PlainText(const std::vector<Span> &words) {
+	string text;
+	for (auto &word : words) {
+		text += (word.space_before && !text.empty() ? " " : "") + word.text;
+	}
+	return text;
+}
+
+// Punctuation between two words in one style belongs to it; any other is plain.
+void StylePunctuation(std::vector<Span> &words) {
+	for (size_t i = 0; i < words.size(); i++) {
+		if (HasLetterOrDigit(words[i].text)) {
 			continue;
 		}
-		page_widths[p] = page->page_rect().width();
-		page_heights[p] = page->page_rect().height();
-		std::vector<MdWord> page_words;
-		for (auto &b : MergeSpacelessBoxes(page.Words())) {
-			MdWord w;
-			w.xMin = b.x0;
-			w.yMin = b.y0;
-			w.xMax = b.x1;
-			w.yMax = b.y1;
-			w.text = b.text;
-			w.rotation = b.rotation;
-			if (b.has_font) {
-				w.font_name = b.font_name;
-				w.font_size = b.font_size;
-			} else {
-				w.font_size = (b.y1 - b.y0 > 0 ? b.y1 - b.y0 : 10.0);
-			}
-			if (w.font_size > 0) {
-				all_font_sizes.push_back(w.font_size);
-			}
-			page_words.push_back(std::move(w));
-		}
-		pages_words[p] = std::move(page_words);
+		const bool between_same = i > 0 && i + 1 < words.size() && SameStyle(words[i - 1].style, words[i + 1].style);
+		words[i].style = between_same ? words[i - 1].style : pdf_page::FontStyle();
 	}
+}
 
-	// Phase 2: body = mode of sizes rounded to nearest 0.5pt; smallest on tie
-	double body_size = 10.0;
-	if (!all_font_sizes.empty()) {
-		std::vector<double> rounded;
-		rounded.reserve(all_font_sizes.size());
-		for (double fs : all_font_sizes) {
-			rounded.push_back(std::round(fs * 2.0) / 2.0);
-		}
-		std::sort(rounded.begin(), rounded.end());
-		double cur = rounded[0];
-		int cnt = 1;
-		int best_cnt = 1;
-		double best = cur;
-		for (size_t k = 1; k < rounded.size(); ++k) {
-			if (std::fabs(rounded[k] - cur) < 0.001) {
-				++cnt;
-			} else {
-				if (cnt > best_cnt || (cnt == best_cnt && cur < best)) {
-					best_cnt = cnt;
-					best = cur;
-				}
-				cur = rounded[k];
-				cnt = 1;
-			}
-		}
-		if (cnt > best_cnt || (cnt == best_cnt && cur < best)) {
-			best = cur;
-		}
-		body_size = best;
-	}
-
-	// Phase 3: distinct heading sizes (>=1.15*body), sorted descending
-	std::vector<double> heading_sizes;
-	for (double fs : all_font_sizes) {
-		double r = std::round(fs * 2.0) / 2.0;
-		if (r >= 1.15 * body_size) {
-			bool has = false;
-			for (double v : heading_sizes) {
-				if (std::fabs(v - r) < 0.01) {
-					has = true;
-					break;
-				}
-			}
-			if (!has) {
-				heading_sizes.push_back(r);
-			}
+string StyledText(std::vector<Span> words) {
+	StylePunctuation(words);
+	std::vector<Span> spans;
+	for (auto &word : words) {
+		if (!spans.empty() && SameStyle(spans.back().style, word.style)) {
+			spans.back().text += (word.space_before ? " " : "") + word.text;
+		} else {
+			spans.push_back(std::move(word));
 		}
 	}
-	std::sort(heading_sizes.begin(), heading_sizes.end());
-	std::reverse(heading_sizes.begin(), heading_sizes.end());
-
-	auto get_heading_level = [&](double fs) -> int {
-		double r = std::round(fs * 2.0) / 2.0;
-		for (size_t i = 0; i < heading_sizes.size(); ++i) {
-			if (std::fabs(r - heading_sizes[i]) < 0.01) {
-				return (int)std::min<size_t>(i + 1, 4);
-			}
-		}
-		return 0;
-	};
-
-	auto join_plain = [](const std::vector<MdWord> &row) -> string {
-		string s;
-		for (size_t i = 0; i < row.size(); ++i) {
-			if (i > 0)
-				s += " ";
-			s += row[i].text;
-		}
-		return s;
-	};
-
-	auto format_row = [](const std::vector<MdWord> &row) -> string {
-		string s;
-		size_t i = 0;
-		size_t m = row.size();
-		while (i < m) {
-			bool is_bold = row[i].font_name.find("Bold") != string::npos;
-			if (is_bold) {
-				string bspan;
-				size_t j = i;
-				while (j < m && row[j].font_name.find("Bold") != string::npos) {
-					if (!bspan.empty())
-						bspan += " ";
-					bspan += row[j].text;
-					++j;
-				}
-				if (!s.empty())
-					s += " ";
-				s += "**" + bspan + "**";
-				i = j;
-			} else {
-				if (!s.empty())
-					s += " ";
-				s += row[i].text;
-				++i;
-			}
-		}
-		return s;
-	};
-
-	auto escape_pipe = [](const string &s) -> string {
-		string o;
-		o.reserve(s.size() + 4);
-		for (char c : s) {
-			if (c == '|')
-				o += "\\|";
-			else
-				o += c;
-		}
-		return o;
-	};
-
-	auto emit_grid_table = [&](const std::vector<std::vector<string>> &grid, string &out_ref) {
-		if (grid.empty())
-			return;
-		out_ref += "|";
-		for (const auto &c : grid[0]) {
-			out_ref += escape_pipe(c) + "|";
-		}
-		out_ref += "\n|";
-		for (size_t c = 0; c < grid[0].size(); ++c) {
-			out_ref += "---|";
-		}
-		out_ref += "\n";
-		for (size_t ri = 1; ri < grid.size(); ++ri) {
-			out_ref += "|";
-			for (const auto &c : grid[ri]) {
-				out_ref += escape_pipe(c) + "|";
-			}
-			out_ref += "\n";
-		}
-		out_ref += "\n";
-	};
-
 	string out;
-	for (int p = 0; p < n; p++) {
-		if (p > 0)
-			out += "\n\n";
-		auto page_words = std::move(pages_words[p]);
-		if (page_words.empty())
-			continue;
-
-		// Rows come from the shared layout engine, so markdown sees the same
-		// lines — and the same column order — as read_pdf and read_pdf_lines.
-		std::vector<LayoutWord> geom;
-		geom.reserve(page_words.size());
-		for (const auto &w : page_words) {
-			LayoutWord g;
-			g.x0 = w.xMin;
-			g.y0 = w.yMin;
-			g.x1 = w.xMax;
-			g.y1 = w.yMax;
-			g.font_size = w.font_size;
-			g.rotation = w.rotation;
-			g.text = w.text;
-			geom.push_back(std::move(g));
+	for (auto &span : spans) {
+		string mark;
+		if (span.style.monospaced) {
+			mark = span.text.find('`') == string::npos ? "`" : "";
+		} else if (span.style.bold || span.style.italic) {
+			mark = span.style.bold && span.style.italic ? "***" : span.style.bold ? "**" : "*";
 		}
-		std::vector<std::pair<double, double>> md_gutters;
-		auto md_bands = LayoutColumnBands(geom, page_widths[p], page_heights[p], &md_gutters);
-		auto md_lines = LayoutLineIds(geom, md_bands, md_gutters);
-		int32_t md_line_count = 0;
-		for (int32_t l : md_lines) {
-			md_line_count = MaxValue<int32_t>(md_line_count, l);
+		out += (span.space_before && !out.empty() ? " " : "") + mark + span.text + mark;
+	}
+	return out;
+}
+
+//===--------------------------------------------------------------------===//
+// Blocks
+//===--------------------------------------------------------------------===//
+
+string TableToMarkdown(const std::vector<std::vector<string>> &cells) {
+	string out;
+	for (size_t row = 0; row < cells.size(); row++) {
+		out += "|";
+		for (auto &cell : cells[row]) {
+			out += StringUtil::Replace(cell, "|", "\\|") + "|";
 		}
-		std::vector<std::vector<MdWord>> rows(static_cast<size_t>(md_line_count));
-		for (size_t i = 0; i < page_words.size(); i++) {
-			if (md_lines[i] > 0) {
-				rows[static_cast<size_t>(md_lines[i] - 1)].push_back(page_words[i]);
-			}
-		}
-		double med_h = 0.0;
-		{
-			std::vector<double> heights;
-			for (const auto &w : page_words) {
-				if (w.yMax - w.yMin > 0) {
-					heights.push_back(w.yMax - w.yMin);
-				}
-			}
-			med_h = Median(std::move(heights));
-			if (med_h <= 0) {
-				med_h = 10.0;
-			}
-		}
-		for (auto &r : rows) {
-			std::sort(r.begin(), r.end(), [](const MdWord &a, const MdWord &b) {
-				return LayoutReadingKey(a.rotation, a.xMin, a.yMin, a.xMax, a.yMax) <
-				       LayoutReadingKey(b.rotation, b.xMin, b.yMin, b.xMax, b.yMax);
-			});
-		}
-
-		// table detection + y-suppression zone(s)
-		// Collect words only from blocks of *consecutive* rows that have large
-		// internal x-gaps (column-like spacing >100pt). This lets ReconstructPageGrid
-		// see a clean >=3-row multi-col block even on mixed pages (prose sentences
-		// and title have gaps too but isolated or <3 rows after y cluster -> gate fails).
-		struct MarkdownTableBlock {
-			std::vector<PdfWord> words;
-			std::vector<std::vector<string>> grid;
-			bool emitted = false;
-		};
-		std::vector<MarkdownTableBlock> table_blocks;
-		std::vector<MdWord> cur_b;
-		double previous_bottom = 0.0;
-		auto finish_block = [&]() {
-			if (cur_b.empty())
-				return;
-			std::vector<PdfWord> test_pw;
-			for (const auto &m : cur_b) {
-				PdfWord pw;
-				pw.xMin = m.xMin;
-				pw.yMin = m.yMin;
-				pw.xMax = m.xMax;
-				pw.yMax = m.yMax;
-				pw.text = m.text;
-				test_pw.push_back(std::move(pw));
-			}
-			auto test_g = ReconstructPageGrid(test_pw);
-			if (test_g.size() >= 3) {
-				MarkdownTableBlock block;
-				block.words = std::move(test_pw);
-				block.grid = std::move(test_g);
-				table_blocks.push_back(std::move(block));
-			}
-			cur_b.clear();
-		};
-		auto detect_tables = [&](const std::vector<std::vector<MdWord>> &candidate_rows) {
-			for (const auto &r : candidate_rows) {
-				bool is_cand = false;
-				if (r.size() >= 2) {
-					std::vector<double> xs;
-					for (const auto &w : r)
-						xs.push_back(w.xMin);
-					std::sort(xs.begin(), xs.end());
-					double mg = 0;
-					for (size_t j = 1; j < xs.size(); ++j)
-						mg = std::max(mg, xs[j] - xs[j - 1]);
-					is_cand = mg > 100.0;
-				}
-				if (!is_cand) {
-					finish_block();
-					continue;
-				}
-				double row_top = r.front().yMin, row_bottom = r.front().yMax;
-				for (const auto &w : r) {
-					row_top = std::min(row_top, w.yMin);
-					row_bottom = std::max(row_bottom, w.yMax);
-				}
-				if (!cur_b.empty() && (row_top - previous_bottom > 3.0 * med_h || row_top < previous_bottom - med_h))
-					finish_block();
-				cur_b.insert(cur_b.end(), r.begin(), r.end());
-				previous_bottom = row_bottom;
-			}
-			finish_block();
-		};
-		detect_tables(rows);
-		if (table_blocks.empty()) {
-			// A page made entirely of tables can be mistaken for separate
-			// newspaper columns. Retry with physical y-aligned rows.
-			auto physical = page_words;
-			std::sort(physical.begin(), physical.end(), [](const MdWord &a, const MdWord &b) {
-				return a.yMin == b.yMin ? a.xMin < b.xMin : a.yMin < b.yMin;
-			});
-			std::vector<std::vector<MdWord>> physical_rows;
-			double anchor = 0;
-			for (const auto &word : physical) {
-				if (physical_rows.empty() || std::fabs(word.yMin - anchor) > med_h * 0.5) {
-					physical_rows.emplace_back();
-					anchor = word.yMin;
-				}
-				physical_rows.back().push_back(word);
-			}
-			detect_tables(physical_rows);
-		}
-
-		// Suppress only words actually consumed by the detected table. A
-		// y-only band would discard unrelated prose in a neighboring column.
-		string para_buf;
-		double prev_ymax = -1e9;
-		for (const auto &original_row : rows) {
-			std::vector<MdWord> row;
-			for (const auto &word : original_row) {
-				bool in_table = false;
-				for (auto &block : table_blocks) {
-					for (const auto &table_word : block.words) {
-						if (word.xMin == table_word.xMin && word.yMin == table_word.yMin &&
-						    word.xMax == table_word.xMax && word.yMax == table_word.yMax &&
-						    word.text == table_word.text) {
-							in_table = true;
-							if (!block.emitted) {
-								if (!para_buf.empty()) {
-									out += para_buf + "\n\n";
-									para_buf.clear();
-								}
-								emit_grid_table(block.grid, out);
-								block.emitted = true;
-								prev_ymax = -1e9;
-							}
-							break;
-						}
-					}
-					if (in_table)
-						break;
-				}
-				if (!in_table)
-					row.push_back(word);
-			}
-			if (row.empty())
-				continue;
-			double rymin = 1e9, rymax = -1e9;
-			for (const auto &w : row) {
-				rymin = std::min(rymin, w.yMin);
-				rymax = std::max(rymax, w.yMax);
-			}
-
-			std::vector<double> fsr;
-			for (const auto &w : row) {
-				if (w.font_size > 0)
-					fsr.push_back(w.font_size);
-			}
-			double mfs = Median(fsr);
-			if (mfs <= 0)
-				mfs = 10.0;
-
-			string formatted = format_row(row);
-			string plain = join_plain(row);
-
-			int hl = 0;
-			if (mfs >= 1.15 * body_size) {
-				hl = get_heading_level(mfs);
-			}
-			bool is_h = hl > 0;
-
-			bool is_l = ElemIsListMarkerLine(plain);
-			if (is_l) {
-				formatted = ElemMarkdownListLine(plain);
-			}
-
-			if (is_h) {
-				if (!para_buf.empty()) {
-					out += para_buf + "\n\n";
-					para_buf.clear();
-				}
-				string htext = join_plain(row);
-				out += string(hl, '#') + " " + htext + "\n\n";
-				prev_ymax = -1e9;
-				continue;
-			}
-			if (is_l) {
-				if (!para_buf.empty()) {
-					out += para_buf + "\n\n";
-					para_buf.clear();
-				}
-				out += formatted + "\n";
-				prev_ymax = -1e9;
-				continue;
-			}
-
-			// body paragraph accumulation
-			double gap = (prev_ymax > -1e8) ? (rymin - prev_ymax) : 99999.0;
-			bool same_p = !para_buf.empty() && (gap < 1.5 * med_h);
-			if (!same_p && !para_buf.empty()) {
-				out += para_buf + "\n\n";
-				para_buf.clear();
-			}
-			if (!para_buf.empty())
-				para_buf += " ";
-			para_buf += formatted;
-			prev_ymax = rymax;
-		}
-		if (!para_buf.empty()) {
-			out += para_buf + "\n";
+		out += "\n";
+		if (row == 0) {
+			out += "|" + StringUtil::Repeat("---|", cells[row].size()) + "\n";
 		}
 	}
 	return out;
+}
+
+bool IsMonospaced(const ElemLine &line) {
+	return std::all_of(line.words.begin(), line.words.end(),
+	                   [](const ElemWord &word) { return word.style.monospaced; });
+}
+
+// The lines as they stand on the page, with spaces for the distances between their words.
+string CodeToMarkdown(LineIterator begin, LineIterator end) {
+	double left = begin->x0;
+	for (auto line = begin; line != end; ++line) {
+		left = MinValue(left, line->x0);
+	}
+	string code;
+	for (auto line = begin; line != end; ++line) {
+		auto &first = line->words.front();
+		const double character =
+		    MaxValue(1.0, (first.x1 - first.x0) / static_cast<double>(Utf8CodepointCount(first.text)));
+		double reached = left;
+		for (auto &word : line->words) {
+			// Bounded, since a page may be far wider than its characters.
+			const double spaces = MinValue(MaxValue(std::round((word.x0 - reached) / character), 0.0), 200.0);
+			code += string(static_cast<size_t>(spaces), ' ') + word.text;
+			reached = word.x1;
+		}
+		code += "\n";
+	}
+	string fence = "```";
+	while (code.find(fence) != string::npos) {
+		fence += "`";
+	}
+	return fence + "\n" + code + fence + "\n";
+}
+
+// "a)", "(iv)" or "(2)" in front of a line. Markdown has no such lists, so they become the
+// text of a bullet.
+bool StartsWithLetterMarker(const ElemLine &line) {
+	string marker = line.words.front().text;
+	if (line.words.size() < 2 || marker.back() != ')') {
+		return false;
+	}
+	marker.pop_back();
+	if (!marker.empty() && marker.front() == '(') {
+		marker.erase(0, 1);
+	}
+	auto only = [&](const char *characters) {
+		return marker.find_first_not_of(characters) == string::npos;
+	};
+	return !marker.empty() && ((marker.size() == 1 && islower(static_cast<unsigned char>(marker[0]))) ||
+	                           (marker.size() <= 4 && only("ivx")) || (marker.size() <= 3 && only("0123456789")));
+}
+
+// Whether the start of `next` up to its first space had room at the end of `line`, which
+// then ended for another reason than the width of the column.
+bool HadRoomFor(const ElemLine &line, const ElemLine &next, double left, double right) {
+	auto last = next.words.begin();
+	while (last + 1 != next.words.end() && !(last + 1)->space_before) {
+		++last;
+	}
+	double needed = last->x1 - next.words.front().x0 + 0.6 * (line.y1 - line.y0);
+	// Within a sentence the margin may just be a little narrower here than elsewhere.
+	if (strchr(".:;!?", line.text.back()) == nullptr) {
+		needed += 0.1 * (right - left);
+	}
+	return right - line.x1 > needed;
+}
+
+// The right edge that the lines of a block break at: the block's own when it is set
+// narrower than its column, as an abstract or a quotation is.
+double RightEdge(LineIterator begin, LineIterator end, double left) {
+	double right = begin->x1;
+	for (auto line = begin; line != end; ++line) {
+		right = MaxValue(right, line->x1);
+	}
+	size_t breaks = 0, full = 0;
+	for (auto line = begin; line + 1 != end; ++line) {
+		breaks++;
+		full += !HadRoomFor(*line, *(line + 1), left, right);
+	}
+	return breaks >= 2 && full * 10 >= breaks * 7 ? right : MaxValue(right, begin->column_x1);
+}
+
+// Where the paragraphs of a block start. The block ends at a gap; many documents have none
+// between paragraphs, but indent the first line or just end the last one early.
+std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end) {
+	std::vector<LineIterator> starts {begin};
+	for (auto column = begin; column != end;) {
+		auto column_end = column + 1;
+		double left = column->x0;
+		while (column_end != end && column_end->reading_y0 > (column_end - 1)->reading_y0) {
+			left = MinValue(left, column_end->x0);
+			++column_end;
+		}
+		if (column->words.front().rotation != 0) {
+			column = column_end; // x does not run along these lines
+			continue;
+		}
+		const double right = RightEdge(column, column_end, left);
+		auto is_indented = [&](LineIterator line) {
+			return line->x0 - left > 0.7 * (line->y1 - line->y0);
+		};
+		for (auto line = column; line != column_end; ++line) {
+			if (line == begin) {
+				continue;
+			}
+			// A second indented line in a row is a hanging indent or centred text.
+			bool starts_here = is_indented(line) && (line == column || !is_indented(line - 1)) &&
+			                   (line + 1 == column_end || !is_indented(line + 1));
+			if (line != column) {
+				const bool goes_on = StartsLowerCase(line->words.front().text) && !StartsWithLetterMarker(*line);
+				starts_here = !goes_on && TrailingLineHyphenBytes((line - 1)->text) == 0 &&
+				              (starts_here || HadRoomFor(*(line - 1), *line, left, right));
+			}
+			if (starts_here) {
+				starts.push_back(line);
+			}
+		}
+		column = column_end;
+	}
+	return starts;
+}
+
+bool HasLetter(const string &text) {
+	return std::any_of(text.begin(), text.end(), [](unsigned char c) { return isalpha(c) || c >= 0x80; });
+}
+
+// "2.1", "IV." or "B." in front of a section's title.
+bool IsSectionNumber(const string &text) {
+	return isupper(static_cast<unsigned char>(text[0])) != 0
+	           ? text.back() == '.' && (text.size() == 2 || text.find_first_not_of("IVX.") == string::npos)
+	           : isdigit(static_cast<unsigned char>(text[0])) &&
+	                 text.find_first_not_of("0123456789.") == string::npos && text.find('.') != string::npos;
+}
+
+// "Table 3" or "Fig. 2.1" starts a caption, which is no heading even in bold type.
+bool IsCaption(const std::vector<Span> &words) {
+	static const std::set<string> names = {"table", "tabelle", "tableau", "tabla",    "figure",
+	                                       "fig.",  "figura",  "abb.",    "abbildung"};
+	return words.size() > 1 && names.count(StringUtil::Lower(words[0].text)) > 0 &&
+	       isdigit(static_cast<unsigned char>(words[1].text[0]));
+}
+
+// A title in capitals, or in small capitals: those are smaller, but a word starts in the
+// size of the body.
+bool IsInCapitals(const ElemLine &line, double body_size) {
+	size_t letters = 0;
+	double largest = 0.0;
+	for (auto &word : line.words) {
+		largest = MaxValue(largest, word.font_size);
+	}
+	for (unsigned char c : line.text) {
+		if (islower(c)) {
+			return false;
+		}
+		letters += isupper(c) != 0;
+	}
+	return letters >= 4 && letters * 2 > line.text.size() && largest >= 0.95 * body_size;
+}
+
+static constexpr int64_t STYLED_HEADING_MAX_CHARS = 100;
+
+// A short paragraph in the size of the body that is a heading by its style.
+bool IsHeadingByStyle(LineIterator begin, LineIterator end, double body_size) {
+	const auto words = JoinLines(begin, end);
+	const auto text = PlainText(words);
+	if (end - begin > 2 || Utf8CodepointCount(text) >= STYLED_HEADING_MAX_CHARS || !HasLetter(text) ||
+	    strchr(".,;:", text.back()) != nullptr || HasDottedLeader(text) || IsCaption(words)) {
+		return false;
+	}
+	const bool bold = std::all_of(words.begin(), words.end(), [](const Span &word) { return word.style.bold; });
+	const bool italic = std::all_of(words.begin(), words.end(), [](const Span &word) { return word.style.italic; });
+	const bool numbered = words.size() > 1 && IsSectionNumber(words.front().text);
+	return bold || (numbered && end - begin == 1 && (italic || IsInCapitals(*begin, body_size)));
+}
+
+string ParagraphToMarkdown(LineIterator begin, LineIterator end) {
+	string out = StartsWithLetterMarker(*begin) ? "- " : "";
+	// Entries of a table of contents keep their lines, by two spaces at their ends.
+	for (auto line = begin; line != end; ++line) {
+		const bool last = line + 1 == end;
+		if (last || HasDottedLeader(line->text)) {
+			out += StyledText(JoinLines(begin, line + 1)) + (last ? "\n" : "  \n");
+			begin = line + 1;
+		}
+	}
+	return out;
+}
+
+string ListItemToMarkdown(LineIterator begin, LineIterator end) {
+	auto words = JoinLines(begin, end);
+	words.front().style = pdf_page::FontStyle(); // bold type must not enclose the marker
+	return ElemMarkdownListLine(StyledText(std::move(words))) + "\n";
+}
+
+// How deep the items of a list are nested, from where they start on the page.
+class ListNesting {
+public:
+	size_t Depth(const ElemLine &line, int page_number) {
+		if (page_number != page || line.reading_y0 < previous_y0) {
+			lefts.clear();
+		}
+		page = page_number;
+		previous_y0 = line.reading_y0;
+		const double tolerance = 0.7 * (line.y1 - line.y0);
+		while (!lefts.empty() && line.x0 < lefts.back() - tolerance) {
+			lefts.pop_back();
+		}
+		if (lefts.empty() || line.x0 > lefts.back() + tolerance) {
+			lefts.push_back(line.x0);
+		}
+		return lefts.size() - 1;
+	}
+
+private:
+	std::vector<double> lefts;
+	double previous_y0 = 0.0;
+	int page = 0;
+};
+
+// Heading levels from the text sizes in use: the largest is level 1. Headings no larger
+// than the body come below all of those.
+class HeadingLevels {
+public:
+	HeadingLevels(const std::vector<PdfElementRow> &elements, bool is_ocr) {
+		std::vector<double> all;
+		for (auto &element : elements) {
+			if (element.element_type == "heading" && element.relative_size >= ELEM_HEADING_SIZE_RATIO) {
+				all.push_back(element.relative_size);
+			}
+		}
+		std::sort(all.begin(), all.end(), std::greater<double>());
+		// The height of a scanned line depends on its letters.
+		const double same_size = is_ocr ? 0.8 : 0.96;
+		for (double size : all) {
+			if (sizes.empty() || size < same_size * sizes.back()) {
+				sizes.push_back(size);
+			}
+		}
+	}
+	size_t Level(double relative_size) const {
+		size_t level = 1;
+		if (relative_size < ELEM_HEADING_SIZE_RATIO) {
+			level += sizes.size();
+		} else {
+			while (level < sizes.size() && relative_size <= sizes[level]) {
+				level++;
+			}
+		}
+		return MinValue<size_t>(level, 6);
+	}
+
+private:
+	std::vector<double> sizes; // the largest of each level
+};
+
+// Whether most of the document is set in a typewriter font, which then says nothing.
+bool IsTypewritten(const std::vector<PdfElementPage> &pages) {
+	size_t all = 0, monospaced = 0;
+	for (auto &page : pages) {
+		for (auto &line : page.lines) {
+			for (auto &word : line.words) {
+				all += word.text.size();
+				monospaced += word.style.monospaced ? word.text.size() : 0;
+			}
+		}
+	}
+	return monospaced * 2 > all;
+}
+
+// Lines that stand alone at the same height at the top or bottom of page after page:
+// running titles and page numbers, which are no headings even in capitals or bold type.
+class RunningLines {
+public:
+	RunningLines(const std::vector<PdfElementPage> &pages, const std::vector<PdfElementRow> &elements) {
+		std::map<int, std::pair<const PdfElementRow *, const PdfElementRow *>> outermost;
+		for (auto &element : elements) {
+			auto &page = outermost.emplace(element.page_number, std::make_pair(&element, &element)).first->second;
+			page.first = element.y0 < page.first->y0 ? &element : page.first;
+			page.second = element.y0 > page.second->y0 ? &element : page.second;
+		}
+		for (auto &page : outermost) {
+			for (auto element : {page.second.first, page.second.second}) {
+				if (element->end_line - element->first_line == 1) {
+					heights[Height(*element)]++;
+					texts[element->text]++;
+				}
+			}
+		}
+		min_pages = MaxValue<size_t>(3, pages.size() / 3);
+	}
+	bool Contains(const PdfElementRow &element) const {
+		if (element.relative_size >= ELEM_HEADING_SIZE_RATIO) {
+			// Larger type is good evidence of a heading, so its text must repeat as well.
+			auto text = texts.find(element.text);
+			return text != texts.end() && text->second >= 3;
+		}
+		auto height = heights.find(Height(element));
+		return height != heights.end() && height->second >= min_pages;
+	}
+
+private:
+	static int64_t Height(const PdfElementRow &element) {
+		return std::llround(element.y0 / 2.0);
+	}
+	std::map<int64_t, size_t> heights; // how many pages have such a line there
+	std::map<string, size_t> texts;    // ...and with this text
+	size_t min_pages;
+};
+
+// Text turned against the rest of its page: a stamp in the margin, a label of an axis.
+bool IsTurned(const PdfElementPage &page, const ElemLine &line) {
+	// Such lines come after the page's other text.
+	auto &first = page.lines.front();
+	return line.table < 0 && line.words.front().rotation != (first.table < 0 ? first.words.front().rotation : 0);
+}
+
+string ToMarkdown(std::vector<PdfElementPage> &pages) {
+	if (IsTypewritten(pages)) {
+		for (auto &page : pages) {
+			for (auto &line : page.lines) {
+				for (auto &word : line.words) {
+					word.style.monospaced = false;
+				}
+			}
+		}
+	}
+	const auto elements = ClassifyElements(pages);
+	const RunningLines running_lines(pages, elements);
+	const HeadingLevels levels(
+	    elements, std::any_of(pages.begin(), pages.end(), [](const PdfElementPage &p) { return p.is_ocr; }));
+	string out;
+	ListNesting nesting;
+	bool after_list_item = false;
+	auto add = [&](const string &block, bool is_list_item) {
+		out += (out.empty() || (after_list_item && is_list_item) ? "" : "\n") + block;
+		after_list_item = is_list_item;
+	};
+	auto add_heading = [&](double relative_size, LineIterator begin, LineIterator end) {
+		add(string(levels.Level(relative_size), '#') + " " + PlainText(JoinLines(begin, end)) + "\n", false);
+	};
+	auto page = pages.begin();
+	for (auto element = elements.begin(); element != elements.end(); ++element) {
+		while (page->page_number != element->page_number) {
+			++page;
+		}
+		const auto begin = page->lines.begin() + element->first_line;
+		auto end = page->lines.begin() + element->end_line;
+		const bool is_heading_by_size = element->relative_size >= ELEM_HEADING_SIZE_RATIO;
+		const bool may_be_heading =
+		    !running_lines.Contains(*element) && !IsTurned(*page, *begin) && HasLetter(element->text);
+		if (begin->table >= 0) {
+			add(TableToMarkdown(page->tables[begin->table].cells), false);
+			continue;
+		}
+		if (!is_heading_by_size && std::all_of(begin, end, IsMonospaced)) {
+			// Blank lines divide code into several elements.
+			while (element + 1 != elements.end() && element[1].page_number == element->page_number &&
+			       page->lines[element[1].first_line].table < 0 &&
+			       std::all_of(end, page->lines.begin() + element[1].end_line, IsMonospaced)) {
+				++element;
+				end = page->lines.begin() + element->end_line;
+			}
+			add(CodeToMarkdown(begin, end), false);
+			continue;
+		}
+		if (element->element_type == "heading" && may_be_heading && !HasDottedLeader(begin->text)) {
+			add_heading(element->relative_size, begin, end);
+			continue;
+		}
+		auto starts = ParagraphStarts(begin, end);
+		starts.push_back(end);
+		const bool is_list_item = element->element_type == "list_item";
+		const string indent = is_list_item ? string(4 * nesting.Depth(*begin, element->page_number), ' ') : "";
+		for (size_t i = 0; i + 1 < starts.size(); i++) {
+			const auto from = starts[i], to = starts[i + 1];
+			if (is_list_item && i == 0) {
+				add(indent + ListItemToMarkdown(from, to), true);
+			} else if (may_be_heading && IsHeadingByStyle(from, to, element->font_size / element->relative_size)) {
+				add_heading(1.0, from, to);
+			} else {
+				// A paragraph set in from the marker belongs to its item.
+				const bool in_item = is_list_item && from->x0 - begin->x0 > 0.7 * (begin->y1 - begin->y0);
+				add((in_item ? indent + "    " : "") + ParagraphToMarkdown(from, to), StartsWithLetterMarker(*from));
+			}
+		}
+	}
+	return out;
+}
+
+} // namespace
+
+string DocToMarkdown(ClientContext &context, const string &bytes, const string &name, const PdfOptions &opt) {
+	PdfElementScan scan(context, bytes, name, opt);
+	TaskExecutor executor(context);
+	const auto pages = static_cast<idx_t>(scan.EndPage() - scan.FirstPage());
+	const auto threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
+	for (idx_t i = 1; i < MinValue(pages, threads); i++) {
+		executor.ScheduleTask(make_uniq<ReadMarkdownPages>(executor, context, scan, opt));
+	}
+	ReadMarkdownPages::Run(context, scan, opt);
+	executor.WorkOnTasks();
+	return ToMarkdown(scan.WaitForPages());
 }
 
 } // namespace pdf

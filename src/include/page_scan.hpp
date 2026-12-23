@@ -19,6 +19,8 @@ class PdfPageScan : public GlobalTableFunctionState {
 public:
 	// Opens the file; throws when it is not a readable PDF.
 	PdfPageScan(ClientContext &context, const string &path, const PdfOptions &opt);
+	// A document that is in memory already; `bytes` must outlive this. `name` is for errors.
+	PdfPageScan(ClientContext &context, const string &bytes, const string &name, const PdfOptions &opt);
 	// A file that could not be opened and is skipped: it has no pages.
 	explicit PdfPageScan(string path) : path(std::move(path)) {
 	}
@@ -55,6 +57,8 @@ public:
 	void ReturnDocument(PdfDocument document);
 
 private:
+	void Open(ClientContext &context, const PdfOptions &opt);
+
 	string path;
 	string password;
 	string owned_bytes;
@@ -91,6 +95,10 @@ class PdfWholeFileScan : public PdfPageScan {
 public:
 	PdfWholeFileScan(ClientContext &context, const string &path, const PdfOptions &opt)
 	    : PdfPageScan(context, path, opt), next_page(FirstPage()),
+	      results(static_cast<size_t>(MaxValue(0, EndPage() - FirstPage()))), unfinished(results.size()) {
+	}
+	PdfWholeFileScan(ClientContext &context, const string &bytes, const string &name, const PdfOptions &opt)
+	    : PdfPageScan(context, bytes, name, opt), next_page(FirstPage()),
 	      results(static_cast<size_t>(MaxValue(0, EndPage() - FirstPage()))), unfinished(results.size()) {
 	}
 
