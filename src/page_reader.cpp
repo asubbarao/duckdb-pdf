@@ -6,6 +6,7 @@
 
 #include "Object.h"
 #include "PDFDoc.h"
+#include "GfxState.h"
 #include "Page.h"
 #include "Stream.h"
 #include "TextOutputDev.h"
@@ -13,6 +14,7 @@
 #include "goo/GooString.h"
 
 #include <algorithm>
+#include <cmath>
 #include <deque>
 #include <iterator>
 #include <optional>
@@ -67,7 +69,117 @@ void ForEachWord(LIST &list, FUNCTION function) {
 	}
 }
 
-// Collects a page's words, and remembers which of the drawn characters were spaces:
+// Whether a line this far across and along counts as horizontal or vertical: scans and
+// some drawing programs tilt their rules by a fraction of a degree.
+bool IsStraight(double across, double along) {
+	return across <= std::max(1.0, 0.02 * along);
+}
+
+// A filled rectangle no thicker than this is a rule drawn as a rectangle.
+constexpr double MAX_FILLED_RULE_THICKNESS = 3.0;
+
+// Turns painted paths into rules, cut to what the clip path leaves visible.
+class RuleCollector {
+public:
+	std::vector<Rule> rules;
+
+	void Stroke(const GfxState &state) {
+		ForEachSubpath(state, [&](const std::vector<Point> &points) {
+			for (size_t i = 1; i < points.size(); i++) {
+				if (!points[i].curved) {
+					Add(state, points[i - 1], points[i]);
+				}
+			}
+		});
+	}
+
+	void Fill(const GfxState &state) {
+		ForEachSubpath(state, [&](const std::vector<Point> &points) {
+			if (!IsRectangle(points)) {
+				return;
+			}
+			const double x0 = std::min(points[0].x, points[2].x), x1 = std::max(points[0].x, points[2].x);
+			const double y0 = std::min(points[0].y, points[2].y), y1 = std::max(points[0].y, points[2].y);
+			const double middle_x = 0.5 * (x0 + x1), middle_y = 0.5 * (y0 + y1);
+			if (y1 - y0 <= MAX_FILLED_RULE_THICKNESS && x1 - x0 > y1 - y0) {
+				Add(state, {x0, middle_y}, {x1, middle_y});
+			} else if (x1 - x0 <= MAX_FILLED_RULE_THICKNESS) {
+				Add(state, {middle_x, y0}, {middle_x, y1});
+			} else {
+				Add(state, {x0, y0}, {x1, y0}, /*is_fill_edge=*/true);
+				Add(state, {x0, y1}, {x1, y1}, /*is_fill_edge=*/true);
+				Add(state, {x0, y0}, {x0, y1}, /*is_fill_edge=*/true);
+				Add(state, {x1, y0}, {x1, y1}, /*is_fill_edge=*/true);
+			}
+		});
+	}
+
+private:
+	struct Point {
+		double x = 0.0;
+		double y = 0.0;
+		bool curved = false; // reached by a curve
+	};
+
+	template <class FUNCTION>
+	static void ForEachSubpath(const GfxState &state, FUNCTION function) {
+		const GfxPath *path = state.getPath();
+		for (int s = 0; path && s < path->getNumSubpaths(); s++) {
+			const GfxSubpath *subpath = path->getSubpath(s);
+			std::vector<Point> points;
+			for (int i = 0; i < subpath->getNumPoints(); i++) {
+				Point point;
+				state.transform(subpath->getX(i), subpath->getY(i), &point.x, &point.y);
+				// Control points are marked; the point after them ends the curve.
+				point.curved = subpath->getCurve(i) || (i > 0 && subpath->getCurve(i - 1));
+				points.push_back(point);
+			}
+			function(points);
+		}
+	}
+
+	static bool IsRectangle(const std::vector<Point> &points) {
+		if (points.size() < 4 || points.size() > 5) {
+			return false;
+		}
+		for (size_t i = 0; i < 4; i++) {
+			const Point &a = points[i], &b = points[(i + 1) % 4];
+			const double dx = std::fabs(a.x - b.x), dy = std::fabs(a.y - b.y);
+			if (a.curved || b.curved || !IsStraight(std::min(dx, dy), std::max(dx, dy))) {
+				return false;
+			}
+		}
+		return points.size() == 4 ||
+		       (std::fabs(points[4].x - points[0].x) < 0.1 && std::fabs(points[4].y - points[0].y) < 0.1);
+	}
+
+	void Add(const GfxState &state, const Point &a, const Point &b, bool is_fill_edge = false) {
+		const double dx = std::fabs(a.x - b.x), dy = std::fabs(a.y - b.y);
+		if (!IsStraight(std::min(dx, dy), std::max(dx, dy))) {
+			return;
+		}
+		double clip_x0, clip_y0, clip_x1, clip_y1;
+		state.getClipBBox(&clip_x0, &clip_y0, &clip_x1, &clip_y1);
+		Rule rule;
+		rule.is_fill_edge = is_fill_edge;
+		rule.x0 = std::max(std::min(a.x, b.x), clip_x0);
+		rule.x1 = std::min(std::max(a.x, b.x), clip_x1);
+		rule.y0 = std::max(std::min(a.y, b.y), clip_y0);
+		rule.y1 = std::min(std::max(a.y, b.y), clip_y1);
+		// The clip box may cut half of a line's own thickness, not more.
+		if (rule.x1 < rule.x0 - 1.0 || rule.y1 < rule.y0 - 1.0) {
+			return;
+		}
+		if (dx >= dy) {
+			rule.y0 = rule.y1 = 0.5 * (rule.y0 + rule.y1);
+		} else {
+			rule.x0 = rule.x1 = 0.5 * (rule.x0 + rule.x1);
+		}
+		rules.push_back(rule);
+	}
+};
+
+// Collects a page's words and rules, and remembers which of the drawn characters were spaces:
 // Poppler ends a word at a space and then forgets it.
 class WordOutput : public TextOutputDev {
 public:
@@ -84,6 +196,19 @@ public:
 	void incCharCount(int count) override {
 		position += count;
 		TextOutputDev::incCharCount(count);
+	}
+
+	void stroke(GfxState *state) override {
+		rules.Stroke(*state);
+	}
+	void fill(GfxState *state) override {
+		rules.Fill(*state);
+	}
+	void eoFill(GfxState *state) override {
+		rules.Fill(*state);
+	}
+	std::vector<Rule> TakeRules() {
+		return std::move(rules.rules);
 	}
 
 	// A character's position counts the bytes of text drawn before it, as TextWord does.
@@ -106,6 +231,7 @@ private:
 		                           [](const DrawnCharacter &c, int wanted) { return c.position < wanted; });
 		return at != drawn.end() && at->position == character ? at : drawn.end();
 	}
+	RuleCollector rules;
 	std::vector<DrawnCharacter> drawn; // by position
 	int position = 0;
 };
@@ -117,6 +243,8 @@ struct PageReader::State {
 	size_t kept_bytes = 0;
 	std::set<int> visited; // object numbers of the fonts, forms and streams already seen
 	PDFDoc doc;
+	std::vector<Rule> rules; // of `rules_page`
+	int rules_page = -1;
 
 	State(const std::string &bytes, const std::string &password)
 	    : doc(new MemStream(bytes.data(), 0, static_cast<Goffset>(bytes.size()), Object::null()),
@@ -217,6 +345,8 @@ std::vector<Word> PageReader::Words(int page_index) {
 	WordOutput output;
 	doc.displayPageSlice(&output, page_index + 1, 72, 72, /*rotate=*/0, /*useMediaBox=*/false, /*crop=*/false,
 	                     /*printing=*/false, -1, -1, -1, -1);
+	state->rules = output.TakeRules();
+	state->rules_page = page_index;
 	auto list = output.makeWordList();
 	if (!list) {
 		return words;
@@ -239,6 +369,14 @@ std::vector<Word> PageReader::Words(int page_index) {
 		words.push_back(std::move(word));
 	});
 	return words;
+}
+
+const std::vector<Rule> &PageReader::Rules(int page_index) {
+	if (Open().rules_page != page_index) {
+		state->rules.clear();
+		Words(page_index);
+	}
+	return state->rules;
 }
 
 } // namespace pdf_page

@@ -78,6 +78,9 @@ public:
 	std::vector<pdf_page::Word> Words() const {
 		return reader->Words(index);
 	}
+	const std::vector<pdf_page::Rule> &Rules() const {
+		return reader->Rules(index);
+	}
 
 private:
 	unique_ptr<poppler::page> page;

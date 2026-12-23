@@ -10,7 +10,10 @@
 #
 name: Main Extension Distribution Pipeline
 on:
+  # A branch with a pull request runs once, for the pull request.
   push:
+    branches: [main]
+    tags: ["**"]
   pull_request:
   workflow_dispatch:
 

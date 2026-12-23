@@ -804,7 +804,7 @@ static void PdfPagesInfoScan(ClientContext &context, TableFunctionInput &data_p,
 			string bytes;
 			ReadAllBytes(context, st.current_file, bytes);
 			auto doc = LoadDoc(bytes, bind.opt.password, st.current_file);
-			st.has_page_labels = pdf_qpdf::HasPageLabels(bytes, bind.opt.password);
+			st.has_page_labels = doc.HasPageLabels();
 			st.page_count = doc->pages();
 			for (int i = 0; i < st.page_count; i++) {
 				auto page = doc.Page(i);

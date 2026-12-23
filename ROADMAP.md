@@ -10,7 +10,7 @@ Status: **done**, **open** (in an open pull request), **next**, **planned**,
 
 ## Where it stands
 
-Measured 2026-12-23 with S1 to S5 in place, on a 4-core cloud machine. The scripts
+Measured 2026-12-23 with S1 to S5, A1, A2 and T1 to T3 in place, on a 4-core cloud machine. The scripts
 are in `bench/` and print these lines again.
 
 Text of the 117-page GeoTopo book, native text only. Times are the median of 100
@@ -36,14 +36,17 @@ score, mean over documents):
 
 | Tool | Precision | Recall | F1 | Time |
 |---|---:|---:|---:|---:|
+| duckdb-pdf | 0.929 (0.652 before) | 0.919 (0.621 before) | 0.924 (0.637 before) | 0.3 s |
 | PyMuPDF | 0.761 | 0.673 | 0.715 | 96.0 s |
-| duckdb-pdf | 0.652 | 0.621 | 0.637 | 0.7 s |
 | Camelot, stream | 0.519 | 0.800 | 0.630 | 15.9 s |
 | pdfplumber | 0.609 | 0.563 | 0.585 | 30.5 s |
 | Camelot, lattice | 0.593 | 0.554 | 0.573 | 81.9 s |
 
-So both are fast now, tables are second in accuracy, and plain text is less
-accurate than it should be. Accuracy comes next.
+On the 27 EU documents, which nobody tuned against, F1 is 0.984; on the 40 US
+documents used for development it is 0.883.
+
+So duckdb-pdf leads on table accuracy and on speed. Plain text is still less
+accurate than pypdfium2, PyMuPDF and pypdf, and comes next.
 
 ## 1. Fixes that were finished but never merged
 
@@ -69,12 +72,12 @@ accurate than it should be. Accuracy comes next.
 
 | ID | Item | Why | Status |
 |---|---|---|---|
-| A1 | Do not insert a space where the PDF has none | 2,900 of the 14,200 wrong characters on GeoTopo are spaces inside `x1` or `R2`, set as subscripts | done (accuracy 0.901 to 0.937 with A2) |
-| A2 | Keep two lines apart when a superscript stretches the first | Words of the next line are read into the middle of the line above | done |
-| T1 | Read ruling lines the way they are painted | The current reader ignores saved graphics states, form XObjects, the crop box and page rotation, and counts clip paths as lines | planned |
-| T2 | One grid per table, not per page | All rules on a page are pooled, so two ruled tables on one page break each other | planned |
-| T3 | Fill spanning cells and split unruled rows inside ruled boxes | Common in government tables; costs both precision and recall | planned |
-| T4 | Use horizontal-only rules to find where a table starts and ends | Journal-style tables have no vertical lines | planned |
+| A1 | Do not insert a space where the PDF has none | 2,900 of the 14,200 wrong characters on GeoTopo are spaces inside `x1` or `R2`, set as subscripts | open (accuracy 0.901 to 0.937 with A2) |
+| A2 | Keep two lines apart when a superscript stretches the first | Words of the next line are read into the middle of the line above | open |
+| T1 | Read ruling lines the way they are painted | The current reader ignores saved graphics states, form XObjects, the crop box and page rotation, and counts clip paths as lines | open |
+| T2 | One grid per table, not per page | All rules on a page are pooled, so two ruled tables on one page break each other | open |
+| T3 | Keep merged cells whole, and split rows and columns that the page leaves unruled | Common in government tables; costs both precision and recall. A merged cell stands in its first column and the others are empty, as in the Python tools | open |
+| T4 | Use horizontal-only rules to find where a table starts and ends | Journal-style tables have no vertical lines. Less urgent than it was: finding columns from the gutters between words already reads most of them | planned |
 
 US documents are the development set for table work and EU documents are held
 back, so a gain has to show on files nobody tuned against.

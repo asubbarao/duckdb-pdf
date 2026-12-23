@@ -112,6 +112,7 @@ set(EXTENSION_SOURCES
     src/pdf_output.cpp
     src/pdf_options.cpp
     src/pdf_layout.cpp
+    src/pdf_ruled_tables.cpp
     src/pdf_table_grid.cpp
     src/pdf_page_ocr.cpp
     src/read_pages.cpp

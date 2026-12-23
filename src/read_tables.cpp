@@ -19,11 +19,7 @@ struct ReadPdfTablesBindData : public TableFunctionData {
 
 using TableGrid = std::vector<std::vector<std::string>>;
 
-struct ReadPdfTablesScan : public PdfWholeFileScan<std::vector<TableGrid>> {
-	using PdfWholeFileScan::PdfWholeFileScan;
-
-	std::vector<pdf_qpdf::RuledSegment> ruling_segments;
-};
+using ReadPdfTablesScan = PdfWholeFileScan<std::vector<TableGrid>>;
 
 struct TableRow {
 	int page = 0;        // 1-based
@@ -56,14 +52,6 @@ static unique_ptr<GlobalTableFunctionState> ReadPdfTablesInit(ClientContext &con
 		// e.g. "read_pdf_tables: read_pdf: could not open '...'"
 		ErrorData ed(e);
 		throw InvalidInputException("read_pdf_tables: %s", ed.HasError() ? ed.RawMessage() : string(e.what()));
-	}
-	// Lattice ruling lines: collect axis-aligned rules from every page content
-	// stream once via qpdf (poppler-cpp exposes no path API). Best-effort: any
-	// failure leaves the whitespace/stream column model as the sole path.
-	try {
-		g->ruling_segments = pdf_qpdf::ExtractRulingLines(g->Bytes(), bind.opt.password);
-	} catch (...) {
-		g->ruling_segments.clear();
 	}
 	return std::move(g);
 }
@@ -117,10 +105,8 @@ static void ReadPdfTablesDecode(ClientContext &context, TableFunctionInput &data
 	if (!lane.started) {
 		lane.started = true;
 		g.ReadPages(context, [&](const PdfPage &page, int page_idx) {
-			// Lattice first when the page content stream has ruling lines;
-			// ReconstructTableGrids falls back to the whitespace/stream model.
-			RulingLines rules = RulesForPage(g.ruling_segments, page_idx);
-			return ReconstructTableGrids(TableWords(page, bind.opt), &rules, bind.opt.force_tables);
+			auto words = TableWords(page, bind.opt);
+			return ReconstructTableGrids(std::move(words), page.Rules(), bind.opt.force_tables);
 		});
 		if (lane.lane == 0) {
 			int page_number = g.FirstPage();
