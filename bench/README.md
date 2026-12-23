@@ -16,6 +16,10 @@ git clone --depth 1 https://github.com/py-pdf/sample-files
     --dataset tabula-java/src/test/resources/technology/tabula/icdar2013-dataset GeoTopo.pdf
 .venv/bin/python bench/text.py GeoTopo.pdf --tools duckdb,pypdfium2,pymupdf,pypdf,pdfplumber,pdftotext \
     --truth GeoTopo.pdf=py-pdf-benchmarks/read/extraction-ground-truth/GeoTopo-book.txt --repeats 20
+# pytesseract also needs the tesseract program; one thread each
+.venv/bin/pip install pytesseract
+OMP_THREAD_LIMIT=1 .venv/bin/python bench/ocr.py --tools duckdb,pytesseract --dpi 200 --limit 11 \
+    tabula-java/src/test/resources/technology/tabula/icdar2013-dataset/competition-dataset-us
 ```
 
 `GeoTopo.pdf` is in py-pdf/sample-files. None of these files are copied into this

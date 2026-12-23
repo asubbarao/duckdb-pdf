@@ -330,13 +330,37 @@ Pix *BufferToPix(const unsigned char *base, int w, int h, int bpr, ImageFormat f
 	return pix;
 }
 
+// Everything that is not ink, or next to it, becomes one even shade of paper.
+// The letters keep their grey edges: Tesseract's recognizer reads grey, and a
+// black-and-white picture costs it thin strokes ("Travel" becomes "Travet").
+// The shade is the paper's own. Pure white would put an edge around each word,
+// and Tesseract then takes some paragraphs for pictures and skips them.
+static constexpr int INK_MARGIN = 5; // pixels, 2 on each side
+static constexpr int SPECK_SIZE = 2; // a smaller spot is dust, at SPECK_MIN_DPI and above
+static constexpr int SPECK_MIN_DPI = 300;
+
+void ClearPaper(Pix *grey, Pix *ink, int dpi) {
+	Pix *letters = dpi >= SPECK_MIN_DPI
+	                   ? pixSelectBySize(ink, SPECK_SIZE, SPECK_SIZE, 8, L_SELECT_IF_EITHER, L_SELECT_IF_GTE, nullptr)
+	                   : pixClone(ink);
+	Pix *paper = letters ? pixDilateBrick(nullptr, letters, INK_MARGIN, INK_MARGIN) : nullptr;
+	if (paper) {
+		pixInvert(paper, paper);
+		l_float32 shade = 0.0f;
+		if (pixGetRankValueMasked(grey, paper, 0, 0, 4, 0.5f, &shade, nullptr) == 0) {
+			pixSetMasked(grey, paper, static_cast<l_uint32>(shade));
+		}
+	}
+	pixDestroy(&paper);
+	pixDestroy(&letters);
+}
+
 // Conservative OCR preprocessing pipeline. Every leptonica call is null-guarded;
 // on any failure we return the best Pix produced so far (or nullptr).
 //   1. grayscale
 //   2. deskew (if |angle| > 0.3°)
 //   3. optional halftone smoothing
-//   4. binarize (Otsu)
-//   5. despeckle (light 2x2 close-open at >=300 dpi)
+//   4. clear the paper between the letters (see ClearPaper)
 Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, bool deskew = true) {
 	if (!pixs) {
 		return nullptr;
@@ -352,7 +376,7 @@ Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, bool deskew = true) 
 	if (depth >= 24) {
 		pixg = pixConvertRGBToGray(pixs, 0.0f, 0.0f, 0.0f);
 	} else if (depth == 8) {
-		pixg = pixClone(pixs);
+		pixg = pixCopy(nullptr, pixs);
 	} else {
 		pixg = pixConvertTo8(pixs, 0);
 	}
@@ -397,18 +421,10 @@ Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, bool deskew = true) 
 		pixSetResolution(pixg, dpi, dpi);
 		return pixg;
 	}
-	pixDestroy(&pixg);
-
-	if (dpi >= 300) {
-		char seq[] = "c2.2 o2.2";
-		Pix *pixc = pixMorphCompSequence(pixb, seq, 0);
-		if (pixc) {
-			pixDestroy(&pixb);
-			pixb = pixc;
-		}
-	}
-	pixSetResolution(pixb, dpi, dpi);
-	return pixb;
+	ClearPaper(pixg, pixb, dpi);
+	pixDestroy(&pixb);
+	pixSetResolution(pixg, dpi, dpi);
+	return pixg;
 }
 
 // Silence tesseract/leptonica tprintf spam during Init only. Root cause of

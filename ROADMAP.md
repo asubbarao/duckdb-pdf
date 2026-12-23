@@ -106,8 +106,8 @@ back, so a gain has to show on files nobody tuned against.
 | N3 | `pdf_fill_form`: fill form fields, and flatten them | They could be read but not written | open |
 | N4 | Redact by removing text from the page instead of replacing the page with a picture | Keeps the rest of the page searchable and sharp | open: `pdf_redact(..., method := 'text')`. Of 583 pages of 200 sample PDFs, one random word each, 539 stay text and 44 become pictures; PyMuPDF finds nothing left under a box |
 | N5 | PDF/A checks beyond reading the claimed level | Today the claim in the metadata is reported as it stands | planned |
-| N6 | OCR benchmark: scanned pages with known text | There is no measured OCR accuracy yet | planned |
-| N7 | Apple Vision OCR loses the end of the last word on a line | [Issue 47](https://github.com/asubbarao/duckdb-pdf/issues/47) | waiting on a Mac |
+| N6 | OCR benchmark, and better OCR | `bench/ocr.py`: 22 pages drawn as scans, share of words found. At 300 dpi 98.7% became 99.0% (pytesseract 98.1%), at 200 dpi 97.4% became 98.6% (98.0%), at 150 dpi 91.6% became 97.0%. Tesseract now gets the grey picture with clean paper, not a black-and-white one, which costs 10% more time | open |
+| N7 | Apple Vision OCR loses the end of the last word on a line | [Issue 47](https://github.com/asubbarao/duckdb-pdf/issues/47). Not reproduced in 120 test pages on macOS 15.6.1, whose Vision has no Polish; the reported letters look Polish, so a newer model may be the cause. A repair exists and mends the damage when it is put in by hand. It waits for a page that fails | waiting on a failing page |
 | N8 | PDFium as an optional, permissively licensed backend | [Issue 46](https://github.com/asubbarao/duckdb-pdf/issues/46). Also the fastest and most accurate text above. A second engine doubles what must be tested, so S1 and A1 come first | planned |
 
 ## Not doing
