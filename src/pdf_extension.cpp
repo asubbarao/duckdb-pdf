@@ -588,7 +588,7 @@ static bool LayoutIsAlphabeticWord(const string &text) {
 // LayoutLineIds is defined after the band code that calls it.
 // `spanning_lines`, when given, receives one flag per line id (index id - 1):
 // whether that line crosses a column gutter.
-static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, std::vector<int32_t> &bands,
+static std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<int32_t> &bands,
                                           const std::vector<std::pair<double, double>> &gutters = {},
                                           std::vector<bool> *spanning_lines = nullptr);
 // Words set this much larger than the body font are display type — titles and
@@ -793,9 +793,65 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 	return {{best.first, best.second}};
 }
 
+// Map a fully turned page's words into reading coordinates: the frame the text
+// reads in, where the band axis runs across the columns and the line axis down
+// the lines. The copies are upright in that frame by construction, so their
+// rotation is cleared; the order is unchanged, so band and line ids index the
+// original words.
+static std::vector<LayoutWord> LayoutToReadingCoords(const std::vector<LayoutWord> &words, int rotation) {
+	std::vector<LayoutWord> reading = words;
+	for (auto &w : reading) {
+		const double x0 = w.x0, y0 = w.y0, x1 = w.x1, y1 = w.y1;
+		switch (rotation) {
+		case 1: // quarter turn: columns separate in y, lines stack in -x
+			w.x0 = y0;
+			w.x1 = y1;
+			w.y0 = -x1;
+			w.y1 = -x0;
+			break;
+		case 2: // upside down: both axes mirror
+			w.x0 = -x1;
+			w.x1 = -x0;
+			w.y0 = -y1;
+			w.y1 = -y0;
+			break;
+		default: // 270: columns separate in -y, lines stack in x
+			w.x0 = -y1;
+			w.x1 = -y0;
+			w.y0 = x0;
+			w.y1 = x1;
+			break;
+		}
+		w.rotation = 0;
+	}
+	return reading;
+}
+
 // Split a page into reading columns. Returns a 0-based band id per input word,
 // parallel to `words`; an all-zero result means one column.
+//
+// A fully turned page — every word the same nonzero rotation — reads in a
+// rotated frame: its columns separate along the display axis the upright code
+// never looks at (a /Rotate 90 two-column page's columns are 157pt apart in y,
+// not x), so the body-word filter below would find nothing and the page would
+// read row-major, and upside-down even fuse the two columns into one line
+// (rotation 2 groups by y-overlap). Map such a page into reading coordinates
+// first — the band axis runs across the columns in reading order, the line
+// axis down the lines in reading order — and run the same analysis there. The
+// copies are upright in that frame by construction, so their rotation is
+// cleared; the band ids index the original words, so they map straight back.
+// Gutters are not passed through in reading coordinates: the callers' spanning
+// test only looks at upright fragments, and a fully turned page has none.
+//
+// The band floor is 12% of the page width, so it must be measured in the
+// frame the analysis runs in: the reading width for a fully turned page —
+// the display height on a quarter turn, the display width upside down —
+// not the display width the callers pass for upright pages. A ledger page
+// (1224pt media width) split at /Rotate 90/270 but not at 0/180, and a
+// small-type letter page did the opposite, because the floor was computed
+// against 792pt in one case and 612/1224pt in the other.
 static std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, double page_width,
+                                              double page_height,
                                               std::vector<std::pair<double, double>> *accepted_gutters = nullptr) {
 	std::vector<int32_t> band_of(words.size(), 0);
 	if (accepted_gutters) {
@@ -803,6 +859,28 @@ static std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &wor
 	}
 	if (words.size() < LAYOUT_MIN_WORDS_TO_SPLIT || page_width <= 0.0) {
 		return band_of;
+	}
+	int rotation = words.front().rotation & 3;
+	bool fully_turned = rotation != 0;
+	for (const auto &w : words) {
+		if ((w.rotation & 3) != rotation) {
+			fully_turned = false;
+			break;
+		}
+	}
+	if (fully_turned) {
+		std::vector<LayoutWord> reading = LayoutToReadingCoords(words, rotation);
+		// The recursive analysis runs in reading coordinates, so its band
+		// floor needs the reading width: the display height on a quarter
+		// turn (the page is that wide in the reading frame), the display
+		// width upside down (same dimensions either way). Without this the
+		// floor is 12% of the display width and the split decision flips
+		// with the page's rotation.
+		double reading_width = page_width;
+		if (page_height > 0.0 && (rotation == 1 || rotation == 3)) {
+			reading_width = page_height;
+		}
+		return LayoutColumnBands(reading, reading_width, 0.0, nullptr);
 	}
 	std::vector<double> sizes;
 	for (const auto &w : words) {
@@ -924,12 +1002,31 @@ static std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &wor
 
 // 1-based line ids in reading order: columns left to right, lines top to bottom
 // within a column. Parallel to `words`.
-static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, std::vector<int32_t> &bands,
+static std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<int32_t> &bands,
                                           const std::vector<std::pair<double, double>> &gutters,
                                           std::vector<bool> *spanning_lines) {
 	std::vector<int32_t> line_of(words.size(), 0);
 	if (words.empty()) {
 		return line_of;
+	}
+	// A fully turned page groups its lines in the frame it reads in, not the
+	// display frame: the bands already come from reading coordinates, but the
+	// grouping below ran on the display boxes, so a quarter-turned row split
+	// into one line per column while the upright page merged it
+	// (pdf_text_rotated_pages.test:106). Map the words first — rotation
+	// cleared, so the upright grouping applies — and the line ids still index
+	// the original words, as the bands do. Mixed-rotation pages are untouched:
+	// their turned words are margin stamps and axis labels, not the body.
+	int rotation = words.front().rotation & 3;
+	bool fully_turned = rotation != 0;
+	for (const auto &w : words) {
+		if ((w.rotation & 3) != rotation) {
+			fully_turned = false;
+			break;
+		}
+	}
+	if (fully_turned) {
+		words = LayoutToReadingCoords(words, rotation);
 	}
 	struct LineGroup {
 		std::vector<size_t> members;
@@ -985,7 +1082,13 @@ static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, 
 		}
 	}
 	// A line of turned text is the same test turned with it: words of one rotation in
-	// one band whose boxes overlap across the direction they are read.
+	// one band whose boxes overlap across the direction they are read. Upside-down
+	// text (rotation 2) runs horizontally, so it groups by height like upright text;
+	// quarter-turned text (1, 3) runs vertically, so it groups by column. And two
+	// vertical runs that share an x but sit far apart along the reading direction
+	// are two lines, not one — a rotated two-column page maps both columns onto the
+	// same x — so a quarter-turned word also has to sit next to the line it joins:
+	// no further along the reading direction than its own width (about one em).
 	std::sort(turned.begin(), turned.end(), [&](size_t a, size_t b) {
 		if (bands[a] != bands[b]) {
 			return bands[a] < bands[b];
@@ -993,7 +1096,11 @@ static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, 
 		if (words[a].rotation != words[b].rotation) {
 			return words[a].rotation < words[b].rotation;
 		}
-		if (words[a].x0 != words[b].x0) {
+		if (words[a].rotation == 2) {
+			if (words[a].y0 != words[b].y0) {
+				return words[a].y0 < words[b].y0;
+			}
+		} else if (words[a].x0 != words[b].x0) {
 			return words[a].x0 < words[b].x0;
 		}
 		return LayoutReadingKey(words[a]) < LayoutReadingKey(words[b]);
@@ -1005,9 +1112,20 @@ static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, 
 		              w.rotation == words[fragments.back().members.front()].rotation;
 		if (joined) {
 			const auto &fragment = fragments.back();
-			const double overlap = MinValue<double>(w.x1, fragment.x1) - MaxValue<double>(w.x0, fragment.x0);
-			const double narrower = MinValue<double>(w.x1 - w.x0, fragment.x1 - fragment.x0);
-			joined = narrower > 0.0 && overlap >= LAYOUT_LINE_OVERLAP_MIN_RATIO * narrower;
+			if (w.rotation == 2) {
+				const double overlap = MinValue<double>(w.y1, fragment.y1) - MaxValue<double>(w.y0, fragment.y0);
+				const double shorter = MinValue<double>(w.y1 - w.y0, fragment.y1 - fragment.y0);
+				joined = shorter > 0.0 && overlap >= LAYOUT_LINE_OVERLAP_MIN_RATIO * shorter;
+			} else {
+				const double overlap = MinValue<double>(w.x1, fragment.x1) - MaxValue<double>(w.x0, fragment.x0);
+				const double narrower = MinValue<double>(w.x1 - w.x0, fragment.x1 - fragment.x0);
+				joined = narrower > 0.0 && overlap >= LAYOUT_LINE_OVERLAP_MIN_RATIO * narrower;
+				if (joined) {
+					// Reading direction is top to bottom for 1, bottom to top for 3.
+					const double gap = w.rotation == 1 ? w.y0 - fragment.y1 : fragment.y0 - w.y1;
+					joined = gap <= w.x1 - w.x0;
+				}
+			}
 		}
 		if (joined) {
 			auto &fragment = fragments.back();
@@ -1124,7 +1242,10 @@ static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, 
 	}
 	std::sort(group_order.begin(), group_order.end(), [&](size_t a, size_t b) {
 		// Turned text is its own flow — margin stamps, axis labels, a sideways table
-		// header — read after the page's upright text, by band and then left to right.
+		// header — read after the page's upright text. Within it, lines follow the
+		// direction the page turns: a quarter turn's columns run right to left (1)
+		// or left to right (3), and upside-down lines run bottom to top (2).
+		// Within one column the order follows the reading key.
 		if (groups[a].rotated != groups[b].rotated) {
 			return !groups[a].rotated;
 		}
@@ -1132,10 +1253,21 @@ static std::vector<int32_t> LayoutLineIds(const std::vector<LayoutWord> &words, 
 			if (groups[a].band != groups[b].band) {
 				return groups[a].band < groups[b].band;
 			}
-			if (groups[a].x0 != groups[b].x0) {
-				return groups[a].x0 < groups[b].x0;
+			const int ra = words[groups[a].members.front()].rotation;
+			const int rb = words[groups[b].members.front()].rotation;
+			if (ra != rb) {
+				return ra < rb;
 			}
-			return groups[a].y0 < groups[b].y0;
+			if (ra == 2) {
+				if (groups[a].y0 != groups[b].y0) {
+					return groups[a].y0 > groups[b].y0;
+				}
+				return groups[a].x1 > groups[b].x1;
+			}
+			if (groups[a].x0 != groups[b].x0) {
+				return ra == 1 ? groups[a].x0 > groups[b].x0 : groups[a].x0 < groups[b].x0;
+			}
+			return ra == 1 ? groups[a].y0 < groups[b].y0 : groups[a].y1 > groups[b].y1;
 		}
 		auto section = [&](size_t group_index) {
 			if (groups[group_index].spanning) {
@@ -1207,12 +1339,12 @@ static size_t TrailingLineHyphenBytes(const string &line) {
 // A line ending in a hyphen is joined to the next line of the same column with
 // the hyphen dropped, as poppler does within a text flow; the last line of a
 // column or of the page keeps its hyphen, as there. read_pdf_words is untouched.
-static string LayoutPageText(const std::vector<LayoutWord> &words, double page_width) {
+static string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, double page_height) {
 	if (words.empty()) {
 		return string();
 	}
 	std::vector<std::pair<double, double>> gutters;
-	auto bands = LayoutColumnBands(words, page_width, &gutters);
+	auto bands = LayoutColumnBands(words, page_width, page_height, &gutters);
 	std::vector<bool> spanning;
 	auto lines = LayoutLineIds(words, bands, gutters, &spanning);
 	int32_t max_line = 0;
@@ -2830,11 +2962,11 @@ static std::pair<double, double> PageDisplayDimensions(poppler::page &page) {
 }
 
 static string LayoutAwarePageText(poppler::page &page, bool auto_layout, poppler::page::text_layout_enum layout,
-                                  double page_width) {
+                                  double page_width, double page_height) {
 	if (auto_layout) {
 		return LayoutPageText(
 		    LayoutWordsFromBoxes(MergeSpacelessBoxes(page.text_list(poppler::page::text_list_include_font))),
-		    page_width);
+		    page_width, page_height);
 	}
 	return PopplerPageText(page, layout);
 }
@@ -3433,7 +3565,7 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 				// has_text_layer flag always reflects the PDF itself, not the
 				// extraction path chosen by the caller.
 				if (g.needs_native_text) {
-					string native = LayoutAwarePageText(*page, auto_layout, layout, width);
+					string native = LayoutAwarePageText(*page, auto_layout, layout, width, height);
 					has_text_layer = pdf_ocr::HasGlyphs(native);
 					text = native;
 					const bool verify_layer = bind.opt.ocr_verify_layer && AlphanumericTokens(native).size() >= 10;
@@ -4590,12 +4722,12 @@ struct WordGrouping {
 // the result is scattered back out to `total` entries so callers can index it
 // by their own box index.
 static WordGrouping GroupLayoutWords(const std::vector<LayoutWord> &words, const std::vector<size_t> &origin,
-                                     size_t total, double page_width) {
+                                     size_t total, double page_width, double page_height) {
 	WordGrouping out;
 	out.line.assign(total, 0);
 	out.column.assign(total, 0);
 	std::vector<std::pair<double, double>> gutters;
-	auto bands = LayoutColumnBands(words, page_width, &gutters);
+	auto bands = LayoutColumnBands(words, page_width, page_height, &gutters);
 	auto lines = LayoutLineIds(words, bands, gutters);
 	for (size_t i = 0; i < origin.size(); i++) {
 		out.line[origin[i]] = lines[i];
@@ -4604,17 +4736,17 @@ static WordGrouping GroupLayoutWords(const std::vector<LayoutWord> &words, const
 	return out;
 }
 
-static WordGrouping GroupWordsNative(const std::vector<MergedTextBox> &boxes, double page_width) {
+static WordGrouping GroupWordsNative(const std::vector<MergedTextBox> &boxes, double page_width, double page_height) {
 	auto words = LayoutWordsFromBoxes(boxes);
 	std::vector<size_t> origin;
 	origin.reserve(boxes.size());
 	for (size_t i = 0; i < boxes.size(); i++) {
 		origin.push_back(i);
 	}
-	return GroupLayoutWords(words, origin, boxes.size(), page_width);
+	return GroupLayoutWords(words, origin, boxes.size(), page_width, page_height);
 }
 
-static WordGrouping GroupWordsOcr(const std::vector<OcrWord> &ocr, double page_width) {
+static WordGrouping GroupWordsOcr(const std::vector<OcrWord> &ocr, double page_width, double page_height) {
 	std::vector<LayoutWord> words;
 	std::vector<size_t> origin;
 	words.reserve(ocr.size());
@@ -4633,7 +4765,7 @@ static WordGrouping GroupWordsOcr(const std::vector<OcrWord> &ocr, double page_w
 		words.push_back(std::move(w));
 		origin.push_back(i);
 	}
-	return GroupLayoutWords(words, origin, ocr.size(), page_width);
+	return GroupLayoutWords(words, origin, ocr.size(), page_width, page_height);
 }
 
 static void WordsOpenFile(ClientContext &context, const ReadPdfWordsBindData &bind, ReadPdfWordsState &g) {
@@ -4681,8 +4813,8 @@ static bool WordsLoadPage(ReadPdfWordsState &g, const PdfOptions &opt) {
 			g.page_label = std::move(poppler_label);
 		}
 		g.page_is_ocr = LoadWordsForPage(page.get(), opt, g.boxes, g.ocr_boxes);
-		auto grouping =
-		    g.page_is_ocr ? GroupWordsOcr(g.ocr_boxes, g.page_width) : GroupWordsNative(g.boxes, g.page_width);
+		auto grouping = g.page_is_ocr ? GroupWordsOcr(g.ocr_boxes, g.page_width, g.page_height)
+		                              : GroupWordsNative(g.boxes, g.page_width, g.page_height);
 		g.line_ids = std::move(grouping.line);
 		g.column_ids = std::move(grouping.column);
 	}
@@ -4842,7 +4974,7 @@ static bool LinesLoadPage(ReadPdfLinesState &g, const PdfOptions &opt) {
 		// a multi-column page.
 		string text = auto_layout ? LayoutPageText(LayoutWordsFromBoxes(MergeSpacelessBoxes(
 		                                               page->text_list(poppler::page::text_list_include_font))),
-		                                           page->page_rect().width())
+		                                           page->page_rect().width(), page->page_rect().height())
 		                          : PopplerPageText(*page, layout);
 		bool has_native = pdf_ocr::HasGlyphs(text);
 		if (opt.force_ocr || (opt.auto_ocr && AutoOcrWantsPageText(page.get(), text))) {
@@ -5300,7 +5432,7 @@ static void ElemDemoteRunningHeaders(std::vector<PdfElementRow> &rows, const std
 // into one line — the limitation the segmentation contract above documented.
 // This function only adds the element-specific payload: the joined text and the
 // line's dominant font size.
-static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double page_width) {
+static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double page_width, double page_height) {
 	std::vector<LayoutWord> geom;
 	geom.reserve(words.size());
 	for (const auto &w : words) {
@@ -5315,7 +5447,7 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 		geom.push_back(std::move(g));
 	}
 	std::vector<std::pair<double, double>> gutters;
-	auto bands = LayoutColumnBands(geom, page_width, &gutters);
+	auto bands = LayoutColumnBands(geom, page_width, page_height, &gutters);
 	auto line_ids = LayoutLineIds(geom, bands, gutters);
 	int32_t line_count = 0;
 	for (int32_t l : line_ids) {
@@ -5539,7 +5671,8 @@ static void ElementsProcessFile(ClientContext &context, const string &path, cons
 			}
 		}
 		if (!words.empty()) {
-			page_lines.push_back({p + 1, ElemBuildLines(std::move(words), dimensions.first), page_is_ocr});
+			page_lines.push_back(
+			    {p + 1, ElemBuildLines(std::move(words), dimensions.first, dimensions.second), page_is_ocr});
 		}
 	}
 	double body_size = ElemModalFontSize(doc_hist);
@@ -6153,8 +6286,9 @@ static string DocToText(poppler::document &doc, const string &layout_str) {
 		if (!page) {
 			continue;
 		}
+		auto dimensions = PageDisplayDimensions(*page);
 		string page_text =
-		    TrimPdfPageText(LayoutAwarePageText(*page, auto_layout, layout, PageDisplayDimensions(*page).first));
+		    TrimPdfPageText(LayoutAwarePageText(*page, auto_layout, layout, dimensions.first, dimensions.second));
 		if (page_text.empty()) {
 			continue;
 		}
@@ -7838,6 +7972,7 @@ static string DocToMarkdown(ClientContext &context, const string &path) {
 
 	std::vector<std::vector<MdWord>> pages_words(n);
 	std::vector<double> page_widths(n, 0.0);
+	std::vector<double> page_heights(n, 0.0);
 	std::vector<double> all_font_sizes;
 	for (int p = 0; p < n; p++) {
 		unique_ptr<poppler::page> page(doc->create_page(p));
@@ -7845,6 +7980,7 @@ static string DocToMarkdown(ClientContext &context, const string &path) {
 			continue;
 		}
 		page_widths[p] = page->page_rect().width();
+		page_heights[p] = page->page_rect().height();
 		std::vector<MdWord> page_words;
 		for (auto &b : MergeSpacelessBoxes(page->text_list(poppler::page::text_list_include_font))) {
 			MdWord w;
@@ -8026,7 +8162,7 @@ static string DocToMarkdown(ClientContext &context, const string &path) {
 			geom.push_back(std::move(g));
 		}
 		std::vector<std::pair<double, double>> md_gutters;
-		auto md_bands = LayoutColumnBands(geom, page_widths[p], &md_gutters);
+		auto md_bands = LayoutColumnBands(geom, page_widths[p], page_heights[p], &md_gutters);
 		auto md_lines = LayoutLineIds(geom, md_bands, md_gutters);
 		int32_t md_line_count = 0;
 		for (int32_t l : md_lines) {
@@ -8778,6 +8914,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 				throw IOException("pdf_ocr: could not read page %d", page_idx + 1);
 			}
 			width = page->page_rect().width();
+			double height = page->page_rect().height();
 			auto native_boxes = MergeSpacelessBoxes(page->text_list(poppler::page::text_list_include_font));
 			auto layout_words = LayoutWordsFromBoxes(native_boxes);
 			for (const auto &word : layout_words) {
@@ -8785,7 +8922,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 					native_words++;
 				}
 			}
-			had_text_layer = pdf_ocr::HasGlyphs(LayoutPageText(layout_words, width));
+			had_text_layer = pdf_ocr::HasGlyphs(LayoutPageText(layout_words, width, height));
 			// A page stamped with a page number or Bates label over a scan, or
 			// one whose text layer is unreadable, reads as text, so the skip
 			// below would leave the page un-OCR'd. The read_pdf grains already

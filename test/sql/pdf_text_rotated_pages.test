@@ -1,0 +1,189 @@
+# name: test/sql/pdf_text_rotated_pages.test
+# description: layout 'auto' reads fully rotated pages in visual order
+# group: [sql]
+
+require pdf
+
+statement ok
+PRAGMA enable_verification
+
+# A four-line page, rotated a quarter turn either way or upside down, reads in
+# the same order as the unrotated page: the auto layout follows the direction
+# the page turns instead of sorting turned lines left to right (90: reversed,
+# 180: one word-column per line, 270: right by luck).
+statement ok
+SELECT write_pdf('line number 1 of four' || chr(10) ||
+                 'line number 2 of four' || chr(10) ||
+                 'line number 3 of four' || chr(10) ||
+                 'line number 4 of four',
+                 '__TEST_DIR__/rot_base.pdf') IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('__TEST_DIR__/rot_base.pdf', '__TEST_DIR__/rot_90.pdf', {rotate: 90}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('__TEST_DIR__/rot_base.pdf', '__TEST_DIR__/rot_180.pdf', {rotate: 180}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('__TEST_DIR__/rot_base.pdf', '__TEST_DIR__/rot_270.pdf', {rotate: 270}) IS NOT NULL;
+
+query I
+SELECT pdf_text('__TEST_DIR__/rot_90.pdf') = pdf_text('__TEST_DIR__/rot_base.pdf')
+   AND pdf_text('__TEST_DIR__/rot_180.pdf') = pdf_text('__TEST_DIR__/rot_base.pdf')
+   AND pdf_text('__TEST_DIR__/rot_270.pdf') = pdf_text('__TEST_DIR__/rot_base.pdf');
+----
+true
+
+# The same pages through read_pdf's line grain: four lines, in order.
+query I
+SELECT string_agg(text, chr(10) ORDER BY line) =
+       'line number 1 of four' || chr(10) ||
+       'line number 2 of four' || chr(10) ||
+       'line number 3 of four' || chr(10) ||
+       'line number 4 of four'
+FROM read_pdf('__TEST_DIR__/rot_180.pdf', grain := 'line');
+----
+true
+
+# A rotated two-column page keeps its lines separate: rotating maps both
+# columns onto the same x, so two vertical runs that share an x but sit far
+# apart are two lines, not one merged line. 20 left + 20 right + gutter-bridge.
+statement ok
+SELECT pdf_pages('test/data/two_columns_crossing.pdf', '__TEST_DIR__/rot_2col.pdf', {rotate: 90}) IS NOT NULL;
+
+query I
+SELECT count(*) FILTER (contains(text, 'left-column-line-') AND contains(text, 'right-column-line-')) = 0
+   AND count(*) = 41
+FROM read_pdf('__TEST_DIR__/rot_2col.pdf', grain := 'line');
+----
+true
+
+# ...and it reads column-major, like the unrotated page: the columns of a fully
+# turned page separate along the display axis the band detector never looked
+# at, so it read row-major — and upside-down it fused each row's two lines
+# into one. Band detection now runs in reading coordinates for a fully turned
+# page, so all three rotations read exactly like the unrotated page.
+statement ok
+SELECT pdf_pages('test/data/two_columns_crossing.pdf', '__TEST_DIR__/rot_2col_180.pdf', {rotate: 180}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('test/data/two_columns_crossing.pdf', '__TEST_DIR__/rot_2col_270.pdf', {rotate: 270}) IS NOT NULL;
+
+query I
+SELECT pdf_text('__TEST_DIR__/rot_2col.pdf') = pdf_text('test/data/two_columns_crossing.pdf')
+   AND pdf_text('__TEST_DIR__/rot_2col_180.pdf') = pdf_text('test/data/two_columns_crossing.pdf')
+   AND pdf_text('__TEST_DIR__/rot_2col_270.pdf') = pdf_text('test/data/two_columns_crossing.pdf');
+----
+true
+
+# The word grain agrees: left-column words sit in column 0 and right-column
+# words in column 1 on the rotated pages, not all in column 0.
+query I
+SELECT count(*) FILTER (contains(word, 'left-column-line-') AND column_index <> 0) = 0
+   AND count(*) FILTER (contains(word, 'right-column-line-') AND column_index <> 1) = 0
+FROM read_pdf_words('__TEST_DIR__/rot_2col_180.pdf');
+----
+true
+
+# The band floor is 12% of the page width, so it has to be measured in the
+# frame the band analysis runs in. A fully turned page is analyzed in reading
+# coordinates, but the floor was computed against the display width — 792pt
+# on a quarter turn instead of the media width (612pt letter, 1224pt ledger).
+# The split decision flipped with rotation, in opposite directions by page
+# shape: a ledger two-column page split at 90/270 but not at 0/180, and a
+# small-type letter page split at 0/180 but not at 90/270. Both fixtures
+# straddle the two floors, so after the fix every rotation reads exactly like
+# the unrotated page.
+statement ok
+SELECT pdf_pages('test/data/ledger2col_b.pdf', '__TEST_DIR__/ledger_90.pdf', {rotate: 90}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('test/data/ledger2col_b.pdf', '__TEST_DIR__/ledger_180.pdf', {rotate: 180}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('test/data/ledger2col_b.pdf', '__TEST_DIR__/ledger_270.pdf', {rotate: 270}) IS NOT NULL;
+
+query I
+SELECT pdf_text('__TEST_DIR__/ledger_90.pdf') = pdf_text('test/data/ledger2col_b.pdf')
+   AND pdf_text('__TEST_DIR__/ledger_180.pdf') = pdf_text('test/data/ledger2col_b.pdf')
+   AND pdf_text('__TEST_DIR__/ledger_270.pdf') = pdf_text('test/data/ledger2col_b.pdf');
+----
+true
+
+query I
+SELECT (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('__TEST_DIR__/ledger_90.pdf'))
+    = (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('test/data/ledger2col_b.pdf'))
+   AND (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('__TEST_DIR__/ledger_270.pdf'))
+    = (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('test/data/ledger2col_b.pdf'));
+----
+true
+
+statement ok
+SELECT pdf_pages('test/data/small2col_b.pdf', '__TEST_DIR__/small_90.pdf', {rotate: 90}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('test/data/small2col_b.pdf', '__TEST_DIR__/small_180.pdf', {rotate: 180}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('test/data/small2col_b.pdf', '__TEST_DIR__/small_270.pdf', {rotate: 270}) IS NOT NULL;
+
+query I
+SELECT pdf_text('__TEST_DIR__/small_90.pdf') = pdf_text('test/data/small2col_b.pdf')
+   AND pdf_text('__TEST_DIR__/small_180.pdf') = pdf_text('test/data/small2col_b.pdf')
+   AND pdf_text('__TEST_DIR__/small_270.pdf') = pdf_text('test/data/small2col_b.pdf');
+----
+true
+
+query I
+SELECT (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('__TEST_DIR__/small_90.pdf'))
+    = (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('test/data/small2col_b.pdf'))
+   AND (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('__TEST_DIR__/small_270.pdf'))
+    = (SELECT count(*) FILTER (WHERE column_index = 1) FROM read_pdf_words('test/data/small2col_b.pdf'));
+----
+true
+
+# The element grain shares the layout engine, so its line grouping flips the
+# same way: before the fix the small-type page grouped one line per column
+# at 0/180 but merged each row's right column into the next row's left column
+# at 90/270, and the ledger page did the opposite.
+query I
+SELECT (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('__TEST_DIR__/ledger_90.pdf'))
+    = (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('test/data/ledger2col_b.pdf'))
+   AND (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('__TEST_DIR__/ledger_180.pdf'))
+    = (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('test/data/ledger2col_b.pdf'))
+   AND (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('__TEST_DIR__/ledger_270.pdf'))
+    = (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('test/data/ledger2col_b.pdf'));
+----
+true
+
+query I
+SELECT (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('__TEST_DIR__/small_90.pdf'))
+    = (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('test/data/small2col_b.pdf'))
+   AND (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('__TEST_DIR__/small_180.pdf'))
+    = (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('test/data/small2col_b.pdf'))
+   AND (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('__TEST_DIR__/small_270.pdf'))
+    = (SELECT string_agg(text, chr(10) ORDER BY element_idx) FROM read_pdf_elements('test/data/small2col_b.pdf'));
+----
+true
+
+# A page that never splits — its left column is too narrow for the 20-char
+# band floor — still has to read the same turned: with no bands detected the
+# line grouping ran on the display boxes, so a quarter-turned row split into
+# one line per column while the upright page merged it. The grouping now runs
+# in reading coordinates for a fully turned page, so the rows merge at every
+# rotation exactly as they do unrotated.
+statement ok
+SELECT pdf_pages('test/data/narrow2col.pdf', '__TEST_DIR__/narrow_90.pdf', {rotate: 90}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('test/data/narrow2col.pdf', '__TEST_DIR__/narrow_180.pdf', {rotate: 180}) IS NOT NULL;
+
+statement ok
+SELECT pdf_pages('test/data/narrow2col.pdf', '__TEST_DIR__/narrow_270.pdf', {rotate: 270}) IS NOT NULL;
+
+query I
+SELECT pdf_text('__TEST_DIR__/narrow_90.pdf') = pdf_text('test/data/narrow2col.pdf')
+   AND pdf_text('__TEST_DIR__/narrow_180.pdf') = pdf_text('test/data/narrow2col.pdf')
+   AND pdf_text('__TEST_DIR__/narrow_270.pdf') = pdf_text('test/data/narrow2col.pdf');
+----
+true
