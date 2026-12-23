@@ -74,6 +74,7 @@ accurate than pypdfium2, PyMuPDF and pypdf, and comes next.
 |---|---|---|---|
 | A1 | Do not insert a space where the PDF has none | 2,900 of the 14,200 wrong characters on GeoTopo are spaces inside `x1` or `R2`, set as subscripts | open (accuracy 0.901 to 0.937 with A2) |
 | A2 | Keep two lines apart when a superscript stretches the first | Words of the next line are read into the middle of the line above | open |
+| A3 | Read columns that stand close together, and three of them, one by one | LaTeX sets two columns 10 pt apart, which was too narrow to count; the lines of both were read as one | open |
 | T1 | Read ruling lines the way they are painted | The current reader ignores saved graphics states, form XObjects, the crop box and page rotation, and counts clip paths as lines | open |
 | T2 | One grid per table, not per page | All rules on a page are pooled, so two ruled tables on one page break each other | open |
 | T3 | Keep merged cells whole, and split rows and columns that the page leaves unruled | Common in government tables; costs both precision and recall. A merged cell stands in its first column and the others are empty, as in the Python tools | open |
