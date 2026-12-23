@@ -78,3 +78,37 @@ statement error
 COPY (SELECT 'ok' AS line) TO '__TEST_DIR__/winansi_bad_header.pdf' (FORMAT pdf, header 'Ωmega');
 ----
 header character 1, 'Ω' (U+03A9)
+
+# A NUL byte used to truncate the content at that point with no error (the
+# writer hands libharu a C string); control characters were silently dropped
+# or substituted on read-back. They are errors now, naming the code point.
+# Tab, LF and CR keep working: tab expansion and line splitting handle them.
+statement error
+SELECT write_pdf('a' || chr(0) || 'b');
+----
+content character 2 (U+0000), is a control character that WinAnsiEncoding (cp1252) cannot print
+
+statement error
+SELECT write_pdf('a' || chr(7) || 'b');
+----
+content character 2 (U+0007), is a control character that WinAnsiEncoding (cp1252) cannot print
+
+statement error
+SELECT write_pdf('a' || chr(127) || 'b');
+----
+content character 2 (U+007F), is a control character that WinAnsiEncoding (cp1252) cannot print
+
+statement error
+COPY (SELECT 'ok' AS line) TO '__TEST_DIR__/winansi_nul_header.pdf' (FORMAT pdf, header 'HEAD' || chr(0) || 'TAIL');
+----
+header character 5 (U+0000), is a control character that WinAnsiEncoding (cp1252) cannot print
+
+statement error
+COPY (SELECT 'body' AS line) TO '__TEST_DIR__/winansi_nul_title.pdf' (FORMAT pdf, title 'TI' || chr(0) || 'TLE');
+----
+title character 3 is NUL (U+0000)
+
+query I
+SELECT pdf_text(write_pdf('a' || chr(9) || 'b' || chr(10) || 'c')) = 'a b' || chr(10) || 'c';
+----
+true
