@@ -37,6 +37,7 @@ struct Word {
 	FontStyle style;
 	bool has_space_after = true; // Poppler's guess from the distance to the next word
 	// Whether the page draws a space character right before or after the word.
+	int drawn_at = -1; // where in the page's content the word starts
 	bool space_drawn_before = false;
 	bool space_drawn_after = false;
 };

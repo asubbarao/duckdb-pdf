@@ -10,7 +10,7 @@ Status: **done**, **open** (in an open pull request), **next**, **planned**,
 
 ## Where it stands
 
-Measured 2026-12-23 with S1 to S5, A1, A2 and T1 to T3 in place, on a 4-core cloud machine. The scripts
+Measured 2026-12-23 with S1 to S5, A1 to A4 and T1 to T3 in place, on a 4-core cloud machine. The scripts
 are in `bench/` and print these lines again.
 
 Text of the 117-page GeoTopo book, native text only. Times are the median of 100
@@ -20,10 +20,10 @@ characters that match the hand-corrected text from
 
 | Tool | Median time | Accuracy |
 |---|---:|---:|
-| duckdb-pdf, 4 threads | 0.15 s (0.73 s before) | 0.937 |
+| duckdb-pdf, 4 threads | 0.15 s (0.73 s before) | 0.961 (0.901 before) |
 | pypdfium2 | 0.18 s | 0.967 |
 | PyMuPDF | 0.20 s | 0.955 |
-| duckdb-pdf, 1 thread | 0.43 s (2.76 s before) | 0.937 |
+| duckdb-pdf, 1 thread | 0.43 s (2.76 s before) | 0.961 |
 | pdftotext | 0.78 s | 0.921 |
 | pypdf | 1.80 s | 0.952 |
 | pdfplumber | 11.03 s | 0.755 |
@@ -45,8 +45,10 @@ score, mean over documents):
 On the 27 EU documents, which nobody tuned against, F1 is 0.984; on the 40 US
 documents used for development it is 0.883.
 
-So duckdb-pdf leads on table accuracy and on speed. Plain text is still less
-accurate than pypdfium2, PyMuPDF and pypdf, and comes next.
+So duckdb-pdf leads on table accuracy and on speed. On plain text it passes PyMuPDF
+and pypdf, and pypdfium2 is 0.006 ahead. About one in fifteen characters still counted
+as wrong are signs we read correctly and the reference text does not: it has `6=` for
+≠ and `7→` for ↦. The rest is mostly spacing inside formulas.
 
 ## 1. Fixes that were finished but never merged
 
@@ -75,6 +77,7 @@ accurate than pypdfium2, PyMuPDF and pypdf, and comes next.
 | A1 | Do not insert a space where the PDF has none | 2,900 of the 14,200 wrong characters on GeoTopo are spaces inside `x1` or `R2`, set as subscripts | open (accuracy 0.901 to 0.937 with A2) |
 | A2 | Keep two lines apart when a superscript stretches the first | Words of the next line are read into the middle of the line above | open |
 | A3 | Read columns that stand close together, and three of them, one by one | LaTeX sets two columns 10 pt apart, which was too narrow to count; the lines of both were read as one | open |
+| A4 | Read signs, formulas and wrapped cells the way they were typed | TeX fonts name their signs in a way Poppler does not know, so a prime came out as `0`. The parts of a fraction, or the two lines of a table cell, were lines of their own before and after the text beside them | open (accuracy 0.937 to 0.961) |
 | T1 | Read ruling lines the way they are painted | The current reader ignores saved graphics states, form XObjects, the crop box and page rotation, and counts clip paths as lines | open |
 | T2 | One grid per table, not per page | All rules on a page are pooled, so two ruled tables on one page break each other | open |
 | T3 | Keep merged cells whole, and split rows and columns that the page leaves unruled | Common in government tables; costs both precision and recall. A merged cell stands in its first column and the others are empty, as in the Python tools | open |

@@ -3,10 +3,12 @@
 // MUST NOT include duckdb.hpp, for the reason given in poppler_private_ops.cpp.
 
 #include "page_reader.hpp"
+#include "glyph_names.hpp"
 
 #include "Object.h"
 #include "PDFDoc.h"
 #include "GfxState.h"
+#include "GfxFont.h"
 #include "Page.h"
 #include "Stream.h"
 #include "TextOutputDev.h"
@@ -14,11 +16,13 @@
 #include "goo/GooString.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <deque>
 #include <initializer_list>
 #include <iterator>
+#include <map>
 #include <map>
 #include <optional>
 #include <set>
@@ -217,6 +221,12 @@ public:
 
 	void drawChar(GfxState *state, double x, double y, double dx, double dy, double origin_x, double origin_y,
 	              CharCode code, int bytes, const Unicode *unicode, int length) override {
+		const Unicode named = length <= 1 ? NamedCharacter(state->getFont().get(), code) : 0;
+		// Only where Poppler had nothing better than the position in the font.
+		if (named && (length == 0 || unicode[0] == code)) {
+			unicode = &named;
+			length = 1;
+		}
 		drawn.push_back({position, length == 1 && (unicode[0] == 0x20 || unicode[0] == 0xA0)});
 		position += bytes;
 		TextOutputDev::drawChar(state, x, y, dx, dy, origin_x, origin_y, code, bytes, unicode, length);
@@ -254,11 +264,33 @@ private:
 		int position;
 		bool is_space;
 	};
+	// What the font calls the glyph, if that is a name Poppler does not know.
+	Unicode NamedCharacter(const GfxFont *font, CharCode code) {
+		if (!font || font->isCIDFont() || code > 0xFF) {
+			return 0;
+		}
+		if (font != named_font) {
+			named_font = font;
+			auto &characters = named_characters[font];
+			if (!characters) {
+				characters = std::make_unique<std::array<Unicode, 256>>();
+				for (int i = 0; i < 256; i++) {
+					const char *name = static_cast<const Gfx8BitFont *>(font)->getCharName(i);
+					(*characters)[i] = name ? CharacterFromGlyphName(name) : 0;
+				}
+			}
+			current_characters = characters.get();
+		}
+		return (*current_characters)[code];
+	}
 	std::vector<DrawnCharacter>::const_iterator Find(int character) const {
 		auto at = std::lower_bound(drawn.begin(), drawn.end(), character,
 		                           [](const DrawnCharacter &c, int wanted) { return c.position < wanted; });
 		return at != drawn.end() && at->position == character ? at : drawn.end();
 	}
+	std::map<const GfxFont *, std::unique_ptr<std::array<Unicode, 256>>> named_characters;
+	const GfxFont *named_font = nullptr;
+	const std::array<Unicode, 256> *current_characters = nullptr;
 	RuleCollector rules;
 	std::vector<DrawnCharacter> drawn; // by position
 	int position = 0;
@@ -382,10 +414,11 @@ std::vector<Word> PageReader::Words(int page_index) {
 	std::map<const TextFontInfo *, FontStyle> styles;
 	ForEachWord(*list, [&](const TextWord &source) {
 		Word word;
-		word.text = TakeText(source.getText());
+		word.text = JoinNegations(TakeText(source.getText()));
 		source.getBBox(&word.x0, &word.y0, &word.x1, &word.y1);
 		word.font_size = source.getFontSize();
 		word.baseline = source.getBaseline();
+		word.drawn_at = source.getCharPos();
 		word.rotation = source.getRotation();
 		word.has_space_after = source.hasSpaceAfter();
 		word.space_drawn_before = output.SpaceBefore(source.getCharPos());

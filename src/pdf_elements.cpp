@@ -387,27 +387,12 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 		geom.push_back(std::move(g));
 		boxes.push_back(std::move(box));
 	}
-	std::vector<std::pair<double, double>> gutters;
-	auto bands = LayoutColumnBands(geom, page_width, page_height, &gutters);
-	std::vector<bool> spanning;
-	auto line_ids = LayoutLineIds(geom, bands, gutters, &spanning);
-	int32_t line_count = 0;
-	for (int32_t l : line_ids) {
-		line_count = MaxValue<int32_t>(line_count, l);
-	}
-	std::vector<std::vector<size_t>> members(static_cast<size_t>(line_count));
-	for (size_t i = 0; i < words.size(); i++) {
-		if (line_ids[i] > 0) {
-			members[static_cast<size_t>(line_ids[i] - 1)].push_back(i);
-		}
-	}
+	const auto members = LayoutLines(geom, page_width, page_height);
 	const int rotation = LayoutPageRotation(geom);
 	const auto reading = rotation == 0 ? boxes : LayoutToReadingCoords(boxes, rotation);
-	std::vector<ElemLine> lines(static_cast<size_t>(line_count));
+	std::vector<ElemLine> lines(members.size());
 	for (size_t li = 0; li < members.size(); li++) {
-		auto &idxs = members[li];
-		std::sort(idxs.begin(), idxs.end(),
-		          [&](size_t a, size_t b) { return LayoutReadingKey(geom[a]) < LayoutReadingKey(geom[b]); });
+		const auto &idxs = members[li].words;
 		auto &line = lines[li];
 		ElemFontHistogram line_hist;
 		ElemFontHistogram line_size_hist;
@@ -449,17 +434,14 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 	}
 	// Lines across the columns make up a column of their own, numbered -1.
 	std::map<int32_t, double> column_x1;
-	auto column_of = [&](size_t li) {
-		return spanning[li] ? -1 : bands[members[li].front()];
-	};
 	for (size_t li = 0; li < lines.size(); li++) {
 		if (lines[li].table < 0) {
-			auto &reached = column_x1.emplace(column_of(li), lines[li].x1).first->second;
+			auto &reached = column_x1.emplace(members[li].band, lines[li].x1).first->second;
 			reached = MaxValue<double>(reached, lines[li].x1);
 		}
 	}
 	for (size_t li = 0; li < lines.size(); li++) {
-		lines[li].column_x1 = column_x1[column_of(li)];
+		lines[li].column_x1 = column_x1[members[li].band];
 	}
 	return lines;
 }

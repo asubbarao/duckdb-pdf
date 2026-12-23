@@ -1,5 +1,8 @@
 // Layout engine: words into columns, lines and reading order.
 #include "pdf_layout.hpp"
+#include "glyph_names.hpp"
+
+#include <map>
 
 namespace duckdb {
 namespace pdf {
@@ -59,6 +62,7 @@ std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes
 		current.font_size = box.font_size;
 		current.baseline = box.baseline;
 		current.has_space_after = box.has_space_after;
+		current.drawn_at = box.drawn_at;
 		current.space_drawn_before = box.space_drawn_before;
 		current.space_drawn_after = box.space_drawn_after;
 		current.rotation = box.rotation;
@@ -72,7 +76,7 @@ std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes
 			// The gap test is horizontal, so it only describes two upright boxes.
 			if (current.rotation == 0 && previous.rotation == 0 && !previous.has_space_after && same_line &&
 			    std::fabs(gap) < LAYOUT_JOIN_MAX_GAP_RATIO * shorter) {
-				previous.text += current.text;
+				previous.text = pdf_page::JoinNegations(previous.text + current.text);
 				previous.x0 = MinValue<double>(previous.x0, current.x0);
 				previous.y0 = MinValue<double>(previous.y0, current.y0);
 				previous.x1 = MaxValue<double>(previous.x1, current.x1);
@@ -475,6 +479,60 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 	return {{best.first, best.second}};
 }
 
+// Two short-lined columns, such as an index or a list of symbols, are told from a table
+// by the order they were drawn in: a page draws all of one column before the next, and a
+// table row by row. A few words may stand apart, such as a page number.
+static constexpr double LAYOUT_DRAWN_COLUMN_MAX_STRAY_RATIO = 0.05;
+static constexpr double LAYOUT_DRAWN_COLUMN_MIN_MEDIAN_WORDS = 3.0;
+
+static std::vector<std::pair<double, double>>
+LayoutGutterByDrawingOrder(std::vector<LayoutWord> words, double min_width, double page_left, double page_right) {
+	if (std::any_of(words.begin(), words.end(), [](const LayoutWord &word) { return word.drawn_at < 0; })) {
+		return {};
+	}
+	std::sort(words.begin(), words.end(), [](const LayoutWord &a, const LayoutWord &b) { return a.x0 < b.x0; });
+	std::vector<int32_t> no_bands(words.size(), 0);
+	const auto line_of = LayoutLineIds(words, no_bands);
+	auto is_column = [&](size_t begin, size_t end) {
+		std::map<int32_t, double> words_on_line;
+		size_t alphabetic = 0;
+		for (size_t i = begin; i < end; i++) {
+			words_on_line[line_of[i]]++;
+			alphabetic += LayoutIsAlphabeticWord(words[i].text);
+		}
+		std::vector<double> counts;
+		for (const auto &line : words_on_line) {
+			counts.push_back(line.second);
+		}
+		return counts.size() >= LAYOUT_MIN_GUTTER_SIDE_LINES &&
+		       static_cast<double>(alphabetic) >=
+		           LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO * static_cast<double>(end - begin) &&
+		       Median(std::move(counts)) >= LAYOUT_DRAWN_COLUMN_MIN_MEDIAN_WORDS;
+	};
+	std::vector<int> drawn_at;
+	for (const auto &word : words) {
+		drawn_at.push_back(word.drawn_at);
+	}
+	std::sort(drawn_at.begin(), drawn_at.end());
+	double reach = words.front().x1;
+	for (size_t i = 1; i < words.size(); i++) {
+		const double start = words[i].x0, middle = 0.5 * (reach + start);
+		if (start - reach >= min_width && i >= LAYOUT_MIN_GUTTER_SIDE_WORDS &&
+		    words.size() - i >= LAYOUT_MIN_GUTTER_SIDE_WORDS &&
+		    LayoutEvenWidths({middle - page_left, page_right - middle})) {
+			const auto strays = static_cast<double>(
+			    std::count_if(words.begin(), words.begin() + static_cast<std::ptrdiff_t>(i),
+			                  [&](const LayoutWord &word) { return word.drawn_at >= drawn_at[i]; }));
+			if (strays <= LAYOUT_DRAWN_COLUMN_MAX_STRAY_RATIO * static_cast<double>(words.size()) && is_column(0, i) &&
+			    is_column(i, words.size())) {
+				return {{reach, start}};
+			}
+		}
+		reach = MaxValue(reach, words[i].x1);
+	}
+	return {};
+}
+
 int LayoutPageRotation(const std::vector<LayoutWord> &words) {
 	const int rotation = words.empty() ? 0 : words.front().rotation & 3;
 	for (const auto &w : words) {
@@ -638,6 +696,9 @@ std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, dou
 	if (gutters.empty()) {
 		gutters =
 		    choose_gutters(LayoutGuttersByVerticalRun(body_words, min_gutter, narrow_gutter, left, right, min_band));
+	}
+	if (gutters.empty()) {
+		gutters = LayoutGutterByDrawingOrder(body_words, char_width, left, right);
 	}
 	if (gutters.empty()) {
 		return band_of;
@@ -1002,45 +1063,148 @@ size_t TrailingLineHyphenBytes(const string &line) {
 // and a hair after an index. Between words even a tightly set line keeps a fifth.
 static constexpr double LAYOUT_SPACE_MIN_GAP_RATIO = 0.15;
 
+static constexpr double LAYOUT_DOTS_MAX_GAP_RATIO = 0.25;
+
 bool LayoutSpaceBetween(const LayoutWord &word, const LayoutWord &next) {
 	if (word.rotation != next.rotation || word.font_size <= 0.0 || next.font_size <= 0.0) {
 		return true;
 	}
 	const double gap = LayoutReadingKey(next) - LayoutReadingEnd(word);
 	const double size = MaxValue(word.font_size, next.font_size);
+	// The dots of an ellipsis or of a leader stand apart, but not as words do.
+	auto is_dots = [](const string &text) {
+		return text.find_first_not_of('.') == string::npos;
+	};
+	const bool drawn = word.space_drawn_after || next.space_drawn_before;
+	if (!drawn && gap > 0.0 && gap < LAYOUT_DOTS_MAX_GAP_RATIO * size && is_dots(word.text) && is_dots(next.text)) {
+		return false;
+	}
 	if (gap > LAYOUT_SPACE_MIN_GAP_RATIO * size || gap < -0.5 * size) {
 		return true;
 	}
-	return word.space_drawn_after || next.space_drawn_before;
+	return drawn;
 }
 
-string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, double page_height) {
+// Boxes that share less than this fraction of the smaller one's height or width touch
+// only because fonts claim some room around their letters.
+static constexpr double LAYOUT_CLEAR_OVERLAP_RATIO = 0.15;
+
+static bool LayoutOverlaps(double a0, double a1, double b0, double b1) {
+	const double shared = MinValue(a1, b1) - MaxValue(a0, b0);
+	return shared > LAYOUT_CLEAR_OVERLAP_RATIO * MinValue(a1 - a0, b1 - b0);
+}
+
+static bool LayoutKnowsDrawingOrder(const std::vector<LayoutWord> &words, const std::vector<size_t> &line) {
+	return std::all_of(line.begin(), line.end(),
+	                   [&](size_t i) { return words[i].drawn_at >= 0 && words[i].rotation == 0; });
+}
+
+static void LayoutSortAsDrawn(const std::vector<LayoutWord> &words, std::vector<size_t> &line) {
+	std::stable_sort(line.begin(), line.end(),
+	                 [&](size_t a, size_t b) { return words[a].drawn_at < words[b].drawn_at; });
+}
+
+// Sorts the words of one line into reading order.
+static void LayoutSortLine(const std::vector<LayoutWord> &words, std::vector<size_t> &line) {
+	std::sort(line.begin(), line.end(),
+	          [&](size_t a, size_t b) { return LayoutReadingKey(words[a]) < LayoutReadingKey(words[b]); });
+	// Words above one another, as in a fraction, have no order from left to right. The
+	// page draws them in the order they were typed.
+	bool stacked = false;
+	for (size_t i = 1; i < line.size() && !stacked; i++) {
+		const auto &left = words[line[i - 1]];
+		const auto &right = words[line[i]];
+		stacked = LayoutOverlaps(left.x0, left.x1, right.x0, right.x1);
+	}
+	if (stacked && LayoutKnowsDrawingOrder(words, line)) {
+		LayoutSortAsDrawn(words, line);
+	}
+}
+
+// Lines set closer than this fraction of a letter's height belong together.
+static constexpr double LAYOUT_TIGHT_GAP_RATIO = 0.5;
+
+// Whether the next line starts with something drawn before anything on this line and to
+// the left of it all: the name in "f(x) = ", with the first row of a matrix above it.
+static bool LayoutDrawnBefore(const std::vector<LayoutWord> &words, const std::vector<size_t> &next,
+                              const std::vector<size_t> &line) {
+	const auto &name = words[next.front()];
+	return std::all_of(line.begin(), line.end(), [&](size_t i) {
+		const auto &word = words[i];
+		const double height = MinValue(word.y1 - word.y0, name.y1 - name.y0);
+		return name.drawn_at < word.drawn_at && name.x1 <= word.x0 &&
+		       name.y0 - word.y1 < LAYOUT_TIGHT_GAP_RATIO * height;
+	});
+}
+
+// Whether two consecutive lines are parts of one formula, such as a fraction and the
+// text beside it: they overlap in height, and their words stand clear of each other.
+static bool LayoutSameFormula(const std::vector<LayoutWord> &words, const std::vector<size_t> &line,
+                              const std::vector<size_t> &next) {
+	if (!LayoutKnowsDrawingOrder(words, line) || !LayoutKnowsDrawingOrder(words, next)) {
+		return false;
+	}
+	if (LayoutDrawnBefore(words, next, line)) {
+		return true;
+	}
+	bool beside = false;
+	for (const size_t i : line) {
+		for (const size_t j : next) {
+			const auto &a = words[i];
+			const auto &b = words[j];
+			if (LayoutOverlaps(a.y0, a.y1, b.y0, b.y1)) {
+				if (LayoutOverlaps(a.x0, a.x1, b.x0, b.x1)) {
+					return false;
+				}
+				beside = true;
+			}
+		}
+	}
+	return beside;
+}
+
+std::vector<LayoutLine> LayoutLines(const std::vector<LayoutWord> &words, double page_width, double page_height) {
+	std::vector<LayoutLine> lines;
 	if (words.empty()) {
-		return string();
+		return lines;
 	}
 	std::vector<std::pair<double, double>> gutters;
 	auto bands = LayoutColumnBands(words, page_width, page_height, &gutters);
 	std::vector<bool> spanning;
-	auto lines = LayoutLineIds(words, bands, gutters, &spanning);
-	int32_t max_line = 0;
-	for (int32_t l : lines) {
-		max_line = MaxValue<int32_t>(max_line, l);
-	}
-	if (max_line <= 0) {
-		return string();
-	}
-	std::vector<std::vector<size_t>> by_line(static_cast<size_t>(max_line));
+	const auto line_ids = LayoutLineIds(words, bands, gutters, &spanning);
+	lines.resize(static_cast<size_t>(MaxValue<int32_t>(0, *std::max_element(line_ids.begin(), line_ids.end()))));
 	for (size_t i = 0; i < words.size(); i++) {
-		if (lines[i] > 0) {
-			by_line[static_cast<size_t>(lines[i] - 1)].push_back(i);
+		if (line_ids[i] > 0) {
+			lines[static_cast<size_t>(line_ids[i] - 1)].words.push_back(i);
 		}
 	}
+	for (size_t l = 0; l < lines.size(); l++) {
+		// Spanning lines share one band and form their own flow.
+		lines[l].band = spanning[l] ? -1 : bands[lines[l].words.front()];
+		LayoutSortLine(words, lines[l].words);
+	}
+	// The lines of one formula become one line, in drawing order.
+	std::vector<LayoutLine> joined;
+	const std::vector<size_t> *previous = nullptr;
+	for (const auto &line : lines) {
+		if (previous && joined.back().band == line.band && LayoutSameFormula(words, *previous, line.words)) {
+			auto &formula = joined.back().words;
+			formula.insert(formula.end(), line.words.begin(), line.words.end());
+			LayoutSortAsDrawn(words, formula);
+		} else {
+			joined.push_back(line);
+		}
+		previous = &line.words;
+	}
+	return joined;
+}
+
+string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, double page_height) {
+	const auto lines = LayoutLines(words, page_width, page_height);
 	string out;
 	bool continues = false;
-	for (size_t l = 0; l < by_line.size(); l++) {
-		auto &idxs = by_line[l];
-		std::sort(idxs.begin(), idxs.end(),
-		          [&](size_t a, size_t b) { return LayoutReadingKey(words[a]) < LayoutReadingKey(words[b]); });
+	for (size_t l = 0; l < lines.size(); l++) {
+		const auto &idxs = lines[l].words;
 		if (!out.empty() && !continues) {
 			out += "\n";
 		}
@@ -1051,11 +1215,8 @@ string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, d
 			}
 			line += words[idxs[k]].text;
 		}
-		// Every line id has at least one word, so its band is that of any member;
-		// spanning lines share one band and form their own flow.
-		const bool same_flow = l + 1 < by_line.size() && !idxs.empty() && !by_line[l + 1].empty() &&
-		                       spanning[l] == spanning[l + 1] && bands[idxs.front()] == bands[by_line[l + 1].front()] &&
-		                       words[idxs.front()].rotation == words[by_line[l + 1].front()].rotation;
+		const bool same_flow = l + 1 < lines.size() && lines[l].band == lines[l + 1].band &&
+		                       words[idxs.front()].rotation == words[lines[l + 1].words.front()].rotation;
 		const size_t hyphen = same_flow ? TrailingLineHyphenBytes(line) : 0;
 		continues = hyphen > 0;
 		line.resize(line.size() - hyphen);
@@ -1104,6 +1265,7 @@ LayoutWord LayoutWordFromBox(const MergedTextBox &box) {
 		word.font_size = box.font_size;
 	}
 	word.rotation = box.rotation;
+	word.drawn_at = box.drawn_at;
 	word.space_drawn_before = box.space_drawn_before;
 	word.space_drawn_after = box.space_drawn_after;
 	word.text = box.text;

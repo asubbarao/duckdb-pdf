@@ -30,6 +30,7 @@ struct LayoutWord {
 	// poppler text_box::rotation(): quarter turns, 0 for upright text. OCR words are 0.
 	int rotation = 0;
 	// Whether the page draws a space character right before or after the word.
+	int drawn_at = -1; // where in the page's content the word starts; -1 when unknown (OCR)
 	bool space_drawn_before = false;
 	bool space_drawn_after = false;
 	// The box of a whole table instead of a word. It has no part in finding the columns,
@@ -49,6 +50,7 @@ struct MergedTextBox {
 	double baseline = 0.0; // with has_font only; see pdf_page::Word
 	bool has_font = false;
 	bool has_space_after = true;
+	int drawn_at = -1; // where in the page's content the word starts; -1 when unknown (OCR)
 	bool space_drawn_before = false;
 	bool space_drawn_after = false;
 	int rotation = 0;
@@ -129,6 +131,16 @@ size_t TrailingLineHyphenBytes(const string &line);
 // A line ending in a hyphen is joined to the next line of the same column with
 // the hyphen dropped, as poppler does within a text flow; the last line of a
 // column or of the page keeps its hyphen, as there. read_pdf_words is untouched.
+// A line of a page: its words in reading order, and its column, -1 for a line across all.
+struct LayoutLine {
+	std::vector<size_t> words;
+	int32_t band = 0;
+};
+
+// The lines of a page in reading order. A formula whose parts stand above one another
+// is one line, in the order the page draws it.
+std::vector<LayoutLine> LayoutLines(const std::vector<LayoutWord> &words, double page_width, double page_height);
+
 string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, double page_height);
 
 // poppler text_list() -> the layout engine's word grain. Boxes that carry no

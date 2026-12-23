@@ -44,7 +44,7 @@ def duckdb_seconds(args, files):
 
 def duckdb_text(args, path):
     sql = f"SELECT string_agg(text, chr(10) ORDER BY page) FROM read_pdf('{path}', auto_ocr := false);"
-    return subprocess.run([args.duckdb, "-no-agent", "-list", "-noheader", "-c", sql], capture_output=True, text=True).stdout
+    return subprocess.run([args.duckdb, "-no-agent", "-list", "-noheader", "-c", sql], capture_output=True, text=True, check=True).stdout
 
 
 def pypdfium2_text(path):

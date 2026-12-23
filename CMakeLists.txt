@@ -145,6 +145,7 @@ set(EXTENSION_SOURCES
     src/qpdf_ops.cpp
     src/qpdf_forms.cpp
     src/poppler_private_ops.cpp
+    src/glyph_names.cpp
     src/page_reader.cpp
     src/page_scan.cpp
     ${BASE14_FONT_GEN}

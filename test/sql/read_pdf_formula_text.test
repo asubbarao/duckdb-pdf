@@ -4,22 +4,25 @@
 
 require pdf
 
+# The text of the PDF itself is under test, so no query reads the page image: a machine
+# without Helvetica draws the page differently, and a page this short could go to OCR.
+
 # No space inside f(x1,x2), none lost between words, and the tall symbol that ends the
 # first line does not pull the second line into it.
 query I
-SELECT text FROM read_pdf('test/data/formula_text.pdf', grain := 'line');
+SELECT text FROM read_pdf('test/data/formula_text.pdf', auto_ocr := false, grain := 'line');
 ----
 f(x1,x2) holds here A
 and there too
 kept apart
 
 query I
-SELECT array_to_string(string_split(text, chr(10))[1:3], ' | ') FROM read_pdf('test/data/formula_text.pdf');
+SELECT array_to_string(string_split(text, chr(10))[1:3], ' | ') FROM read_pdf('test/data/formula_text.pdf', auto_ocr := false);
 ----
 f(x1,x2) holds here A | and there too | kept apart
 
 query I
-SELECT text FROM read_pdf('test/data/formula_text.pdf', grain := 'element');
+SELECT text FROM read_pdf('test/data/formula_text.pdf', auto_ocr := false, grain := 'element');
 ----
 f(x1,x2) holds here A and there too
 kept apart
