@@ -1,0 +1,14 @@
+# name: test/sql/diag_301.test
+# group: [sql]
+
+require pdf
+
+require-env PDF_NETWORK_TESTS
+
+require httpfs
+
+query I
+SELECT string_agg(concat_ws('|', 'W301', word, x0::INT, y0::INT, x1::INT, y1::INT, column_index, confidence::INT, page_width::INT, page_height::INT), chr(10))
+FROM read_pdf_words('https://blobs.duckdb.org/events/duckcon6/sam-jewell-how-not-to-use-duckdb-how-we-introduced-a-cvss-9-9-vulnerability-into-grafana.pdf', first_page := 2, last_page := 2, ocr_dpi := 301);
+----
+x

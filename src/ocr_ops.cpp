@@ -421,7 +421,17 @@ Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, bool deskew = true) 
 		pixSetResolution(pixg, dpi, dpi);
 		return pixg;
 	}
-	ClearPaper(pixg, pixb, dpi);
+	if (dpi == 301) { // diagnosis: the way it was
+		pixDestroy(&pixg);
+		char seq[] = "c2.2 o2.2";
+		Pix *pixc = pixMorphCompSequence(pixb, seq, 0);
+		pixDestroy(&pixb);
+		pixSetResolution(pixc, dpi, dpi);
+		return pixc;
+	}
+	if (dpi != 302) {
+		ClearPaper(pixg, pixb, dpi);
+	}
 	pixDestroy(&pixb);
 	pixSetResolution(pixg, dpi, dpi);
 	return pixg;
