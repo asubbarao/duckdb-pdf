@@ -9,7 +9,7 @@ namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// pdf_revisions -> one row per PDF revision (oldest first)
+// pdf_objects(kind := 'revisions') -> one row per PDF revision (oldest first)
 //
 // PDFs support incremental updates: editors append a new xref + trailer +
 // %%EOF rather than rewriting the file. Trailers chain via /Prev (byte offset
@@ -354,12 +354,12 @@ static void PdfRevisionsScan(ClientContext &context, TableFunctionInput &data_p,
 				// Tolerate leading junk (see garbage_header.pdf) by searching.
 				size_t magic = bytes.find("%PDF-");
 				if (magic == string::npos) {
-					throw IOException("pdf_revisions: '%s' is not a PDF (missing %%PDF- header)", path);
+					throw IOException("pdf_objects: '%s' is not a PDF (missing %%PDF- header)", path);
 				}
 			}
 			st.rows = EnumeratePdfRevisions(bytes);
 			if (st.rows.empty()) {
-				throw IOException("pdf_revisions: '%s' has no startxref/%%EOF revision markers", path);
+				throw IOException("pdf_objects: '%s' has no startxref/%%EOF revision markers", path);
 			}
 			continue;
 		}

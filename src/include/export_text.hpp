@@ -8,7 +8,7 @@ namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// pdf_to_text(path[, layout]) — whole-document text as a single VARCHAR.
+// pdf_text — whole-document text as a single VARCHAR.
 // Library-backed (poppler-cpp); no external process. layout is one of
 // 'auto' (pdf_text default) | 'reading' | 'physical' | 'raw'.
 //===--------------------------------------------------------------------===//
@@ -18,12 +18,12 @@ string DocToText(const PdfDocument &doc, const string &layout_str);
 string FmtCoord(double v);
 
 //===--------------------------------------------------------------------===//
-// pdf_to_xml(path) — pdftoxml-style: <pdf2xml><page ..><word ..>..</word>..
+// pdf_text(format: 'xml') — pdftoxml-style: <pdf2xml><page ..><word ..>..</word>..
 //===--------------------------------------------------------------------===//
 string DocToXml(const PdfDocument &doc);
 
 //===--------------------------------------------------------------------===//
-// pdf_to_html(path) — one absolutely-positioned <div class="page"> per page,
+// pdf_text(format: 'html') — one absolutely-positioned <div class="page"> per page,
 // each word an absolutely-positioned <span> at its bbox (PDF points -> px).
 //===--------------------------------------------------------------------===//
 string DocToHtml(const PdfDocument &doc);

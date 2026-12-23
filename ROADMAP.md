@@ -91,7 +91,7 @@ back, so a gain has to show on files nobody tuned against.
 | R2 | One page scan for every text grain (`src/page_scan.cpp`) | Each grain had its own copy of the open, scan and state code | open |
 | R3 | One word type | The same box exists as six structs, converted field by field | planned |
 | R4 | Markdown from the shared layout and table code | It is a separate 430-line engine that takes no BLOB, password or page range | open (five-word runs in order 0.736 to 0.875, table F1 0.480 to 0.920; pymupdf4llm 0.808 and 0.899) |
-| R5 | Remove stale files and names | `pr.md` described a merged pull request and is gone; some errors still name retired functions | planned |
+| R5 | Remove stale files and names | `pr.md` described a merged pull request and is gone; some errors still name retired functions | open |
 
 ## 5. Features
 

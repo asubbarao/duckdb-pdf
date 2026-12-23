@@ -46,23 +46,24 @@ void PdfCheckOcrPaths(ClientContext &context, const PdfOptions &opt) {
 		PdfCheckAccess(context, opt.tessdata_dir, FileType::FILE_TYPE_DIR);
 }
 
-void ValidatePageRange(const PdfOptions &o, const char *function) {
+void ValidatePageRange(const PdfOptions &o) {
 	if (o.first_page < 1) {
-		throw InvalidInputException("%s: first_page must be >= 1 (got %d)", function, o.first_page);
+		throw InvalidInputException("%s: first_page must be >= 1 (got %d)", o.function, o.first_page);
 	}
 	if (o.last_page == 0 || o.last_page < -1) {
-		throw InvalidInputException("%s: last_page must be >= 1 (got %d)", function, o.last_page);
+		throw InvalidInputException("%s: last_page must be >= 1 (got %d)", o.function, o.last_page);
 	}
 	if (o.last_page > 0 && o.last_page < o.first_page) {
-		throw InvalidInputException("%s: last_page (%d) must be >= first_page (%d)", function, o.last_page,
+		throw InvalidInputException("%s: last_page (%d) must be >= first_page (%d)", o.function, o.last_page,
 		                            o.first_page);
 	}
 }
 
-void ParseNamed(const named_argument_map_t &params, PdfOptions &o) {
+void ParseNamed(const TableFunctionBindInput &input, PdfOptions &o) {
+	o.function = input.table_function.GetName().GetIdentifierName();
 	bool ocr_explicitly_disabled = false;
 	bool auto_ocr_explicitly_enabled = false;
-	for (auto &kv : params) {
+	for (auto &kv : input.named_parameters) {
 		auto key = StringUtil::Lower(kv.first.GetIdentifierName());
 		if (key == "ocr") {
 			o.force_ocr = BooleanValue::Get(kv.second);
@@ -79,7 +80,7 @@ void ParseNamed(const named_argument_map_t &params, PdfOptions &o) {
 				for (const auto &value : ListValue::GetChildren(kv.second)) {
 					if (value.IsNull()) {
 						throw InvalidInputException(
-						    "read_pdf: ocr_dpi list must not contain NULL; expected INTEGER or LIST(INTEGER)");
+						    "%s: ocr_dpi list must not contain NULL; expected INTEGER or LIST(INTEGER)", o.function);
 					}
 					try {
 						auto converted = value.DefaultCastAs(LogicalType::INTEGER);
@@ -90,14 +91,15 @@ void ParseNamed(const named_argument_map_t &params, PdfOptions &o) {
 						o.ocr_dpis.push_back(IntegerValue::Get(converted));
 					} catch (const std::exception &) {
 						throw InvalidInputException(
-						    "read_pdf: ocr_dpi must be an INTEGER or LIST(INTEGER) that can be cast to whole numbers");
+						    "%s: ocr_dpi must be an INTEGER or LIST(INTEGER) that can be cast to whole numbers",
+						    o.function);
 					}
 				}
 			} else {
 				o.ocr_dpi_was_list = false;
 				if (kv.second.IsNull()) {
-					throw InvalidInputException(
-					    "read_pdf: ocr_dpi must not be NULL; expected INTEGER or LIST(INTEGER)");
+					throw InvalidInputException("%s: ocr_dpi must not be NULL; expected INTEGER or LIST(INTEGER)",
+					                            o.function);
 				}
 				try {
 					auto converted = kv.second.DefaultCastAs(LogicalType::INTEGER);
@@ -108,7 +110,8 @@ void ParseNamed(const named_argument_map_t &params, PdfOptions &o) {
 					o.ocr_dpi = IntegerValue::Get(converted);
 				} catch (const std::exception &) {
 					throw InvalidInputException(
-					    "read_pdf: ocr_dpi must be an INTEGER or LIST(INTEGER) that can be cast to a whole number");
+					    "%s: ocr_dpi must be an INTEGER or LIST(INTEGER) that can be cast to a whole number",
+					    o.function);
 				}
 				o.ocr_dpis.clear();
 			}
@@ -150,7 +153,7 @@ void ParseNamed(const named_argument_map_t &params, PdfOptions &o) {
 			o.ocr_endpoint = StringValue::Get(kv.second);
 		} else if (key == "ocr_vars") {
 			o.ocr_vars.clear();
-			ParseStringMapValue(kv.second, o.ocr_vars, "read_pdf: ocr_vars");
+			ParseStringMapValue(kv.second, o.ocr_vars, (o.function + ": ocr_vars").c_str());
 		} else if (key == "ocr_config") {
 			o.ocr_config = StringValue::Get(kv.second);
 		}
@@ -164,37 +167,38 @@ void ParseNamed(const named_argument_map_t &params, PdfOptions &o) {
 	// rendering / OCR engines (a huge dpi can OOM; an out-of-range psm/oem is
 	// cast into an undefined enum).
 	if (o.ocr_dpi_was_list && o.ocr_dpis.empty()) {
-		throw InvalidInputException("read_pdf: ocr_dpi list must not be empty");
+		throw InvalidInputException("%s: ocr_dpi list must not be empty", o.function);
 	}
 	if (!o.ocr_dpi_was_list && (o.ocr_dpi < 1 || o.ocr_dpi > 2400)) {
-		throw InvalidInputException("read_pdf: ocr_dpi must be between 1 and 2400 (got %d)", o.ocr_dpi);
+		throw InvalidInputException("%s: ocr_dpi must be between 1 and 2400 (got %d)", o.function, o.ocr_dpi);
 	}
 	if (!o.ocr_dpis.empty() && o.ocr_dpis.size() > 5) {
-		throw InvalidInputException("read_pdf: ocr_dpi list must contain at most 5 resolutions");
+		throw InvalidInputException("%s: ocr_dpi list must contain at most 5 resolutions", o.function);
 	}
 	for (auto dpi : o.ocr_dpis) {
 		if (dpi < 1 || dpi > 2400) {
-			throw InvalidInputException("read_pdf: every ocr_dpi resolution must be between 1 and 2400 (got %d)", dpi);
+			throw InvalidInputException("%s: every ocr_dpi resolution must be between 1 and 2400 (got %d)", o.function,
+			                            dpi);
 		}
 	}
 	if (o.ocr_layer_agreement < 0.0 || o.ocr_layer_agreement > 1.0) {
-		throw InvalidInputException("read_pdf: ocr_layer_agreement must be between 0 and 1");
+		throw InvalidInputException("%s: ocr_layer_agreement must be between 0 and 1", o.function);
 	}
 	if (o.ocr_psm < 0 || o.ocr_psm > 13) {
-		throw InvalidInputException("read_pdf: ocr_psm must be between 0 and 13 (got %d)", o.ocr_psm);
+		throw InvalidInputException("%s: ocr_psm must be between 0 and 13 (got %d)", o.function, o.ocr_psm);
 	}
 	if (o.ocr_oem < 0 || o.ocr_oem > 3) {
-		throw InvalidInputException("read_pdf: ocr_oem must be between 0 and 3 (got %d)", o.ocr_oem);
+		throw InvalidInputException("%s: ocr_oem must be between 0 and 3 (got %d)", o.function, o.ocr_oem);
 	}
 	if (o.ocr_smooth < 0.0 || o.ocr_smooth > 50.0) {
 		throw InvalidInputException(
 		    "ocr_smooth must be between 0 and 50 (tenths of a pixel at 300 DPI; maximum 5 pixels)");
 	}
-	ValidateLayout(o.layout);
-	ValidatePageRange(o, "read_pdf");
+	ValidateLayout(o.layout, o.function);
+	ValidatePageRange(o);
 	// ocr_backend name is validated via BackendFromString so typos fail fast.
 	try {
-		(void)pdf_ocr::BackendFromString(o.ocr_backend, "read_pdf");
+		(void)pdf_ocr::BackendFromString(o.ocr_backend, o.function.c_str());
 	} catch (const std::exception &e) {
 		throw InvalidInputException("%s", string(e.what()));
 	}

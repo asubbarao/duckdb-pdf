@@ -10,7 +10,7 @@ namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// pdf_signatures(files) -> one row per filled AcroForm /Sig field.
+// pdf_objects(kind := 'signatures') -> one row per filled AcroForm /Sig field.
 //
 // The qpdf signature-dictionary walk, ByteRange coverage, and OpenSSL CMS
 // verification all live in qpdf_ops.cpp (the C++17 qpdf/openssl TU). This file
@@ -94,7 +94,7 @@ static unique_ptr<FunctionData> PdfSignaturesBind(ClientContext &context, TableF
 			result->password = StringValue::Get(kv.second);
 		}
 	}
-	// `file` is included for glob parity with pdf_form_fields / pdf_annotations.
+	// `file` is included for glob parity with the other kinds of pdf_objects.
 	return_types = {LogicalType::VARCHAR,   LogicalType::VARCHAR, LogicalType::VARCHAR,
 	                LogicalType::TIMESTAMP, LogicalType::VARCHAR, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR,   LogicalType::BOOLEAN, LogicalType::BOOLEAN};
@@ -106,12 +106,12 @@ static unique_ptr<FunctionData> PdfSignaturesBind(ClientContext &context, TableF
 static void PdfSignaturesExecute(ClientContext &context, const string &path, const string &password,
                                  std::vector<std::vector<Value>> &rows) {
 	string bytes;
-	ReadPdfInput(context, "pdf_signatures", path, bytes);
+	ReadPdfInput(context, "pdf_objects", path, bytes);
 	std::vector<pdf_qpdf::SignatureInfo> sigs;
 	try {
 		sigs = pdf_qpdf::ReadSignatures(bytes, password);
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_signatures: %s", string(e.what()));
+		throw InvalidInputException("pdf_objects: %s", string(e.what()));
 	}
 	for (auto &sig : sigs) {
 		// Empty string from the boundary means SQL NULL.
@@ -145,7 +145,7 @@ static void PdfSignaturesScan(ClientContext &context, TableFunctionInput &data_p
 // field construction, deterministic write, ByteRange patch, and OpenSSL CMS_sign
 // all live in qpdf_ops.cpp (the C++17 qpdf/openssl TU). This file only validates
 // paths, resolves the named parameters, and shapes the single result row. The
-// signed output verifies through pdf_signatures with covers_whole_file = true and
+// signed output verifies through pdf_objects(kind := 'signatures') with covers_whole_file = true and
 // verified = true.
 //===--------------------------------------------------------------------===//
 
@@ -222,14 +222,14 @@ static void PdfSignScan(ClientContext &context, TableFunctionInput &data_p, Data
 }
 
 void RegisterSignatures(PdfRegistry &registry) {
-	// pdf_signatures: detect + verify existing digital signatures (no signing).
+	// pdf_objects(kind := 'signatures'): detect + verify existing digital signatures (no signing).
 	TableFunction pdf_signatures("pdf_signatures", {LogicalType::VARCHAR}, PdfSignaturesScan, PdfSignaturesBind,
 	                             PdfQpdfRowsInit);
 	AddNamedParameter(pdf_signatures, "password", LogicalType::VARCHAR);
 	registry.objects.Add("signatures", NativePdfReader<PdfSignaturesBindData>(pdf_signatures));
 
 	// pdf_sign: create an adbe.pkcs7.detached CMS signature (inverse of
-	// pdf_signatures). Single-row table function so it can carry named options.
+	// pdf_objects(kind := 'signatures')). Single-row table function so it can carry named options.
 	TableFunction pdf_sign("pdf_sign",
 	                       {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                       PdfSignScan, PdfSignBind, PdfQpdfRowsInit);

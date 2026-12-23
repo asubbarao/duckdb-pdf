@@ -377,7 +377,7 @@ same raster and bundled base-14 fonts as the in-memory and scalar forms:
 
 ```sql
 -- Writes pages/<stem>/p1.png, p2.png, … (1-based, no zero-pad)
--- Creates out_dir and per-stem subdirs if missing.
+-- Creates output_dir and per-stem subdirs if missing.
 SELECT file, page, out_path, width, height, bytes
 FROM pdf_render('docs/*.pdf', output_dir := 'pages', dpi := 100);
 

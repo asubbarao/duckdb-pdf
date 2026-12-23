@@ -59,6 +59,7 @@ public:
 private:
 	void Open(ClientContext &context, const PdfOptions &opt);
 
+	string function; // the name the user called, for errors
 	string path;
 	string password;
 	string owned_bytes;

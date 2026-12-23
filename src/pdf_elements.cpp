@@ -7,7 +7,7 @@ namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// read_pdf_elements -> one row per layout element
+// read_pdf(grain := 'element') -> one row per layout element
 //   (file, page_number, element_idx, element_type, text, font_size,
 //    bbox_x0, bbox_y0, bbox_x1, bbox_y1, font_name)
 //
@@ -212,7 +212,7 @@ static size_t ElemSkipZw(const string &s, size_t i) {
 	return i;
 }
 
-// Shared by read_pdf_elements and pdf_to_markdown. UTF-8 bullets Word /
+// Shared by read_pdf(grain := 'element') and pdf_text(format: 'markdown'). UTF-8 bullets Word /
 // Google Docs actually emit (● U+25CF) plus the historical • – ▪ set.
 static const char *kElemBulletGlyphs[] = {
     "\xE2\x80\xA2", // • U+2022
@@ -305,7 +305,7 @@ string ElemMarkdownListLine(const string &plain) {
 }
 
 // After per-page classify: demote repeating header/footer chrome so
-// pdf_chunks.heading is a section title, not "TIM MADDEN" / running title.
+// the heading of a chunk is a section title, not "TIM MADDEN" / running title.
 // Per-instance: a mid-page cover byline with the same text stays a heading.
 // A hit is chrome when THIS instance sits in the band AND the same text
 // sits in that band on >= ELEM_RUNNING_MIN_PAGES distinct pages.
@@ -363,7 +363,7 @@ static void ElemDemoteRunningHeaders(std::vector<PdfElementRow> &rows, const std
 }
 
 // Rule 1: cluster one page's words into lines.
-// Lines for read_pdf_elements. Grouping and reading order come from the shared
+// Lines for read_pdf(grain := 'element'). Grouping and reading order come from the shared
 // layout engine, so a two-column page no longer merges words from both columns
 // into one line — the limitation the segmentation contract above documented.
 // This function only adds the element-specific payload: the joined text and the

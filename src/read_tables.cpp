@@ -9,7 +9,7 @@ namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// read_pdf_tables  -> one row per table row, cells as VARCHAR[]
+// read_pdf(grain := 'table')  -> one row per table row, cells as VARCHAR[]
 // Backed by ReconstructTableGrids over the positions of the words of a page.
 //===--------------------------------------------------------------------===//
 struct ReadPdfTablesBindData : public TableFunctionData {
@@ -32,7 +32,7 @@ static unique_ptr<FunctionData> ReadPdfTablesBind(ClientContext &context, TableF
                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<ReadPdfTablesBindData>();
 	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
-	ParseNamed(input.named_parameters, result->opt);
+	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER,
 	                LogicalType::LIST(LogicalType::VARCHAR)};
@@ -42,16 +42,7 @@ static unique_ptr<FunctionData> ReadPdfTablesBind(ClientContext &context, TableF
 
 static unique_ptr<GlobalTableFunctionState> ReadPdfTablesInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<ReadPdfTablesBindData>();
-	unique_ptr<ReadPdfTablesScan> g;
-	try {
-		g = make_uniq<ReadPdfTablesScan>(context, bind.files[0], bind.opt);
-	} catch (const std::exception &e) {
-		// unwrap duckdb exceptions (their .what() is JSON) to expose the clean inner message
-		// e.g. "read_pdf_tables: read_pdf: could not open '...'"
-		ErrorData ed(e);
-		throw InvalidInputException("read_pdf_tables: %s", ed.HasError() ? ed.RawMessage() : string(e.what()));
-	}
-	return std::move(g);
+	return make_uniq<ReadPdfTablesScan>(context, bind.files[0], bind.opt);
 }
 
 static std::vector<PdfWord> TableWordsFromOcr(const std::vector<OcrWord> &boxes) {

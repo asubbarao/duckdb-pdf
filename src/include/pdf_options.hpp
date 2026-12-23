@@ -13,6 +13,7 @@ namespace pdf {
 static constexpr double DEFAULT_OCR_LAYER_AGREEMENT = 0.5;
 
 struct PdfOptions {
+	string function = "read_pdf"; // the name the user called, for errors
 	bool force_ocr = false;
 	bool auto_ocr = true;
 	string ocr_language = "eng";
@@ -28,7 +29,7 @@ struct PdfOptions {
 	bool ocr_retry = true;      // re-render low-confidence sub-400dpi pages at 2x and keep the better result
 	string tessdata_dir;        // optional: directory containing <lang>.traineddata
 	// Tess SetVariable map (post-Init) + optional ReadConfigFile path — shared by
-	// read_pdf* and tesseract_ocr (see ocr_ops Options::vars / ::config).
+	// read_pdf* and ocr_image (see ocr_ops Options::vars / ::config).
 	vector<pair<string, string>> ocr_vars;
 	string ocr_config;
 	string layout = "auto"; // geometry engine; see ValidateLayout for the alternatives
@@ -44,7 +45,7 @@ struct PdfOptions {
 	// files are recoverable in SQL: glob(pattern) EXCEPT SELECT DISTINCT filename.
 	bool ignore_errors = false;
 	// OCR backend: "tesseract" (linked default) or "external" (plugin C ABI or
-	// SQL pdf_page_images → llm pipeline). See ocr_ops.hpp.
+	// SQL pdf_render → llm pipeline). See ocr_ops.hpp.
 	string ocr_backend = "tesseract";
 	string ocr_plugin;   // path to shared lib for external backend
 	string ocr_endpoint; // reserved; documented handoff only (no shell/HTTP here)
@@ -57,9 +58,9 @@ void ParseStringMapValueStd(const Value &v, std::vector<std::pair<std::string, s
 
 void PdfCheckOcrPaths(ClientContext &context, const PdfOptions &opt);
 
-void ValidatePageRange(const PdfOptions &o, const char *function);
+void ValidatePageRange(const PdfOptions &o);
 
-void ParseNamed(const named_argument_map_t &params, PdfOptions &o);
+void ParseNamed(const TableFunctionBindInput &input, PdfOptions &o);
 
 // Optional named parameters are a typed "**kwargs" schema on the signature: a call that
 // omits one leaves it out of input.named_parameters, as before.

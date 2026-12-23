@@ -234,11 +234,12 @@ static void PdfFamilyImageBarcodes(DataChunk &args, ExpressionState &state, Vect
 
 static PdfOptions MarkdownOptions(const PdfFamilyOptions &opt) {
 	PdfOptions options;
+	options.function = "pdf_text";
 	options.password = opt.Text("password");
 	options.auto_ocr = opt.Bool("auto_ocr", false);
 	options.first_page = opt.Int("first_page", 1);
 	options.last_page = opt.Int("last_page", -1);
-	ValidatePageRange(options, "pdf_text");
+	ValidatePageRange(options);
 	return options;
 }
 
@@ -291,7 +292,7 @@ static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &resul
 			result.SetValue(row, Value(DocToMarkdown(context, bytes, blob ? "<blob>" : value, MarkdownOptions(opt))));
 			continue;
 		}
-		auto doc = LoadDoc(bytes, opt.Text("password"), blob ? "<blob>" : value);
+		auto doc = LoadDoc("pdf_text", bytes, opt.Text("password"), blob ? "<blob>" : value);
 		string output = format == "text"   ? DocToText(doc, opt.Text("layout", "auto"))
 		                : format == "html" ? DocToHtml(doc)
 		                                   : DocToXml(doc);
@@ -343,7 +344,7 @@ static void PdfFamilyRender(DataChunk &args, ExpressionState &state, Vector &res
 			bytes = value;
 		else
 			ReadAllBytes(context, value, bytes);
-		auto doc = LoadDoc(bytes, "", blob ? "<blob>" : value);
+		auto doc = LoadDoc("pdf_render", bytes, "", blob ? "<blob>" : value);
 		auto page_no = IntegerValue::Get(page), dpi = opt.Int("dpi", 150);
 		auto output = format == "png" ? DocToPng(*doc, page_no, dpi) : DocToSvg(*doc, page_no, dpi);
 		result.SetValue(row, Value::BLOB(const_data_ptr_cast(output.data()), output.size()));

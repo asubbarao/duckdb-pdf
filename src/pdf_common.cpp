@@ -8,21 +8,21 @@ bool LayoutIsAuto(const string &s) {
 	return StringUtil::Lower(s) == "auto";
 }
 
-void ValidateLayout(const string &s) {
+void ValidateLayout(const string &s, const string &function) {
 	auto l = StringUtil::Lower(s);
 	if (l != "auto" && l != "physical" && l != "reading" && l != "raw") {
-		throw InvalidInputException("read_pdf: layout must be one of ['auto', 'physical', 'reading', 'raw'], not '%s'",
-		                            s);
+		throw InvalidInputException("%s: layout must be one of ['auto', 'physical', 'reading', 'raw'], not '%s'",
+		                            function, s);
 	}
 }
 
-poppler::page::text_layout_enum LayoutFromString(const string &s, bool parse_tables) {
+poppler::page::text_layout_enum LayoutFromString(const string &s, bool parse_tables, const string &function) {
 	if (parse_tables) {
 		// physical layout preserves column alignment — the portable approximation of
 		// poppler core's table mode (true cell extraction is a core-engine follow-up).
 		return poppler::page::physical_layout;
 	}
-	ValidateLayout(s);
+	ValidateLayout(s, function);
 	auto l = StringUtil::Lower(s);
 	if (l == "physical") {
 		return poppler::page::physical_layout;

@@ -19,7 +19,7 @@ static unique_ptr<FunctionData> ReadPdfElementsBind(ClientContext &context, Tabl
 	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
 	// Preserve the legacy native-only default; OCR is opt-in for this reader.
 	result->opt.auto_ocr = false;
-	ParseNamed(input.named_parameters, result->opt);
+	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR, LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE,
@@ -69,7 +69,7 @@ static void ReadPdfElementsScan(ClientContext &context, TableFunctionInput &data
 }
 
 void RegisterReadElements(PdfRegistry &registry) {
-	// read_pdf_elements uses the same OCR/native word source and options as
+	// read_pdf(grain := 'element') uses the same OCR/native word source and options as
 	// read_pdf_words; layout-specific knobs are intentionally not advertised.
 	TableFunction read_pdf_elements("read_pdf_elements", {LogicalType::VARCHAR}, ReadPdfElementsScan,
 	                                ReadPdfElementsBind, ReadPdfElementsInit);

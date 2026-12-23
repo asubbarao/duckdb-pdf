@@ -13,9 +13,9 @@ namespace pdf {
 // Reading order is a geometric fact, not a rendering hint. Words arrive from
 // page::text_list() (or OCR) with bounding boxes, and everything a reader needs
 // — which column a word sits in, which line, and what order the lines go in —
-// follows from those boxes. This is the single implementation: read_pdf,
-// read_pdf_words, read_pdf_lines, read_pdf_elements and pdf_to_markdown all
-// group words through it, so they cannot disagree about what a line is.
+// follows from those boxes. This is the single implementation: every grain of
+// read_pdf, read_pdf_words and Markdown group words through it, so they cannot
+// disagree about what a line is.
 //
 // Poppler's own text modes stay reachable through `layout` because they answer
 // different questions: 'physical' pads with spaces to imitate the printed page,

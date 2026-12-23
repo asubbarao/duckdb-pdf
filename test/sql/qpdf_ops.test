@@ -198,7 +198,7 @@ true
 statement error
 SELECT pdf_pages('__TEST_DIR__/qmerged.pdf', '__TEST_DIR__/qrot45.pdf', {rotate: 45});
 ----
-degrees must be a multiple of 90
+pdf_pages: rotate must be a multiple of 90
 
 # missing input file (merge)
 statement error

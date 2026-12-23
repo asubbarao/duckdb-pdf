@@ -9,7 +9,7 @@ namespace pdf {
 string DocToText(const PdfDocument &doc, const string &layout_str) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
 	const bool auto_layout = LayoutIsAuto(layout_str);
-	auto layout = LayoutFromString(layout_str, false);
+	auto layout = LayoutFromString(layout_str, false, "pdf_text");
 	string out;
 	int n = doc->pages();
 	for (int p = 0; p < n; p++) {
@@ -30,8 +30,6 @@ string DocToText(const PdfDocument &doc, const string &layout_str) {
 	}
 	return out;
 }
-
-// BLOB overloads: pure in-memory open (no disk). Same validation as LoadRenderDoc.
 
 // Escape the five predefined XML entities. Also used for HTML (a strict superset
 // for text/attribute contexts of the characters we emit).

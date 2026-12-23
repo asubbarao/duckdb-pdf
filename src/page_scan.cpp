@@ -5,18 +5,18 @@ namespace duckdb {
 namespace pdf {
 
 PdfPageScan::PdfPageScan(ClientContext &context, const string &path, const PdfOptions &opt)
-    : path(path), password(opt.password) {
+    : function(opt.function), path(path), password(opt.password) {
 	bytes = &BorrowAllBytes(context, path, owned_bytes);
 	Open(context, opt);
 }
 
 PdfPageScan::PdfPageScan(ClientContext &context, const string &bytes, const string &name, const PdfOptions &opt)
-    : path(name), password(opt.password), bytes(&bytes) {
+    : function(opt.function), path(name), password(opt.password), bytes(&bytes) {
 	Open(context, opt);
 }
 
 void PdfPageScan::Open(ClientContext &context, const PdfOptions &opt) {
-	auto document = LoadDoc(*bytes, password, path);
+	auto document = LoadDoc(function, *bytes, password, path);
 	page_count = document->pages();
 	first_page = opt.first_page > 0 ? opt.first_page - 1 : 0;
 	end_page = opt.last_page < 0 ? page_count : MinValue<int>(opt.last_page, page_count);
@@ -40,7 +40,7 @@ PdfDocument PdfPageScan::BorrowDocument() {
 			return document;
 		}
 	}
-	return LoadDoc(*bytes, password, path);
+	return LoadDoc(function, *bytes, password, path);
 }
 
 void PdfPageScan::ReturnDocument(PdfDocument document) {

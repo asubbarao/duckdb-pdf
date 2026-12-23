@@ -30,7 +30,7 @@ struct PdfElementRow {
 // Rule 5: does this line text open with a bullet glyph or numeric marker?
 bool ElemIsListMarkerLine(const string &line_text);
 
-// pdf_to_markdown: turn a detected list line into a GitHub-flavoured item.
+// pdf_text(format: 'markdown'): turn a detected list line into a GitHub-flavoured item.
 // Unicode bullets become "- "; numbered markers keep their digits, ZWSP gone.
 string ElemMarkdownListLine(const string &plain);
 

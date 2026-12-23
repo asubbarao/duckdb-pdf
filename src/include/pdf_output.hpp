@@ -64,7 +64,7 @@ string PdfOpsParentDir(const string &path);
 // Filename without directory and without the last extension: '/a/b/x.pdf' -> 'x'.
 string PdfOpsStem(const string &path);
 
-// pdf_write_page_images writes out_dir/<stem>/pN.png. A stem of '.' or '..'
+// pdf_render(output_dir := ...) writes out_dir/<stem>/pN.png. A stem of '.' or '..'
 // (from filenames like '..pdf' / '...pdf') resolves to out_dir itself or its
 // parent, so preview files would land outside the caller-supplied directory.
 void PdfOpsCheckOutputStem(const char *fn, const string &stem, const string &path);
@@ -83,7 +83,7 @@ bool PdfSameFile(const string &a, const string &b);
 // Shared preamble for the single-input scalar ops.
 void PdfOpsCheckInOut(const char *fn, const string &input, const string &output);
 
-// pdf_compress(input, output) -> VARCHAR (the output path).
+// pdf_rewrite(mode: 'compress') -> VARCHAR (the output path).
 // Structural optimization only: object streams, stream recompression, and
 // linearization ("fast web view"). Image data is carried over as-is — this
 // does NOT downsample or re-encode images.

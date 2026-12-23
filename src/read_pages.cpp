@@ -29,7 +29,7 @@ static unique_ptr<FunctionData> ReadPdfBind(ClientContext &context, TableFunctio
                                             vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<ReadPdfBindData>();
 	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
-	ParseNamed(input.named_parameters, result->opt);
+	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 
 	// has_text_layer: true when the native embedded text layer is non-blank.
@@ -74,7 +74,7 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 	auto &g = data_p.global_state->Cast<ReadPdfGlobalState>();
 	auto &lane = data_p.local_state->Cast<PdfPageLane>();
 	const bool auto_layout = !bind.opt.parse_tables && LayoutIsAuto(bind.opt.layout);
-	auto layout = LayoutFromString(bind.opt.layout, bind.opt.parse_tables);
+	auto layout = LayoutFromString(bind.opt.layout, bind.opt.parse_tables, bind.opt.function);
 
 	idx_t count = 0;
 	while (count < (g.needs_ocr ? 1 : STANDARD_VECTOR_SIZE)) {

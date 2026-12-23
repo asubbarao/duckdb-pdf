@@ -12,7 +12,7 @@ namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// pdf_to_svg(path, page[, dpi]) — REAL raster render of ONE 1-based page.
+// pdf_render(format: 'svg') — REAL raster render of ONE 1-based page.
 //
 // The page is rasterized with poppler::page_renderer (the same render path the
 // OCR code uses) and saved to a unique temp file as PNG via image::save(...,
@@ -23,25 +23,23 @@ namespace pdf {
 // the page box. The temp file is always removed (RAII guard), even on error.
 //===--------------------------------------------------------------------===//
 
-// Shared PNG rasterization + temp-file roundtrip used by BOTH pdf_to_svg (to embed base64 raster)
-// and pdf_to_png (to return raw BLOB). Exact same render hints, UUID naming, TempFileGuard,
-// image::save + binary read + magic validation as the original pdf_to_svg path.
-static string RenderPageToPngBytes(poppler::document &doc, int32_t page_no, int32_t dpi, const string &fn_name) {
+// One page as PNG bytes, by way of a temporary file. SVG output embeds the same picture.
+static string RenderPageToPngBytes(poppler::document &doc, int32_t page_no, int32_t dpi) {
 	PopplerDocGuard poppler_guard;
 	PreparePopplerForRendering();
 
 	unique_ptr<poppler::page> page(doc.create_page(page_no - 1));
 	if (!page) {
-		throw IOException("%s: could not read page %d", fn_name.c_str(), (int)page_no);
+		throw IOException("pdf_render: could not read page %d", (int)page_no);
 	}
 
-	// Rasterize the page (same render hints as the OCR path and original pdf_to_svg).
+	// Rasterize the page (same render hints as the OCR path).
 	poppler::page_renderer renderer;
 	renderer.set_render_hint(poppler::page_renderer::antialiasing, true);
 	renderer.set_render_hint(poppler::page_renderer::text_antialiasing, true);
 	poppler::image img = renderer.render_page(page.get(), dpi, dpi);
 	if (!img.is_valid()) {
-		throw IOException("%s: failed to render page %d", fn_name.c_str(), (int)page_no);
+		throw IOException("pdf_render: failed to render page %d", (int)page_no);
 	}
 
 	// Write the raster to a unique temp file as PNG. image::save() needs a real
@@ -53,27 +51,27 @@ static string RenderPageToPngBytes(poppler::document &doc, int32_t page_no, int3
 	const char sep = '/';
 #endif
 	string unique = BaseUUID::ToString(UUID::GenerateRandomUUID());
-	string tmp_path = TempDir() + sep + fn_name + "_" + unique + ".png";
+	string tmp_path = TempDir() + sep + "pdf_render_" + unique + ".png";
 	TempFileGuard guard(tmp_path);
 
 	if (!img.save(tmp_path, "png", dpi)) {
 		// poppler returns false if it was built without a PNG writer, or on I/O
 		// failure. Fail loudly — never silently degrade.
-		throw IOException("%s: poppler could not write a PNG for page %d (this poppler build may lack "
+		throw IOException("pdf_render: poppler could not write a PNG for page %d (this poppler build may lack "
 		                  "the PNG image writer)",
-		                  fn_name.c_str(), (int)page_no);
+		                  (int)page_no);
 	}
 
 	// Read the PNG bytes back.
 	std::ifstream in(tmp_path, std::ios::binary);
 	if (!in) {
-		throw IOException("%s: could not reopen rendered PNG for page %d", fn_name.c_str(), (int)page_no);
+		throw IOException("pdf_render: could not reopen rendered PNG for page %d", (int)page_no);
 	}
 	string png((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 	in.close();
 	if (png.size() < 8 || static_cast<unsigned char>(png[0]) != 0x89 || png[1] != 'P' || png[2] != 'N' ||
 	    png[3] != 'G') {
-		throw IOException("%s: rendered output for page %d is not a valid PNG", fn_name.c_str(), (int)page_no);
+		throw IOException("pdf_render: rendered output for page %d is not a valid PNG", (int)page_no);
 	}
 	return png;
 }
@@ -86,7 +84,7 @@ static string PngToSvg(poppler::document &doc, int32_t page_no, const string &pn
 	// We still need a page for the rect; recreate (cheap) or could thread the rect out of helper.
 	unique_ptr<poppler::page> page(doc.create_page(page_no - 1));
 	if (!page) {
-		throw IOException("pdf_to_svg: could not read page %d", (int)page_no);
+		throw IOException("pdf_render: could not read page %d", (int)page_no);
 	}
 	auto rect = page->page_rect();
 	string w = FmtCoord(rect.width());
@@ -103,42 +101,32 @@ string DocToSvg(poppler::document &doc, int32_t page_no, int32_t dpi) {
 	PopplerDocGuard poppler_guard;
 	int n = doc.pages();
 	if (page_no < 1 || page_no > n) {
-		throw IOException("pdf_to_svg: page %d is out of range (document has %d page%s)", (int)page_no, n,
+		throw IOException("pdf_render: page %d is out of range (document has %d page%s)", (int)page_no, n,
 		                  n == 1 ? "" : "s");
 	}
 	if (dpi <= 0) {
-		throw InvalidInputException("pdf_to_svg: dpi must be positive (got %d)", (int)dpi);
+		throw InvalidInputException("pdf_render: dpi must be positive (got %d)", (int)dpi);
 	}
 	// Delegate the actual raster + temp PNG + read bytes to the shared helper (no duplication).
-	string png = RenderPageToPngBytes(doc, page_no, dpi, "pdf_to_svg");
+	string png = RenderPageToPngBytes(doc, page_no, dpi);
 
 	return PngToSvg(doc, page_no, png);
 }
-
-//===--------------------------------------------------------------------===//
-// pdf_to_png(path VARCHAR, page INTEGER[, dpi INTEGER]) -> BLOB
-// pdf_to_png(data BLOB, page INTEGER[, dpi INTEGER]) -> BLOB
-//
-// Real raster render of a single 1-based page to PNG bytes (as BLOB).
-// Reuses LoadRenderDoc/LoadBlobDoc, RenderPageToPngBytes (the exact raster+
-// TempFileGuard+image::save path from pdf_to_svg), and error text conventions.
-// Default dpi matches pdf_to_svg (150). Validation 1..2400 per ocr_dpi style.
-//===--------------------------------------------------------------------===//
 
 string DocToPng(poppler::document &doc, int32_t page_no, int32_t dpi) {
 	PopplerDocGuard poppler_guard;
 	int n = doc.pages();
 	if (page_no < 1 || page_no > n) {
-		throw IOException("pdf_to_png: page %d is out of range (document has %d page%s)", (int)page_no, n,
+		throw IOException("pdf_render: page %d is out of range (document has %d page%s)", (int)page_no, n,
 		                  n == 1 ? "" : "s");
 	}
 	if (dpi < 1 || dpi > 2400) {
-		throw InvalidInputException("pdf_to_png: dpi must be between 1 and 2400 (got %d)", (int)dpi);
+		throw InvalidInputException("pdf_render: dpi must be between 1 and 2400 (got %d)", (int)dpi);
 	}
-	return RenderPageToPngBytes(doc, page_no, dpi, "pdf_to_png");
+	return RenderPageToPngBytes(doc, page_no, dpi);
 }
 
-//---- pdf_page_images — render each page to PNG for SOTA / llm pipelines ----
+//---- pdf_render — render each page to PNG for SOTA / llm pipelines ----
 struct PdfPageImagesBindData : public TableFunctionData {
 	string format = "png";
 	vector<string> files;
@@ -172,7 +160,7 @@ static unique_ptr<FunctionData> PdfPageImagesBind(ClientContext &context, TableF
                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<PdfPageImagesBindData>();
 	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
-	ParseNamed(input.named_parameters, result->opt);
+	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	for (auto &kv : input.named_parameters) {
 		if (StringUtil::Lower(kv.first.GetIdentifierName()) == "dpi") {
@@ -186,7 +174,7 @@ static unique_ptr<FunctionData> PdfPageImagesBind(ClientContext &context, TableF
 	if (result->format != "png" && result->format != "svg")
 		throw BinderException("pdf_render: format must be png or svg");
 	if (result->dpi < 1 || result->dpi > 2400) {
-		throw InvalidInputException("pdf_page_images: dpi must be between 1 and 2400 (got %d)", result->dpi);
+		throw InvalidInputException("pdf_render: dpi must be between 1 and 2400 (got %d)", result->dpi);
 	}
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER,
 	                LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::BLOB};
@@ -217,7 +205,7 @@ static void PdfPageImagesScan(ClientContext &context, TableFunctionInput &data_p
 		}
 		st.current_file = bind.files[st.file_idx++];
 		ReadAllBytes(context, st.current_file, st.file_bytes);
-		st.doc = LoadDoc(st.file_bytes, bind.opt.password, st.current_file);
+		st.doc = LoadDoc(bind.opt.function, st.file_bytes, bind.opt.password, st.current_file);
 		st.page_count = st.doc->pages();
 		st.next_page = bind.opt.first_page > 0 ? bind.opt.first_page : 1;
 		st.last_page = bind.opt.last_page < 0 ? st.page_count : MinValue<int>(bind.opt.last_page, st.page_count);
@@ -226,7 +214,7 @@ static void PdfPageImagesScan(ClientContext &context, TableFunctionInput &data_p
 	const int page = st.next_page++;
 	string png;
 	if (st.needs_image)
-		png = RenderPageToPngBytes(*st.doc, page, bind.dpi, "pdf_page_images");
+		png = RenderPageToPngBytes(*st.doc, page, bind.dpi);
 	int width = 0, height = 0;
 	if (png.size() >= 24) {
 		auto u32be = [](const char *b) -> int {
@@ -274,11 +262,10 @@ static void PdfPageImagesScan(ClientContext &context, TableFunctionInput &data_p
 	output.SetChildCardinality(1);
 }
 
-//---- pdf_write_page_images — render each page to on-disk PNG previews --------
+//---- pdf_render(output_dir := ...) — render each page to on-disk PNG previews --------
 //
 // Product surface for apps that need preview trees on disk without shelling
-// out to pdftoppm. Same raster path as pdf_page_images / pdf_to_png
-// (RenderPageToPngBytes + bundled base-14 fonts), but WRITES files:
+// out to pdftoppm. The same pictures as without output_dir, but WRITES files:
 //
 //   <out_dir>/<stem>/p1.png, p2.png, …   (1-based page, no zero-pad)
 //
@@ -287,9 +274,6 @@ static void PdfPageImagesScan(ClientContext &context, TableFunctionInput &data_p
 // scan time so EXPLAIN writes nothing. MaxThreads=1 (PopplerMutex already
 // serializes raster work).
 //
-// Signature:
-//   pdf_write_page_images(path_or_glob, out_dir
-//                         [, password, dpi, first_page, last_page])
 //   -> TABLE(file, page, out_path, width, height, bytes)
 struct PdfWritePageImagesBindData : public TableFunctionData {
 	string format = "png";
@@ -342,31 +326,30 @@ static void PdfWritePageImagesCheckStemCollisions(const vector<string> &files) {
 	std::map<string, string> claimed;
 	for (auto &path : files) {
 		string stem = PdfOpsStem(path);
-		PdfOpsCheckOutputStem("pdf_write_page_images", stem, path);
+		PdfOpsCheckOutputStem("pdf_render", stem, path);
 		string key = StringUtil::Lower(stem);
 		auto it = claimed.find(key);
 		if (it != claimed.end()) {
-			throw InvalidInputException(
-			    "pdf_write_page_images: output collision: inputs '%s' and '%s' both map to stem '%s'", it->second, path,
-			    key);
+			throw InvalidInputException("pdf_render: output collision: inputs '%s' and '%s' both map to stem '%s'",
+			                            it->second, path, key);
 		}
 		claimed[key] = path;
 	}
 }
 
-static void PdfWriteBytesToFile(const string &path, const string &bytes, const char *fn_name) {
+static void PdfWriteBytesToFile(const string &path, const string &bytes) {
 	AtomicPdfOutput staged(path);
 	std::ofstream of(staged.TempPath(), std::ios::binary | std::ios::trunc);
 	if (!of) {
-		throw IOException("%s: could not open '%s' for writing", fn_name, path);
+		throw IOException("pdf_render: could not open '%s' for writing", path);
 	}
 	of.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 	if (!of) {
-		throw IOException("%s: short write to '%s'", fn_name, path);
+		throw IOException("pdf_render: short write to '%s'", path);
 	}
 	of.close();
 	if (!of)
-		throw IOException("%s: failed closing '%s'", fn_name, path);
+		throw IOException("pdf_render: failed closing '%s'", path);
 	staged.Commit();
 }
 
@@ -378,22 +361,22 @@ static unique_ptr<FunctionData> PdfWritePageImagesBind(ClientContext &context, T
 		// LIST(VARCHAR) — multi-file constant list (same shape as pdf_merge inputs).
 		for (auto &child : ListValue::GetChildren(src)) {
 			if (child.IsNull()) {
-				throw InvalidInputException("pdf_write_page_images: input list contains a NULL path");
+				throw InvalidInputException("pdf_render: input list contains a NULL path");
 			}
 			auto resolved = ResolveFiles(context, StringValue::Get(child));
 			result->files.insert(result->files.end(), resolved.begin(), resolved.end());
 		}
 		if (result->files.empty()) {
-			throw InvalidInputException("pdf_write_page_images: input list is empty");
+			throw InvalidInputException("pdf_render: input list is empty");
 		}
 	} else {
 		result->files = ResolveFiles(context, StringValue::Get(src));
 	}
 	result->out_dir = StringValue::Get(input.inputs[1]);
 	if (result->out_dir.empty()) {
-		throw InvalidInputException("pdf_write_page_images: out_dir must not be empty");
+		throw InvalidInputException("pdf_render: output_dir must not be empty");
 	}
-	ParseNamed(input.named_parameters, result->opt);
+	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	for (auto &kv : input.named_parameters) {
 		if (StringUtil::Lower(kv.first.GetIdentifierName()) == "dpi") {
@@ -407,7 +390,7 @@ static unique_ptr<FunctionData> PdfWritePageImagesBind(ClientContext &context, T
 	if (result->format != "png" && result->format != "svg")
 		throw BinderException("pdf_render: format must be png or svg");
 	if (result->dpi < 1 || result->dpi > 2400) {
-		throw InvalidInputException("pdf_write_page_images: dpi must be between 1 and 2400 (got %d)", result->dpi);
+		throw InvalidInputException("pdf_render: dpi must be between 1 and 2400 (got %d)", result->dpi);
 	}
 	PdfWritePageImagesCheckStemCollisions(result->files);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR,
@@ -432,15 +415,14 @@ static void PdfWritePageImagesExecute(ClientContext &context, const PdfWritePage
 		try {
 			fs->CreateDirectoriesRecursive(bind.out_dir);
 		} catch (const std::exception &e) {
-			throw IOException("pdf_write_page_images: could not create out_dir '%s': %s", bind.out_dir,
-			                  string(e.what()));
+			throw IOException("pdf_render: could not create output_dir '%s': %s", bind.out_dir, string(e.what()));
 		}
 	}
 
 	for (auto &path : bind.files) {
 		string bytes;
 		ReadAllBytes(context, path, bytes);
-		auto doc = LoadDoc(bytes, bind.opt.password, path);
+		auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, path);
 		int page_count = doc->pages();
 		int first = bind.opt.first_page > 0 ? bind.opt.first_page : 1;
 		int last = bind.opt.last_page < 0 ? page_count : MinValue<int>(bind.opt.last_page, page_count);
@@ -454,16 +436,15 @@ static void PdfWritePageImagesExecute(ClientContext &context, const PdfWritePage
 			try {
 				fs->CreateDirectory(stem_dir);
 			} catch (const std::exception &e) {
-				throw IOException("pdf_write_page_images: could not create directory '%s': %s", stem_dir,
-				                  string(e.what()));
+				throw IOException("pdf_render: could not create directory '%s': %s", stem_dir, string(e.what()));
 			}
 		}
 
 		for (int p = first; p <= last; p++) {
-			string png = RenderPageToPngBytes(*doc, p, bind.dpi, "pdf_write_page_images");
+			string png = RenderPageToPngBytes(*doc, p, bind.dpi);
 			string encoded = bind.format == "svg" ? PngToSvg(*doc, p, png) : png;
 			string out_path = PdfWriteJoinPath(stem_dir, "p" + std::to_string(p) + "." + bind.format);
-			PdfWriteBytesToFile(out_path, encoded, "pdf_render");
+			PdfWriteBytesToFile(out_path, encoded);
 
 			PdfWritePageImagesRow row;
 			row.file = path;

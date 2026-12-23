@@ -40,7 +40,7 @@
 // headers in this C++11 DuckDB TU). See base14_fonts.hpp.
 #include "base14_fonts.hpp"
 
-// qpdf — document-level operations (pdf_merge / pdf_split / pdf_rotate).
+// qpdf — document-level operations (pdf_merge / pdf_split / pdf_pages).
 // Content-preserving structural transforms; no rasterization, no poppler.
 // The qpdf implementation lives in its own C++17 translation unit
 // (qpdf_ops.cpp) because qpdf headers require C++17 while this TU must build
@@ -96,9 +96,9 @@ bool LayoutIsAuto(const string &s);
 // Rejecting an unrecognised value is the whole point. Falling back to a default
 // here used to make `layout := true` (which casts to the string 'true') and any
 // typo silently produce the wrong text on multi-column pages, with no signal.
-void ValidateLayout(const string &s);
+void ValidateLayout(const string &s, const string &function);
 
-poppler::page::text_layout_enum LayoutFromString(const string &s, bool parse_tables);
+poppler::page::text_layout_enum LayoutFromString(const string &s, bool parse_tables, const string &function);
 
 // poppler is not thread-safe across independent documents ON WINDOWS
 // (observed: intermittent hard process crashes on Windows CI when concurrent
@@ -159,7 +159,7 @@ void OutInt32Null(Vector &v, idx_t row);
 
 void OutInt64Null(Vector &v, idx_t row);
 
-// BLOB column: same heap path as scalar pdf_to_png (not AddString — binary-safe).
+// BLOB column: same heap path as scalar pdf_render (not AddString — binary-safe).
 void OutBlob(Vector &v, idx_t row, const string &bytes);
 
 // Empty string -> NULL TIMESTAMP (poppler unset dates are <= 0).
