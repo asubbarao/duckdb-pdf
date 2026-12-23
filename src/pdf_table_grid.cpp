@@ -345,6 +345,16 @@ static bool HasStrayColumns(const std::vector<std::vector<string>> &grid) {
 	return stray * 4 > grid.front().size();
 }
 
+// The boxes of a diagram form a grid whose lanes between the boxes stay blank from top to
+// bottom. Even the empty columns of a form to fill in have a heading.
+static bool HasBlankColumns(const std::vector<std::vector<string>> &grid) {
+	size_t blank = 0;
+	for (size_t c = 0; c < grid.front().size(); c++) {
+		blank += std::all_of(grid.begin(), grid.end(), [c](const std::vector<string> &row) { return row[c].empty(); });
+	}
+	return blank * 4 > grid.front().size();
+}
+
 // Titles, dots and page numbers.
 static bool IsTableOfContents(const std::vector<std::vector<string>> &grid) {
 	size_t entries = 0;
@@ -410,6 +420,9 @@ static bool PassesTabularGate(const std::vector<std::vector<string>> &grid,
 		// some rows must hold more than one cell.
 		const auto shared_rows =
 		    std::count_if(filled_per_row.begin(), filled_per_row.end(), [](int n) { return n >= 2; });
+		if (density < 0.4 && HasBlankColumns(grid)) {
+			return false;
+		}
 		return density >= 0.15 && shared_rows >= 2 && static_cast<size_t>(shared_rows) * 3 >= grid.size();
 	}
 	if (!evidence || evidence->size() != grid.size() || modal_filled < 2) {

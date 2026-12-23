@@ -62,8 +62,8 @@ WHERE line <= 2 ORDER BY line;
 2	Suman Karumuri
 
 # The deck has no tables. What could pass for one: bullets on pages 3 and 9, indented on
-# one level or two, and decorative strokes that cut through the words of the legal
-# disclaimer on page 11.
+# one level or two, the boxes of the diagram on page 4, and decorative strokes that cut
+# through the words of the legal disclaimer on page 11.
 query I
 SELECT COUNT(*)
 FROM read_pdf('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', grain := 'table');
