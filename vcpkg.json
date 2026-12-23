@@ -15,7 +15,15 @@
       "name": "qpdf",
       "default-features": false
     },
-    "openssl"
+    "openssl",
+    {
+      "name": "freetype",
+      "default-features": false
+    },
+    {
+      "name": "libxml2",
+      "default-features": false
+    }
   ],
   "vcpkg-configuration": {
     "overlay-ports": [

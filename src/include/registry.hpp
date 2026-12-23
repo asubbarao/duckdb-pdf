@@ -66,6 +66,7 @@ void RegisterInspectDocument(PdfRegistry &registry);
 void RegisterInspectObjects(PdfRegistry &registry);
 void RegisterInspectRevisions(PdfRegistry &registry);
 void RegisterSignatures(PdfRegistry &registry);
+void RegisterCheckPdf(PdfRegistry &registry);
 void RegisterRenderPages(PdfRegistry &registry);
 void RegisterOcrImage(PdfRegistry &registry);
 void RegisterToPdf(PdfRegistry &registry);

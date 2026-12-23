@@ -19,6 +19,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	pdf::RegisterInspectObjects(registry);
 	pdf::RegisterInspectRevisions(registry);
 	pdf::RegisterSignatures(registry);
+	pdf::RegisterCheckPdf(registry);
 	pdf::RegisterRenderPages(registry);
 	pdf::RegisterOcrImage(registry);
 	pdf::RegisterToPdf(registry);

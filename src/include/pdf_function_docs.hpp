@@ -44,6 +44,11 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "Inspect metadata, permissions and features (detail basic), or qpdf structural and encryption statistics (detail "
      "qpdf). Basic supports projection pushdown and ignore_errors.",
      "SELECT * FROM pdf_info('document.pdf', detail := 'basic');"},
+    {"pdf_check", "files",
+     "List what breaks PDF/A, the archive format (ISO 19005): one row per broken requirement, none for a file without "
+     "findings. Named parameter standard: pdfa (default, the level that the file says it has), pdfa-1b, pdfa-2b, "
+     "pdfa-2u, pdfa-3b or pdfa-3u.",
+     "SELECT * FROM pdf_check('document.pdf', standard := 'pdfa-2b');"},
     {"pdf_objects", "files",
      "Inspect typed PDF objects; kind is required: outline, structure, destinations, fonts, form_fields, annotations, "
      "attachments, images, signatures, revisions or pages. Each kind has its own schema. Signature verification checks "

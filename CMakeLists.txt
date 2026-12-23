@@ -150,6 +150,20 @@ set(EXTENSION_SOURCES
     src/page_drawing.cpp
     src/page_reader.cpp
     src/qpdf_redact.cpp
+    src/check_pdf.cpp
+    src/pdfa_check.cpp
+    src/pdfa_color.cpp
+    src/pdfa_document.cpp
+    src/pdfa_file_structure.cpp
+    src/pdfa_font.cpp
+    src/pdfa_fonts.cpp
+    src/pdfa_glyph_list.cpp
+    src/pdfa_lexer.cpp
+    src/pdfa_metadata.cpp
+    src/pdfa_objects.cpp
+    src/pdfa_pages.cpp
+    src/pdfa_xmp.cpp
+    src/pdfa_xmp_schemas.cpp
     src/redact_text.cpp
     src/page_scan.cpp
     ${BASE14_FONT_GEN}
@@ -203,12 +217,12 @@ set(_PDF_CXX14 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++14,-std=c++14>")
 set(_PDF_CXX20 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++20,-std=c++20>")
 set_source_files_properties(
   src/qpdf_ops.cpp src/qpdf_forms.cpp src/qpdf_redact.cpp
-  src/content_redactor.cpp PROPERTIES COMPILE_OPTIONS "${_PDF_CXX17}")
+  src/content_redactor.cpp src/pdfa_check.cpp src/pdfa_color.cpp src/pdfa_document.cpp src/pdfa_file_structure.cpp src/pdfa_font.cpp src/pdfa_fonts.cpp src/pdfa_lexer.cpp src/pdfa_metadata.cpp src/pdfa_objects.cpp src/pdfa_pages.cpp src/pdfa_xmp.cpp src/pdfa_xmp_schemas.cpp  PROPERTIES COMPILE_OPTIONS "${_PDF_CXX17}")
 set_source_files_properties(src/ocr_renderer.cpp PROPERTIES COMPILE_OPTIONS
                                                             "${_PDF_CXX14}")
 set_source_files_properties(
   src/poppler_private_ops.cpp src/page_reader.cpp src/page_drawing.cpp
-  PROPERTIES COMPILE_OPTIONS "${_PDF_CXX20}")
+  src/pdfa_glyph_list.cpp PROPERTIES COMPILE_OPTIONS "${_PDF_CXX20}")
 set_source_files_properties(${BASE14_FONT_GEN} PROPERTIES COMPILE_OPTIONS
                                                           "${_PDF_CXX20}")
 
@@ -547,6 +561,22 @@ else()
 
   target_link_libraries(${EXTENSION_NAME} ${WIN_PDF_LIBS})
   target_link_libraries(${LOADABLE_EXTENSION_NAME} ${WIN_PDF_LIBS})
+endif()
+
+# FreeType and libxml2 for pdf_check. The static builds have both already, below poppler
+# and tesseract, and link them with every other archive.
+find_path(PDF_LIBXML2_INCLUDE_DIR libxml/parser.h PATH_SUFFIXES libxml2 REQUIRED)
+find_path(PDF_FREETYPE_INCLUDE_DIR ft2build.h PATH_SUFFIXES freetype2 REQUIRED)
+include_directories(${PDF_LIBXML2_INCLUDE_DIR} ${PDF_FREETYPE_INCLUDE_DIR})
+if(VCPKG_TOOLCHAIN OR WIN32)
+  add_compile_definitions(LIBXML_STATIC)
+else()
+  find_library(PDF_LIBXML2_LIBRARY xml2 REQUIRED)
+  find_library(PDF_FREETYPE_LIBRARY freetype REQUIRED)
+  target_link_libraries(${EXTENSION_NAME} ${PDF_LIBXML2_LIBRARY}
+                        ${PDF_FREETYPE_LIBRARY})
+  target_link_libraries(${LOADABLE_EXTENSION_NAME} ${PDF_LIBXML2_LIBRARY}
+                        ${PDF_FREETYPE_LIBRARY})
 endif()
 
 install(
