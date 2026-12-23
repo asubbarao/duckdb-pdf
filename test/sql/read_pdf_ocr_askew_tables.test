@@ -29,7 +29,7 @@ SELECT count(DISTINCT line), count(DISTINCT column_index), count(*) FROM read_pd
 16	2	32
 
 query I
-SELECT contains(pdf_text('test/data/${scan}.pdf', {format: 'markdown'}), '| Dawson | Open | 05/19/2025 | 27,300.00 |');
+SELECT contains(pdf_text('test/data/${scan}.pdf', {format: 'markdown', auto_ocr: true}), '|Dawson|Open|05/19/2025|27,300.00|');
 ----
 true
 
@@ -53,8 +53,9 @@ true
 
 # Element boxes are on the scanned page too: that of the sideways table is tall.
 query I
-SELECT max(y1) - min(y0) > max(x1) - min(x0) + 200 AND min(x0) >= 0 AND max(x1) <= 396.1 AND max(y1) <= 612.1
-FROM read_pdf('test/data/sideways_table_scan.pdf', grain := 'element');
+SELECT max(bbox_y1) - min(bbox_y0) > max(bbox_x1) - min(bbox_x0) + 200
+   AND min(bbox_x0) >= 0 AND max(bbox_x1) <= 396.1 AND max(bbox_y1) <= 612.1
+FROM read_pdf('test/data/sideways_table_scan.pdf', grain := 'element', auto_ocr := true);
 ----
 true
 
