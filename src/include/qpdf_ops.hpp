@@ -12,8 +12,8 @@
 // The fix: qpdf_ops.cpp is the ONLY C++17 TU (pinned in CMakeLists.txt) and
 // includes qpdf + the standard library ONLY — no duckdb headers, no poppler.
 // This header is the boundary: plain std types in, plain std types out, no
-// qpdf types, no duckdb types. pdf_extension.cpp compiles at DuckDB's own
-// standard and never sees a qpdf header.
+// qpdf types, no duckdb types. The callers compile at DuckDB's own
+// standard and never see a qpdf header.
 //
 // Error contract: every function reports failure by throwing an exception
 // derived from std::exception (qpdf's own QPDFExc, or std::runtime_error);
@@ -31,9 +31,6 @@ namespace pdf_qpdf {
 // reads through DuckDB's filesystem, so every reader works on https:// and s3://
 // as well as local paths. Writers take paths, because qpdf streams the source
 // lazily into the output file it writes.
-
-// Reports whether the document catalog contains a /PageLabels entry.
-bool HasPageLabels(const std::string &pdf_bytes, const std::string &password);
 
 // Concatenates the inputs' pages in list order into `output`.
 // The caller validates that inputs exist and the output directory exists.
@@ -79,7 +76,7 @@ void Pages(const std::string &input, const std::string &output, const std::strin
 // into its own output PDF at <output_dir>/<stem>_doc<K>.pdf (K 1-based,
 // zero-padded to ranges.size()'s digit width); appends each written path to
 // `emitted`, in range order. Used by pdf_split_blank: the caller (poppler
-// side, pdf_extension.cpp) detects blank-page separators and computes the
+// side, split_pdf.cpp) detects blank-page separators and computes the
 // content-page ranges; this function only does the qpdf extraction, exactly
 // like Split above but for arbitrary multi-page ranges instead of one page
 // each. The caller validates input/output_dir and computes stem/ranges; an
@@ -136,30 +133,6 @@ struct StructureElement {
 // One structure element in depth-first document order. Malformed or cyclic
 // descendants are skipped after the readable prefix has been collected.
 std::vector<StructureElement> ReadStructure(const std::string &pdf_bytes, const std::string &password);
-
-// One axis-aligned-ish ruled line segment collected from a page content stream,
-// used to recover lattice (bordered) tables. Endpoints are in PDF user space
-// (origin bottom-left) as produced by the content-stream path interpreter after
-// applying the CTM. `page_height` is that page's MediaBox height, carried so the
-// geometry consumer can flip horizontal rules into poppler's top-down text_list
-// coordinate space. All length filtering, axis classification, y-flipping, and
-// clustering into rule positions happen in the caller (pure geometry, no qpdf);
-// this struct is only the raw qpdf-collected boundary.
-struct RuledSegment {
-	int page = 0; // 1-based
-	double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-	double page_height = 0;
-};
-
-// Parse every page's content stream and return the axis-aligned stroke/rectangle
-// segments usable as table ruling lines, each tagged with its 1-based page and
-// that page's MediaBox height. The document is read from an in-memory byte
-// buffer so the caller keeps reading files through its own filesystem; an empty
-// `password` opens an unencrypted document. Best-effort per page: a page whose
-// content stream fails to parse contributes no segments rather than aborting the
-// whole document. A fundamental open failure (bad password / corrupt file) is
-// reported via the error contract (throws).
-std::vector<RuledSegment> ExtractRulingLines(const std::string &pdf_bytes, const std::string &password);
 
 // One entry per filled AcroForm /Sig field (empty/unsigned signature fields
 // are skipped). Detection metadata plus OpenSSL CMS verification of the

@@ -141,8 +141,9 @@ word-spacing heuristics; `force` bypasses its whitespace-table confidence gate.
 Element types are heading, paragraph, list_item and other.
 
 The DuckDB 2.0 native multi-file scan opens and reads files through async
-read-ahead, then decodes on query workers. Projection on the page reader and
-basic census skips unnecessary work. `async_threads = 0` or
+read-ahead, then decodes on query workers. Every text grain reads the pages of
+one file on all threads and returns them in document order. Projection on the
+page and word readers and the basic census skips unnecessary work. `async_threads = 0` or
 `read_ahead_depth = 0` selects synchronous reading. Interrupted reads check the
 native deadline between bounded byte reads; an in-flight HTTP request follows
 its transport timeout and retries. Windows serializes Poppler critical sections.

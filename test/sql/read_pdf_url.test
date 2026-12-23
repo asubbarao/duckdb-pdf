@@ -8,7 +8,7 @@ require httpfs
 require-env PDF_NETWORK_TESTS
 
 query I
-SELECT string_agg(r, chr(10)) FROM (SELECT 'TABLE '||page||' '||table_index||' '||cells::VARCHAR AS r FROM read_pdf('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', grain := 'table')
-UNION ALL SELECT 'WORD '||page||' '||word||' '||round(x0)||' '||round(y0)||' '||round(x1)||' '||round(y1) FROM read_pdf_words('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf') WHERE page IN (SELECT page FROM read_pdf('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', grain := 'table')));
+SELECT string_agg(r, chr(10)) FROM (SELECT 'TABLE '||page||' '||table_index||' '||row_index||' '||cells::VARCHAR AS r FROM read_pdf('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', grain := 'table')
+UNION ALL SELECT 'WORD '||page||'|'||word||'|'||round(x0,1)||'|'||round(y0,1)||'|'||round(x1,1)||'|'||round(y1,1)||'|'||font_size||'|'||font_name||'|'||page_width||'|'||page_height FROM read_pdf_words('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf') WHERE page IN (SELECT page FROM read_pdf('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', grain := 'table')));
 ----
 x

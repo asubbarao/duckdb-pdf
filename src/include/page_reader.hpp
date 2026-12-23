@@ -1,0 +1,74 @@
+// The words of a page, read through Poppler's private API in one pass.
+//
+// poppler-cpp's page::text_list() gives the same words, but to name their fonts it
+// scans the page a second time, and Poppler decompresses every embedded font again
+// on every page. This reader takes the font from the word itself and keeps each
+// decompressed font for the life of the document.
+//
+// Standard types only: Poppler's private headers need C++20 and stay in
+// page_reader.cpp.
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace duckdb {
+namespace pdf_page {
+
+// Coordinates are points from the top left of the displayed page.
+struct Word {
+	double x0 = 0.0;
+	double y0 = 0.0;
+	double x1 = 0.0;
+	double y1 = 0.0;
+	std::string text;
+	std::string font_name;
+	double font_size = 0.0;
+	double baseline = 0.0;       // y of the baseline; its x for quarter-turned text
+	int rotation = 0;            // quarter turns clockwise, 0 for upright text
+	bool has_space_after = true; // Poppler's guess from the distance to the next word
+	// Whether the page draws a space character right before or after the word.
+	bool space_drawn_before = false;
+	bool space_drawn_after = false;
+};
+
+// A straight horizontal or vertical line the page paints: a stroke, a rectangle too thin
+// to be anything else, or the edge of a filled rectangle. Same coordinates as Word.
+struct Rule {
+	double x0 = 0.0;
+	double y0 = 0.0;
+	double x1 = 0.0;
+	double y1 = 0.0;
+	bool is_fill_edge = false; // the edge of a filled rectangle, not a line of its own
+	bool Horizontal() const {
+		return x1 - x0 >= y1 - y0;
+	}
+};
+
+// Opens the document at the first call. One thread at a time may use a
+// reader. It borrows `bytes`, which must outlive it, and needs a poppler::document to
+// be open: that is what sets up Poppler's globals.
+class PageReader {
+public:
+	PageReader(const std::string &bytes, const std::string &password);
+	~PageReader();
+	PageReader(const PageReader &) = delete;
+	PageReader &operator=(const PageReader &) = delete;
+
+	std::vector<Word> Words(int page_index);
+	// The page's rules come from the same pass as its words, so ask for the words first.
+	const std::vector<Rule> &Rules(int page_index);
+	// Whether the document names its pages (a /PageLabels entry in its catalog).
+	bool HasPageLabels();
+
+private:
+	struct State;
+	State &Open();
+	const std::string &bytes;
+	std::string password;
+	std::unique_ptr<State> state;
+};
+
+} // namespace pdf_page
+} // namespace duckdb
