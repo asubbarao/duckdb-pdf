@@ -1,0 +1,22 @@
+# name: test/sql/read_pdf_ocr_columns.test
+# description: a picture of a page set in three columns is read column by column
+# group: [sql]
+
+require pdf
+
+# test/data/gen_three_column_scan.py writes this page: three columns of 28 words each.
+query III
+SELECT column_index, count(*), list(DISTINCT source)
+FROM read_pdf_words('test/data/three_column_scan.pdf')
+GROUP BY column_index
+ORDER BY column_index;
+----
+0	28	[ocr]
+1	28	[ocr]
+2	28	[ocr]
+
+query I
+SELECT regexp_replace(text, '\s+', ' ', 'g')
+FROM read_pdf('test/data/three_column_scan.pdf');
+----
+The harbour opens at dawn and the first boats leave before the market fills. Crews check their nets while the ice is loaded and the engines warm up. Prices follow the weather more than the season does. A storm keeps every boat tied up for several days and the cooks in town change what they serve. By noon the quay is quiet and the hall is washed. Nothing is sold after two because fish that waits loses most of its value long before evening.
