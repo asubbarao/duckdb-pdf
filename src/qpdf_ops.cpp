@@ -15,6 +15,7 @@
 //===--------------------------------------------------------------------===//
 #include "qpdf_ops.hpp"
 #include "qpdf_internal.hpp"
+#include "staged_file.hpp"
 #include "winansi.hpp"
 
 #include <qpdf/Buffer.hh>
@@ -141,48 +142,6 @@ void Rotate(const std::string &input, const std::string &output, int degrees, bo
 
 // Each split page is staged beside its destination so failed writes do not
 // truncate existing files or a source reached through an alias.
-class SplitStagedOutput {
-public:
-	explicit SplitStagedOutput(const std::string &target) : destination(target) {
-		auto pattern = target + ".tmp-XXXXXX";
-		std::vector<char> name(pattern.begin(), pattern.end());
-		name.push_back('\0');
-#ifdef _WIN32
-		if (_mktemp_s(name.data(), name.size()) != 0)
-			throw std::runtime_error("could not create split temporary name");
-		int fd = _open(name.data(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
-		if (fd < 0)
-			throw std::runtime_error("could not create split temporary file");
-		_close(fd);
-#else
-		int fd = mkstemp(name.data());
-		if (fd < 0)
-			throw std::runtime_error("could not create split temporary file");
-		close(fd);
-#endif
-		path = name.data();
-	}
-	~SplitStagedOutput() {
-		if (!path.empty())
-			std::remove(path.c_str());
-	}
-	const std::string &temp() const {
-		return path;
-	}
-	void commit() {
-#ifdef _WIN32
-		if (!MoveFileExA(path.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING))
-#else
-		if (std::rename(path.c_str(), destination.c_str()) != 0)
-#endif
-			throw std::runtime_error("could not replace split output '" + destination + "'");
-		path.clear();
-	}
-
-private:
-	std::string destination, path;
-};
-
 void Split(const std::string &input, const std::string &output_dir, const std::string &stem,
            std::vector<std::pair<int, std::string>> &emitted) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
@@ -202,12 +161,12 @@ void Split(const std::string &input, const std::string &output_dir, const std::s
 		single.emptyPDF();
 		QPDFPageDocumentHelper single_pages(single);
 		single_pages.addPage(pages[page_idx], false);
-		SplitStagedOutput staged(out_path);
+		pdf_files::StagedFile staged(out_path);
 		{
-			QPDFWriter writer(single, staged.temp().c_str());
+			QPDFWriter writer(single, staged.TempPath().c_str());
 			writer.write();
 		}
-		staged.commit();
+		staged.Commit();
 		emitted.emplace_back(page_idx + 1, out_path);
 	}
 }
@@ -241,12 +200,12 @@ void SplitRanges(const std::string &input, const std::string &output_dir, const 
 		for (int page_no = first; page_no <= last; page_no++) {
 			single_pages.addPage(pages[page_no - 1], false);
 		}
-		SplitStagedOutput staged(out_path);
+		pdf_files::StagedFile staged(out_path);
 		{
-			QPDFWriter writer(single, staged.temp().c_str());
+			QPDFWriter writer(single, staged.TempPath().c_str());
 			writer.write();
 		}
-		staged.commit();
+		staged.Commit();
 		emitted.push_back(out_path);
 	}
 }
