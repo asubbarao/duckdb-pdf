@@ -12,8 +12,8 @@
 // The fix: qpdf_ops.cpp is the ONLY C++17 TU (pinned in CMakeLists.txt) and
 // includes qpdf + the standard library ONLY — no duckdb headers, no poppler.
 // This header is the boundary: plain std types in, plain std types out, no
-// qpdf types, no duckdb types. pdf_extension.cpp compiles at DuckDB's own
-// standard and never sees a qpdf header.
+// qpdf types, no duckdb types. The callers compile at DuckDB's own
+// standard and never see a qpdf header.
 //
 // Error contract: every function reports failure by throwing an exception
 // derived from std::exception (qpdf's own QPDFExc, or std::runtime_error);
@@ -79,7 +79,7 @@ void Pages(const std::string &input, const std::string &output, const std::strin
 // into its own output PDF at <output_dir>/<stem>_doc<K>.pdf (K 1-based,
 // zero-padded to ranges.size()'s digit width); appends each written path to
 // `emitted`, in range order. Used by pdf_split_blank: the caller (poppler
-// side, pdf_extension.cpp) detects blank-page separators and computes the
+// side, split_pdf.cpp) detects blank-page separators and computes the
 // content-page ranges; this function only does the qpdf extraction, exactly
 // like Split above but for arbitrary multi-page ranges instead of one page
 // each. The caller validates input/output_dir and computes stem/ranges; an

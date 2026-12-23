@@ -2,6 +2,7 @@
 #pragma once
 
 #include "pdf_common.hpp"
+#include "pdf_input.hpp"
 
 namespace duckdb {
 namespace pdf {
@@ -59,7 +60,7 @@ static constexpr double LAYOUT_LINE_OVERLAP_MIN_RATIO = 0.5;
 
 // Poppler reports a ligature run, or a superscript such as "26" + "th", as separate
 // boxes and the extension would join them with a space. Merge them back into one word.
-std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<poppler::text_box> boxes);
+std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes);
 
 // The rotation every word on the page shares, or 0 when the page is upright or
 // mixes rotations (its turned words are margin stamps and axis labels, not the body).
@@ -115,7 +116,7 @@ string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, d
 // glyphs are dropped so they cannot anchor a phantom line.
 std::vector<LayoutWord> LayoutWordsFromBoxes(const std::vector<MergedTextBox> &boxes);
 
-string LayoutAwarePageText(poppler::page &page, bool auto_layout, poppler::page::text_layout_enum layout,
+string LayoutAwarePageText(const PdfPage &page, bool auto_layout, poppler::page::text_layout_enum layout,
                            double page_width, double page_height);
 
 } // namespace pdf

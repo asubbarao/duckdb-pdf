@@ -78,16 +78,23 @@ static void ReadPdfFileBytes(ClientContext &context, const string &path, string 
 
 thread_local const PdfNativeInput *native_pdf_input = nullptr;
 
-void ReadAllBytes(ClientContext &context, const string &path, string &out) {
+const string &BorrowAllBytes(ClientContext &context, const string &path, string &storage) {
 	if (native_pdf_input && native_pdf_input->context == &context && native_pdf_input->path == path) {
 		if (native_pdf_input->error) {
 			std::rethrow_exception(native_pdf_input->error);
 		}
-		out = native_pdf_input->bytes;
-		return;
+		return native_pdf_input->bytes;
 	}
 	// Scalar compatibility calls use the same filesystem directly.
-	ReadPdfFileBytes(context, path, out);
+	ReadPdfFileBytes(context, path, storage);
+	return storage;
+}
+
+void ReadAllBytes(ClientContext &context, const string &path, string &out) {
+	auto &bytes = BorrowAllBytes(context, path, out);
+	if (&bytes != &out) {
+		out = bytes;
+	}
 }
 
 void ReadPdfInput(ClientContext &context, const char *fn, const string &path, string &bytes) {
@@ -100,7 +107,7 @@ void ReadPdfInput(ClientContext &context, const char *fn, const string &path, st
 	ReadAllBytes(context, path, bytes);
 }
 
-unique_ptr<poppler::document> LoadDoc(const string &bytes, const string &password, const string &path) {
+PdfDocument LoadDoc(const string &bytes, const string &password, const string &path) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
 	// poppler's load_from_raw_data takes an int length; guard against silent
 	// truncation (and the corresponding garbage read) for >2 GiB inputs.
@@ -122,12 +129,13 @@ unique_ptr<poppler::document> LoadDoc(const string &bytes, const string &passwor
 	// bundled base-14 substitute fonts so subsequent rasterization does not depend
 	// on system fontconfig (community/vcpkg binaries ship without it).
 	PreparePopplerForRendering();
-	return doc;
+	return PdfDocument(std::move(doc), bytes, password);
 }
 
 PdfDocHandle LoadRenderDoc(const string &fn, const string &path, ClientContext &ctx) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
-	string bytes;
+	auto owned_bytes = make_uniq<string>();
+	auto &bytes = *owned_bytes;
 	try {
 		ReadAllBytes(ctx, path, bytes);
 		if (bytes.size() > (size_t)NumericLimits<int>::Maximum()) {
@@ -146,7 +154,8 @@ PdfDocHandle LoadRenderDoc(const string &fn, const string &path, ClientContext &
 			throw InvalidInputException("%s: '%s' has no readable pages", fn, path);
 		}
 		PreparePopplerForRendering();
-		return PdfDocHandle {std::move(bytes), std::move(doc)};
+		PdfDocument document(std::move(doc), bytes, "");
+		return PdfDocHandle {std::move(owned_bytes), std::move(document)};
 	} catch (const InvalidInputException &) {
 		throw;
 	} catch (const std::exception &) {

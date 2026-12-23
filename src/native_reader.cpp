@@ -5,6 +5,10 @@
 namespace duckdb {
 namespace pdf {
 
+idx_t PdfScanLanes(ClientContext &context) {
+	return 4 * MaxValue<idx_t>(1, TaskScheduler::GetScheduler(context).NumberOfThreads());
+}
+
 struct PdfNativeBindData : public TableFunctionData {
 	const PdfNativeFunctionInfo &info;
 	unique_ptr<FunctionData> decode_bind;
@@ -21,7 +25,7 @@ struct PdfNativeBindData : public TableFunctionData {
 
 struct PdfNativeLocalState : public LocalTableFunctionState {
 	shared_ptr<BaseFileReader> reader;
-	unique_ptr<LocalTableFunctionState> decode_local;
+	unique_ptr<PdfLaneState> decode_local;
 	DataChunk chunk;
 };
 
@@ -29,8 +33,7 @@ class PdfNativeFileReader : public BaseFileReader {
 public:
 	PdfNativeFileReader(ClientContext &context, const OpenFileInfo &file, const PdfNativeBindData &bind)
 	    : BaseFileReader(file), bind(bind), decode_bind(bind.info.clone_bind(*bind.decode_bind, file.path)),
-	      scan_limit(bind.info.new_local ? MaxValue<idx_t>(1, TaskScheduler::GetScheduler(context).NumberOfThreads())
-	                                     : 1) {
+	      lanes(bind.info.new_local ? PdfScanLanes(context) : 1) {
 		columns = MultiFileColumnDefinition::ColumnsFromNamesAndTypes(bind.names, bind.types);
 		input.context = &context;
 		input.path = file.path;
@@ -63,12 +66,9 @@ public:
 		return AsyncResult::FromTasks(std::move(tasks), TaskSchedulerType::ASYNC);
 	}
 	bool TryInitializeScan(ClientContext &, GlobalTableFunctionState &, LocalTableFunctionState &local_p) override {
-		if (done) {
-			return false;
-		}
-		// A scan state drains pages in chunks. Admit at most one state per CPU
-		// worker, rather than manufacturing read-ahead jobs until decoding ends.
-		if (claimed.fetch_add(1) >= scan_limit) {
+		// Bounded, so that read-ahead does not make jobs until decoding ends.
+		const idx_t lane = claimed.fetch_add(1);
+		if (lane >= lanes) {
 			return false;
 		}
 		auto &local = local_p.Cast<PdfNativeLocalState>();
@@ -76,9 +76,10 @@ public:
 			local.decode_local.reset();
 			local.chunk.Destroy();
 			local.reader = shared_from_this();
-			if (bind.info.new_local) {
-				local.decode_local = bind.info.new_local();
-			}
+		}
+		if (bind.info.new_local) {
+			local.decode_local = bind.info.new_local();
+			local.decode_local->lane = lane;
 		}
 		return true;
 	}
@@ -109,6 +110,7 @@ public:
 				TableFunctionInitInput init(decode_bind.get(), std::move(decode_columns), no_projection, nullptr);
 				decode_global = bind.info.decode.init_global ? bind.info.decode.init_global(context, init)
 				                                             : make_uniq<GlobalTableFunctionState>();
+				lanes = MinValue<idx_t>(lanes, decode_global->MaxThreads());
 			}
 		}
 		if (local.chunk.ColumnCount() == 0) {
@@ -129,9 +131,6 @@ public:
 			output.Reference(local.chunk);
 		} else {
 			output.ReferenceColumns(local.chunk, selected);
-		}
-		if (output.size() == 0) {
-			done = true;
 		}
 		return AsyncResult::FromChunk(output);
 	}
@@ -171,9 +170,8 @@ private:
 	std::atomic<bool> io_scheduled {false};
 	std::mutex init_mutex;
 	unique_ptr<GlobalTableFunctionState> decode_global;
-	const idx_t scan_limit;
+	std::atomic<idx_t> lanes; // lowered once the file is open and its page count is known
 	std::atomic<idx_t> claimed {0};
-	std::atomic<bool> done {false};
 };
 
 class PdfNativeMultiFileInfo : public MultiFileReaderInterface {

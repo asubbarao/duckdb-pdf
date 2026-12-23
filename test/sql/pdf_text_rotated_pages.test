@@ -187,3 +187,14 @@ SELECT pdf_text('__TEST_DIR__/narrow_90.pdf') = pdf_text('test/data/narrow2col.p
    AND pdf_text('__TEST_DIR__/narrow_270.pdf') = pdf_text('test/data/narrow2col.pdf');
 ----
 true
+
+# The line grain measures the page as it is displayed, like the page grain does.
+foreach turned ledger_90 ledger_180 ledger_270 small_90 small_270 narrow_90
+
+query I
+SELECT (SELECT string_agg(text, chr(10) ORDER BY line) FROM read_pdf('__TEST_DIR__/${turned}.pdf', grain := 'line'))
+    = (SELECT rtrim(text, chr(10)) FROM read_pdf('__TEST_DIR__/${turned}.pdf'));
+----
+true
+
+endloop

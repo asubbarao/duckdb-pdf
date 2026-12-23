@@ -279,9 +279,9 @@ static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &resul
 			continue;
 		}
 		auto doc = LoadDoc(bytes, opt.Text("password"), blob ? "<blob>" : value);
-		string output = format == "text"   ? DocToText(*doc, opt.Text("layout", "auto"))
-		                : format == "html" ? DocToHtml(*doc)
-		                                   : DocToXml(*doc);
+		string output = format == "text"   ? DocToText(doc, opt.Text("layout", "auto"))
+		                : format == "html" ? DocToHtml(doc)
+		                                   : DocToXml(doc);
 		result.SetValue(row, Value(output));
 	}
 }

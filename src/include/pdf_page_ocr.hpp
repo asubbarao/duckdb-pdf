@@ -2,6 +2,7 @@
 #pragma once
 
 #include "pdf_common.hpp"
+#include "pdf_input.hpp"
 #include "pdf_layout.hpp"
 #include "pdf_options.hpp"
 
@@ -38,7 +39,7 @@ bool AutoOcrWantsPage(poppler::page *page, const std::vector<MergedTextBox> &box
 
 // Page and line grains hold the native text as a string. Only a short one can
 // be a stamp, so the word boxes are fetched again only then.
-bool AutoOcrWantsPageText(poppler::page *page, const string &native);
+bool AutoOcrWantsPageText(const PdfPage &page, const string &native);
 
 size_t GlyphCount(const string &s);
 
@@ -54,7 +55,7 @@ struct OcrWord {
 
 // read_pdf_words and read_pdf_elements must make the same OCR/native choice
 // for a page so their text and geometry cannot drift apart.
-bool LoadWordsForPage(poppler::page *page, const PdfOptions &opt, std::vector<MergedTextBox> &boxes,
+bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<MergedTextBox> &boxes,
                       std::vector<OcrWord> &ocr_boxes);
 
 template <class Result, class Recognize>

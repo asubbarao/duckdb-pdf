@@ -288,7 +288,7 @@ static void PdfInfoScan(ClientContext &context, TableFunctionInput &data_p, Data
 		context.BlockingInterruptCheck();
 		const auto &path = bind.files[st.idx++];
 		string bytes;
-		unique_ptr<poppler::document> doc;
+		PdfDocument doc;
 		try {
 			ReadAllBytes(context, path, bytes);
 			doc = LoadDoc(bytes, bind.opt.password, path);
@@ -303,7 +303,7 @@ static void PdfInfoScan(ClientContext &context, TableFunctionInput &data_p, Data
 		int32_t pdfa_part = 0;
 		string pdfa_conformance;
 		if (st.needs_geometry) {
-			unique_ptr<poppler::page> page(doc->create_page(0));
+			auto page = doc.Page(0);
 			if (page) {
 				auto rect = page->page_rect(poppler::media_box);
 				page_width = rect.width();
@@ -807,7 +807,7 @@ static void PdfPagesInfoScan(ClientContext &context, TableFunctionInput &data_p,
 			st.has_page_labels = pdf_qpdf::HasPageLabels(bytes, bind.opt.password);
 			st.page_count = doc->pages();
 			for (int i = 0; i < st.page_count; i++) {
-				unique_ptr<poppler::page> page(doc->create_page(i));
+				auto page = doc.Page(i);
 				if (!page) {
 					continue;
 				}

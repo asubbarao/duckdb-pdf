@@ -3,7 +3,7 @@
 #include "pdf_input.hpp"
 #include "pdf_layout.hpp"
 #include "pdf_table_grid.hpp"
-#include "read_elements.hpp"
+#include "pdf_elements.hpp"
 
 namespace duckdb {
 namespace pdf {
@@ -37,14 +37,14 @@ string DocToMarkdown(ClientContext &context, const string &path) {
 	std::vector<double> page_heights(n, 0.0);
 	std::vector<double> all_font_sizes;
 	for (int p = 0; p < n; p++) {
-		unique_ptr<poppler::page> page(doc->create_page(p));
+		auto page = doc.Page(p);
 		if (!page) {
 			continue;
 		}
 		page_widths[p] = page->page_rect().width();
 		page_heights[p] = page->page_rect().height();
 		std::vector<MdWord> page_words;
-		for (auto &b : MergeSpacelessBoxes(page->text_list(poppler::page::text_list_include_font))) {
+		for (auto &b : MergeSpacelessBoxes(page.Words())) {
 			MdWord w;
 			w.xMin = b.x0;
 			w.yMin = b.y0;

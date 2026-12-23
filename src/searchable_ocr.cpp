@@ -79,7 +79,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 	rows.reserve(static_cast<size_t>(doc->pages()));
 	for (int page_idx = 0; page_idx < doc->pages(); page_idx++) {
 		context.BlockingInterruptCheck();
-		unique_ptr<poppler::page> page;
+		PdfPage page;
 		double width = 0;
 		bool had_text_layer = false;
 		bool native_not_usable = false;
@@ -87,13 +87,13 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 		size_t readable_native_words = 0;
 		{
 			PopplerDocGuard poppler_guard;
-			page.reset(doc->create_page(page_idx));
+			page = doc.Page(page_idx);
 			if (!page) {
 				throw IOException("pdf_ocr: could not read page %d", page_idx + 1);
 			}
 			width = page->page_rect().width();
 			double height = page->page_rect().height();
-			auto native_boxes = MergeSpacelessBoxes(page->text_list(poppler::page::text_list_include_font));
+			auto native_boxes = MergeSpacelessBoxes(page.Words());
 			auto layout_words = LayoutWordsFromBoxes(native_boxes);
 			for (const auto &word : layout_words) {
 				if (pdf_ocr::HasGlyphs(word.text)) {

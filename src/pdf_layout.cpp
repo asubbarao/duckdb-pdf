@@ -28,28 +28,24 @@ double LayoutReadingKey(const LayoutWord &w) {
 // test the same from footnote to display type, including boxes with no font info.
 static constexpr double LAYOUT_JOIN_MAX_GAP_RATIO = 0.1;
 
-std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<poppler::text_box> boxes) {
+std::vector<MergedTextBox> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxes) {
 	std::vector<MergedTextBox> merged;
 	merged.reserve(boxes.size());
 	for (auto &box : boxes) {
-		string text = UStringToUtf8(box.text());
-		if (!pdf_ocr::HasGlyphs(text)) {
+		if (!pdf_ocr::HasGlyphs(box.text)) {
 			continue;
 		}
-		auto r = box.bbox();
 		MergedTextBox current;
-		current.x0 = r.x();
-		current.y0 = r.y();
-		current.x1 = r.x() + r.width();
-		current.y1 = r.y() + r.height();
-		current.text = std::move(text);
-		current.has_font = box.has_font_info();
-		if (current.has_font) {
-			current.font_name = box.get_font_name();
-			current.font_size = box.get_font_size();
-		}
-		current.has_space_after = box.has_space_after();
-		current.rotation = box.rotation();
+		current.x0 = box.x0;
+		current.y0 = box.y0;
+		current.x1 = box.x1;
+		current.y1 = box.y1;
+		current.text = std::move(box.text);
+		current.has_font = true;
+		current.font_name = std::move(box.font_name);
+		current.font_size = box.font_size;
+		current.has_space_after = box.has_space_after;
+		current.rotation = box.rotation;
 		if (!merged.empty()) {
 			auto &previous = merged.back();
 			double gap = current.x0 - previous.x1;
@@ -267,50 +263,68 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 	for (int32_t l : line_of) {
 		words_on_line[static_cast<size_t>(l)]++;
 	}
-	std::vector<char> alphabetic(words.size(), 0);
+	struct PlacedWord {
+		double x0;
+		double x1;
+		size_t line;
+		size_t alphabetic; // 0 or 1
+	};
+	std::vector<PlacedWord> placed;
+	placed.reserve(words.size());
 	for (size_t i = 0; i < words.size(); i++) {
-		alphabetic[i] = LayoutIsAlphabeticWord(words[i].text);
+		placed.push_back({words[i].x0, words[i].x1, static_cast<size_t>(line_of[i]),
+		                  static_cast<size_t>(LayoutIsAlphabeticWord(words[i].text))});
 	}
+	struct LineSides {
+		size_t left_words;
+		size_t right_words;
+		size_t left_alphabetic;
+		size_t right_alphabetic;
+		bool crosses;
+	};
+	std::vector<LineSides> sides(words_on_line.size());
+	auto words_left_of = [&](double x) {
+		return static_cast<size_t>(
+		    std::count_if(placed.begin(), placed.end(), [&](const PlacedWord &word) { return word.x1 <= x; }));
+	};
+	auto words_right_of = [&](double x) {
+		return static_cast<size_t>(
+		    std::count_if(placed.begin(), placed.end(), [&](const PlacedWord &word) { return word.x0 >= x; }));
+	};
+	right_edges.erase(std::remove_if(right_edges.begin(), right_edges.end(),
+	                                 [&](const EdgeCluster &right) {
+		                                 return right.count < LAYOUT_MIN_GUTTER_EDGE_SUPPORT ||
+		                                        words_right_of(right.position - edge_tol) <
+		                                            LAYOUT_MIN_GUTTER_SIDE_WORDS;
+	                                 }),
+	                  right_edges.end());
 	for (const auto &left : left_edges) {
-		if (left.count < LAYOUT_MIN_GUTTER_EDGE_SUPPORT) {
+		if (left.count < LAYOUT_MIN_GUTTER_EDGE_SUPPORT ||
+		    words_left_of(left.position + edge_tol) < LAYOUT_MIN_GUTTER_SIDE_WORDS) {
 			continue;
 		}
 		for (const auto &right : right_edges) {
-			if (right.count < LAYOUT_MIN_GUTTER_EDGE_SUPPORT || right.position - left.position < min_width) {
+			if (right.position - left.position < min_width) {
 				continue;
 			}
 			const double midpoint = 0.5 * (left.position + right.position);
 			if (midpoint - page_left < min_band || page_right - midpoint < min_band) {
 				continue;
 			}
-			size_t left_words = 0;
-			size_t right_words = 0;
-			for (const auto &word : words) {
-				left_words += word.x1 <= left.position + edge_tol;
-				right_words += word.x0 >= right.position - edge_tol;
-			}
-			if (left_words < LAYOUT_MIN_GUTTER_SIDE_WORDS || right_words < LAYOUT_MIN_GUTTER_SIDE_WORDS) {
-				continue;
-			}
 			// A gutter has text on both sides of it, at the same heights, on most lines.
 			// Blank space alone is not evidence: the empty middle of a figure is clear
 			// too, and cutting there would slice every full-width prose line in two.
-			std::vector<size_t> left_words_on(static_cast<size_t>(n_lines) + 1, 0);
-			std::vector<size_t> right_words_on(static_cast<size_t>(n_lines) + 1, 0);
-			std::vector<size_t> left_alphabetic_on(static_cast<size_t>(n_lines) + 1, 0);
-			std::vector<size_t> right_alphabetic_on(static_cast<size_t>(n_lines) + 1, 0);
-			std::vector<char> crosses(static_cast<size_t>(n_lines) + 1, 0);
-			for (size_t i = 0; i < words.size(); i++) {
-				const auto &word = words[i];
-				const size_t l = static_cast<size_t>(line_of[i]);
+			std::fill(sides.begin(), sides.end(), LineSides());
+			for (const auto &word : placed) {
+				auto &line = sides[word.line];
 				if (word.x1 <= left.position + edge_tol) {
-					left_words_on[l]++;
-					left_alphabetic_on[l] += alphabetic[i];
+					line.left_words++;
+					line.left_alphabetic += word.alphabetic;
 				} else if (word.x0 >= right.position - edge_tol) {
-					right_words_on[l]++;
-					right_alphabetic_on[l] += alphabetic[i];
+					line.right_words++;
+					line.right_alphabetic += word.alphabetic;
 				} else {
-					crosses[l] = 1;
+					line.crosses = true;
 				}
 			}
 			size_t crossing_words = 0;
@@ -320,20 +334,21 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 			size_t right_side_words = 0;
 			size_t left_side_alphabetic = 0;
 			size_t right_side_alphabetic = 0;
-			for (size_t l = 1; l <= static_cast<size_t>(n_lines); l++) {
-				if (crosses[l]) {
+			for (size_t l = 1; l < sides.size(); l++) {
+				const auto &line = sides[l];
+				if (line.crosses) {
 					crossing_words += words_on_line[l];
 					continue;
 				}
-				if (left_words_on[l] > 0) {
-					left_line_words.push_back(static_cast<double>(left_words_on[l]));
-					left_side_words += left_words_on[l];
-					left_side_alphabetic += left_alphabetic_on[l];
+				if (line.left_words > 0) {
+					left_line_words.push_back(static_cast<double>(line.left_words));
+					left_side_words += line.left_words;
+					left_side_alphabetic += line.left_alphabetic;
 				}
-				if (right_words_on[l] > 0) {
-					right_line_words.push_back(static_cast<double>(right_words_on[l]));
-					right_side_words += right_words_on[l];
-					right_side_alphabetic += right_alphabetic_on[l];
+				if (line.right_words > 0) {
+					right_line_words.push_back(static_cast<double>(line.right_words));
+					right_side_words += line.right_words;
+					right_side_alphabetic += line.right_alphabetic;
 				}
 			}
 			const size_t left_lines = left_line_words.size();
@@ -780,14 +795,17 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 	}
 	std::sort(spanning_groups.begin(), spanning_groups.end(),
 	          [&](size_t a, size_t b) { return groups[a].y0 < groups[b].y0; });
-	auto spanning_rank = [&](size_t group_index) {
-		for (size_t rank = 0; rank < spanning_groups.size(); rank++) {
-			if (spanning_groups[rank] == group_index) {
-				return rank;
-			}
+	// How many spanning lines come before a group: they cut the page into sections, each
+	// read column by column.
+	std::vector<size_t> section(groups.size(), 0);
+	for (size_t i = 0; i < groups.size(); i++) {
+		for (size_t span : spanning_groups) {
+			section[i] += groups[span].y0 <= groups[i].y0;
 		}
-		return spanning_groups.size();
-	};
+	}
+	for (size_t rank = 0; rank < spanning_groups.size(); rank++) {
+		section[spanning_groups[rank]] = rank;
+	}
 	std::vector<size_t> group_order(groups.size());
 	for (size_t i = 0; i < group_order.size(); i++) {
 		group_order[i] = i;
@@ -821,20 +839,8 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 			}
 			return ra == 1 ? groups[a].y0 < groups[b].y0 : groups[a].y1 > groups[b].y1;
 		}
-		auto section = [&](size_t group_index) {
-			if (groups[group_index].spanning) {
-				return spanning_rank(group_index);
-			}
-			size_t result = 0;
-			for (size_t span : spanning_groups) {
-				result += groups[span].y0 <= groups[group_index].y0;
-			}
-			return result;
-		};
-		const size_t section_a = section(a);
-		const size_t section_b = section(b);
-		if (section_a != section_b) {
-			return section_a < section_b;
+		if (section[a] != section[b]) {
+			return section[a] < section[b];
 		}
 		if (groups[a].spanning != groups[b].spanning) {
 			return !groups[a].spanning;
@@ -954,14 +960,12 @@ std::vector<LayoutWord> LayoutWordsFromBoxes(const std::vector<MergedTextBox> &b
 	return words;
 }
 
-string LayoutAwarePageText(poppler::page &page, bool auto_layout, poppler::page::text_layout_enum layout,
+string LayoutAwarePageText(const PdfPage &page, bool auto_layout, poppler::page::text_layout_enum layout,
                            double page_width, double page_height) {
 	if (auto_layout) {
-		return LayoutPageText(
-		    LayoutWordsFromBoxes(MergeSpacelessBoxes(page.text_list(poppler::page::text_list_include_font))),
-		    page_width, page_height);
+		return LayoutPageText(LayoutWordsFromBoxes(MergeSpacelessBoxes(page.Words())), page_width, page_height);
 	}
-	return PopplerPageText(page, layout);
+	return PopplerPageText(*page, layout);
 }
 
 } // namespace pdf

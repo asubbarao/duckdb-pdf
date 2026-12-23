@@ -274,7 +274,7 @@ bool AutoOcrWantsPage(poppler::page *page, const std::vector<MergedTextBox> &box
 	       TextLayerIsUnreadable(TallyBoxes(boxes)) || NativeLayerIsAStampOverAScan(page, boxes);
 }
 
-bool AutoOcrWantsPageText(poppler::page *page, const string &native) {
+bool AutoOcrWantsPageText(const PdfPage &page, const string &native) {
 	if (!pdf_ocr::HasGlyphs(native) || AlphanumericWordCount(native) < AUTO_OCR_MIN_CONTENT_WORDS ||
 	    TextLayerIsUnreadable(TallyGlyphs(native))) {
 		return true;
@@ -282,8 +282,7 @@ bool AutoOcrWantsPageText(poppler::page *page, const string &native) {
 	if (native.size() > STAMP_PROBE_MAX_TEXT_BYTES) {
 		return false;
 	}
-	return NativeLayerIsAStampOverAScan(page,
-	                                    MergeSpacelessBoxes(page->text_list(poppler::page::text_list_include_font)));
+	return NativeLayerIsAStampOverAScan(page.get(), MergeSpacelessBoxes(page.Words()));
 }
 
 size_t GlyphCount(const string &s) {
@@ -324,27 +323,27 @@ static pdf_ocr::WordsResult OcrBitmapWords(const poppler::image &img, const pdf_
 	}
 }
 
-bool LoadWordsForPage(poppler::page *page, const PdfOptions &opt, std::vector<MergedTextBox> &boxes,
+bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<MergedTextBox> &boxes,
                       std::vector<OcrWord> &ocr_boxes) {
 	boxes.clear();
 	ocr_boxes.clear();
 	if (opt.force_ocr) {
 		// Probe native first so best_effort can stay false on image-only pages
 		// (loud missing-model error under explicit ocr:=true).
-		boxes = MergeSpacelessBoxes(page->text_list(poppler::page::text_list_include_font));
+		boxes = MergeSpacelessBoxes(page.Words());
 		const bool has_native = !boxes.empty();
-		ocr_boxes = OcrPageWords(page, opt, /*best_effort=*/has_native);
+		ocr_boxes = OcrPageWords(page.get(), opt, /*best_effort=*/has_native);
 		if (!ocr_boxes.empty()) {
 			boxes.clear();
 			return true;
 		}
 		return false;
 	}
-	boxes = MergeSpacelessBoxes(page->text_list(poppler::page::text_list_include_font));
-	if (!opt.auto_ocr || !AutoOcrWantsPage(page, boxes)) {
+	boxes = MergeSpacelessBoxes(page.Words());
+	if (!opt.auto_ocr || !AutoOcrWantsPage(page.get(), boxes)) {
 		return false;
 	}
-	ocr_boxes = OcrPageWords(page, opt, /*best_effort=*/true);
+	ocr_boxes = OcrPageWords(page.get(), opt, /*best_effort=*/true);
 	// Over a stamp, OCR wins only when it read more than the stamp itself.
 	if (ocr_boxes.size() <= ReadableWordCount(boxes)) {
 		ocr_boxes.clear();
@@ -432,10 +431,10 @@ vector<string> AlphanumericTokens(const string &text) {
 double LayerAgreement(const string &layer, const string &ocr) {
 	auto layer_tokens = AlphanumericTokens(layer);
 	auto ocr_tokens = AlphanumericTokens(ocr);
+	const std::set<string> ocr_words(ocr_tokens.begin(), ocr_tokens.end());
 	idx_t matched = 0;
 	for (const auto &token : layer_tokens) {
-		if (std::find(ocr_tokens.begin(), ocr_tokens.end(), token) != ocr_tokens.end())
-			++matched;
+		matched += ocr_words.count(token);
 	}
 	return layer_tokens.empty() ? 1.0 : static_cast<double>(matched) / layer_tokens.size();
 }

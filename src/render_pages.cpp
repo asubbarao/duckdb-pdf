@@ -159,7 +159,7 @@ struct PdfPageImagesState : public GlobalTableFunctionState {
 	idx_t file_idx = 0;
 	string current_file;
 	string file_bytes;
-	unique_ptr<poppler::document> doc;
+	PdfDocument doc;
 	int page_count = 0;
 	int next_page = 0;
 	int last_page = 0;
@@ -210,7 +210,7 @@ static void PdfPageImagesScan(ClientContext &context, TableFunctionInput &data_p
 	auto &st = data_p.global_state->Cast<PdfPageImagesState>();
 	// PNG rendering is expensive: return a page promptly rather than filling a vector.
 	while (!st.doc || st.next_page > st.last_page) {
-		st.doc.reset();
+		st.doc.Close();
 		if (st.file_idx >= bind.files.size()) {
 			output.SetChildCardinality(0);
 			return;

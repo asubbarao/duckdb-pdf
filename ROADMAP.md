@@ -56,11 +56,11 @@ should be. That sets the order below.
 
 | ID | Item | Why | Status |
 |---|---|---|---|
-| S1 | One page reader of our own on Poppler's private API that returns words, fonts and ruling lines from a single pass | More than half of the time on GeoTopo is spent decompressing. `text_list` with fonts builds every font of a page twice, and Poppler rebuilds each embedded font on every page | next |
-| S2 | Decompress each embedded font once per document | Same profile; the second half of the same cost | next |
-| S3 | Read words, lines, elements, chunks and tables on all threads | Only the page grain uses more than one thread. The others hold one global lock, even across files | next |
-| S4 | Do only the work the query asks for | Page labels are parsed with qpdf (a second parse of the whole file, under a lock) even when `label` is not selected | next |
-| S5 | Remove the quadratic parts of the layout engine | Column detection tries every pair of edges against every word, and the line sort recomputes its key in every comparison | next |
+| S1 | One page reader of our own on Poppler's private API that returns the words and their fonts from a single pass | More than half of the time on GeoTopo was spent decompressing. `text_list` with fonts builds every font of a page twice, and Poppler rebuilds each embedded font on every page. Ruling lines join this pass with T1 | open |
+| S2 | Decompress each embedded font once per document | Same profile; the second half of the same cost | open |
+| S3 | Read words, lines, elements, chunks and tables on all threads, with rows in document order | Only the page grain used more than one thread, and it returned pages out of order. The others held one global lock, even across files | open |
+| S4 | Do only the work the query asks for | Page labels were parsed with qpdf, a second parse of the whole file under a lock, even when `label` was not selected | open |
+| S5 | Remove the quadratic parts of the layout engine | Column detection tried every pair of edges against every word, and the line sort recomputed its key in every comparison | open |
 
 ## 3. Accuracy
 
@@ -80,11 +80,11 @@ back, so a gain has to show on files nobody tuned against.
 
 | ID | Item | Why | Status |
 |---|---|---|---|
-| R1 | Split `src/pdf_extension.cpp` into modules | 11,600 lines in one file; any edit recompiles all of it | next |
-| R2 | One reader for words and lines | The two copy the same open, scan and state code | planned |
+| R1 | Split `src/pdf_extension.cpp` into modules | 11,600 lines in one file; any edit recompiled all of it | open |
+| R2 | One page scan for every text grain (`src/page_scan.cpp`) | Each grain had its own copy of the open, scan and state code | open |
 | R3 | One word type | The same box exists as six structs, converted field by field | planned |
 | R4 | Markdown from the shared layout and table code | It is a separate 430-line engine that takes no BLOB, password or page range | planned |
-| R5 | Remove stale files and names | `pr.md` describes a merged pull request; some errors name retired functions | planned |
+| R5 | Remove stale files and names | `pr.md` described a merged pull request and is gone; some errors still name retired functions | planned |
 
 ## 5. Features
 

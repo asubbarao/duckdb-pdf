@@ -1,0 +1,91 @@
+# name: test/sql/read_pdf_row_order.test
+# description: Every read_pdf grain returns its rows in document order on any number of threads
+# group: [sql]
+
+require pdf
+
+# Enough pages for four threads to share the file.
+statement ok
+COPY (SELECT concat('ROW ', i, ' of the ordered document') FROM range(2000) t(i)) TO '__TEST_DIR__/ordered.pdf' (FORMAT pdf);
+
+query I
+SELECT max(page_count) >= 16 FROM read_pdf('__TEST_DIR__/ordered.pdf');
+----
+true
+
+statement ok
+SET threads = 4;
+
+# rowid is the order in which the scan returned the rows
+statement ok
+CREATE TABLE pages AS SELECT page AS p, page AS i FROM read_pdf('__TEST_DIR__/ordered.pdf');
+
+statement ok
+CREATE TABLE lines AS SELECT page AS p, line AS i FROM read_pdf('__TEST_DIR__/ordered.pdf', grain := 'line');
+
+statement ok
+CREATE TABLE elements AS SELECT page_number AS p, element_idx AS i FROM read_pdf('__TEST_DIR__/ordered.pdf', grain := 'element');
+
+statement ok
+CREATE TABLE chunks AS SELECT page_start AS p, chunk_idx AS i FROM read_pdf('__TEST_DIR__/ordered.pdf', grain := 'chunk');
+
+foreach grain pages lines elements chunks
+
+query I
+SELECT count(*) FROM (SELECT (p, i) < lag((p, i)) OVER (ORDER BY rowid) AS backwards FROM ${grain}) WHERE backwards;
+----
+0
+
+endloop
+
+statement ok
+CREATE TABLE words AS SELECT page AS p, word FROM read_pdf_words('__TEST_DIR__/ordered.pdf');
+
+query I
+SELECT count(*) FROM (SELECT p < lag(p) OVER (ORDER BY rowid) AS backwards FROM words) WHERE backwards;
+----
+0
+
+# One thread returns the same rows in the same order.
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE words_serial AS SELECT page AS p, word FROM read_pdf_words('__TEST_DIR__/ordered.pdf');
+
+query I
+SELECT count(*) FROM words JOIN words_serial ON words.rowid = words_serial.rowid
+WHERE words.p IS DISTINCT FROM words_serial.p OR words.word IS DISTINCT FROM words_serial.word;
+----
+0
+
+query I
+SELECT (SELECT count(*) FROM words) = (SELECT count(*) FROM words_serial);
+----
+true
+
+# A page range smaller than the number of threads.
+statement ok
+SET threads = 4;
+
+query II
+SELECT page, count(*) > 0 FROM read_pdf_words('__TEST_DIR__/ordered.pdf', first_page := 7, last_page := 8) GROUP BY page ORDER BY page;
+----
+7	true
+8	true
+
+query I
+SELECT count(*) FROM read_pdf_words('__TEST_DIR__/ordered.pdf', first_page := 5000);
+----
+0
+
+# Only the columns a query asks for are made; the others keep their place.
+query TTI
+SELECT word, source, page FROM read_pdf_words('__TEST_DIR__/ordered.pdf') LIMIT 1;
+----
+ROW	text	1
+
+query I
+SELECT count(*) = (SELECT count(*) FROM words) FROM read_pdf_words('__TEST_DIR__/ordered.pdf');
+----
+true

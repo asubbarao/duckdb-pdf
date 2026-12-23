@@ -1,8 +1,6 @@
 // read_pdf(grain := 'chunk')
-#include "native_reader.hpp"
-#include "pdf_input.hpp"
-#include "pdf_options.hpp"
-#include "read_elements.hpp"
+#include "page_scan.hpp"
+#include "pdf_elements.hpp"
 #include "registry.hpp"
 
 namespace duckdb {
@@ -12,9 +10,8 @@ namespace pdf {
 // pdf_chunks -> retrieval-ready chunks over the element grain
 //   (file, chunk_idx, text, page_start, page_end, n_chars, heading)
 //
-// Deterministic packing of read_pdf_elements output (reuses
-// ElementsProcessFile — same segmentation, same classifier, same per-file
-// poppler critical section; chunking itself never touches poppler).
+// Deterministic packing of the element grain's rows (same segmentation, same
+// classifier).
 //
 // CHUNKING CONTRACT
 //  C1. PACKING: elements are consumed in reading order and packed into a
@@ -143,11 +140,9 @@ static string ChunkComputeOverlap(const string &text, size_t overlap) {
 }
 
 // Pack one file's elements into chunks (rules C1-C7 above).
-static void ChunksProcessFile(ClientContext &context, const string &path, const PdfOptions &opt, size_t chunk_size,
-                              size_t overlap, std::vector<PdfChunkRow> &out) {
-	out.clear();
-	std::vector<PdfElementRow> elements;
-	ElementsProcessFile(context, path, opt, elements);
+static std::vector<PdfChunkRow> PackChunks(const std::vector<PdfElementRow> &elements, size_t chunk_size,
+                                           size_t overlap) {
+	std::vector<PdfChunkRow> out;
 
 	// Elements -> units, tracking the running heading context (C6) and
 	// pre-splitting oversized elements (C2).
@@ -230,6 +225,7 @@ static void ChunksProcessFile(ClientContext &context, const string &path, const 
 		cur.push_back(unit);
 	}
 	flush(); // a trailing heading at EOF is emitted as-is (C3)
+	return out;
 }
 
 struct PdfChunksBindData : public TableFunctionData {
@@ -239,15 +235,7 @@ struct PdfChunksBindData : public TableFunctionData {
 	size_t overlap = CHUNK_DEFAULT_OVERLAP;
 };
 
-struct PdfChunksState : public GlobalTableFunctionState {
-	idx_t file_idx = 0;
-	idx_t row_idx = 0;
-	std::vector<PdfChunkRow> rows;
-	string current_file;
-	idx_t MaxThreads() const override {
-		return 1;
-	}
-};
+using PdfChunksLane = PdfWholeFileLane<PdfChunkRow>;
 
 static unique_ptr<FunctionData> PdfChunksBind(ClientContext &context, TableFunctionBindInput &input,
                                               vector<LogicalType> &return_types, vector<Identifier> &names) {
@@ -285,53 +273,35 @@ static unique_ptr<FunctionData> PdfChunksBind(ClientContext &context, TableFunct
 	return std::move(result);
 }
 
-static void PdfChunksOpenFile(ClientContext &context, const PdfChunksBindData &bind, PdfChunksState &g) {
-	g.current_file = bind.files[g.file_idx];
-	g.row_idx = 0;
-	ChunksProcessFile(context, g.current_file, bind.opt, bind.chunk_size, bind.overlap, g.rows);
-}
-
 static unique_ptr<GlobalTableFunctionState> PdfChunksInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<PdfChunksBindData>();
-	auto g = make_uniq<PdfChunksState>();
-	if (!bind.files.empty()) {
-		PdfChunksOpenFile(context, bind, *g);
-	}
-	return std::move(g);
+	return make_uniq<PdfElementScan>(context, bind.files[0], bind.opt);
 }
 
 static void PdfChunksScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind = data_p.bind_data->Cast<PdfChunksBindData>();
-	auto &g = data_p.global_state->Cast<PdfChunksState>();
-	idx_t count = 0;
-	while (count < STANDARD_VECTOR_SIZE) {
-		if (g.file_idx >= bind.files.size()) {
-			break;
+	auto &g = data_p.global_state->Cast<PdfElementScan>();
+	auto &lane = data_p.local_state->Cast<PdfChunksLane>();
+	if (!lane.started) {
+		lane.started = true;
+		ReadElementPages(context, g, bind.opt);
+		if (lane.lane == 0) {
+			lane.rows = PackChunks(ClassifyElements(g.WaitForPages()), bind.chunk_size, bind.overlap);
 		}
-		if (g.row_idx >= g.rows.size()) {
-			g.file_idx++;
-			if (g.file_idx >= bind.files.size()) {
-				break;
-			}
-			PdfChunksOpenFile(context, bind, g);
-			continue;
-		}
-		auto &row = g.rows[g.row_idx];
-		OutString(output.data[0], count, g.current_file);
-		OutInt32(output.data[1], count, row.chunk_idx);
-		OutString(output.data[2], count, row.text);
-		OutInt32(output.data[3], count, row.page_start);
-		OutInt32(output.data[4], count, row.page_end);
-		OutInt32(output.data[5], count, (int32_t)row.n_chars);
-		if (row.has_heading) {
-			OutString(output.data[6], count, row.heading);
-		} else {
-			OutStringNull(output.data[6], count);
-		}
-		g.row_idx++;
-		count++;
 	}
-	output.SetChildCardinality(count);
+	lane.Emit(output, [&](const PdfChunkRow &row, idx_t i) {
+		OutString(output.data[0], i, g.Path());
+		OutInt32(output.data[1], i, row.chunk_idx);
+		OutString(output.data[2], i, row.text);
+		OutInt32(output.data[3], i, row.page_start);
+		OutInt32(output.data[4], i, row.page_end);
+		OutInt32(output.data[5], i, (int32_t)row.n_chars);
+		if (row.has_heading) {
+			OutString(output.data[6], i, row.heading);
+		} else {
+			OutStringNull(output.data[6], i);
+		}
+	});
 }
 
 void RegisterReadChunks(PdfRegistry &registry) {
@@ -342,7 +312,7 @@ void RegisterReadChunks(PdfRegistry &registry) {
 	AddOcrNamedParams(pdf_chunks);
 	AddNamedParameter(pdf_chunks, "chunk_size", LogicalType::INTEGER);
 	AddNamedParameter(pdf_chunks, "overlap", LogicalType::INTEGER);
-	registry.readers.Add("chunk", NativePdfReader<PdfChunksBindData>(pdf_chunks));
+	registry.readers.Add("chunk", NativePdfReader<PdfChunksBindData, PdfChunksLane>(pdf_chunks));
 }
 
 } // namespace pdf

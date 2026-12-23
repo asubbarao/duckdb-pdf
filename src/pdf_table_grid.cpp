@@ -1,6 +1,6 @@
 // Table engine: words and ruling lines into grids of cells.
 #include "pdf_table_grid.hpp"
-#include "read_elements.hpp"
+#include "pdf_elements.hpp"
 
 namespace duckdb {
 namespace pdf {

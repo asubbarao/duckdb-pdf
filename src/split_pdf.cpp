@@ -199,7 +199,7 @@ static void PdfSplitBlankExecute(ClientContext &context, const string &input, co
 	{
 		PopplerDocGuard poppler_guard;
 		for (int i = 0; i < page_count; i++) {
-			unique_ptr<poppler::page> page(doc->create_page(i));
+			auto page = doc.Page(i);
 			if (!page) {
 				continue; // unreadable page: never treat as a separator
 			}
