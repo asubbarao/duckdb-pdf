@@ -5,40 +5,20 @@
 namespace duckdb {
 namespace pdf {
 
-AtomicPdfOutput::AtomicPdfOutput(const string &destination_p) : destination(destination_p) {
-	string pattern = destination + ".tmp-XXXXXX";
-	std::vector<char> name(pattern.begin(), pattern.end());
-	name.push_back('\0');
-#ifdef _WIN32
-	if (_mktemp_s(name.data(), name.size()) != 0)
-		throw IOException("could not create temporary PDF path");
-	int fd = _open(name.data(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
-	if (fd < 0)
-		throw IOException("could not create temporary PDF output");
-	_close(fd);
-#else
-	int fd = mkstemp(name.data());
-	if (fd < 0)
-		throw IOException("could not create temporary PDF output beside '%s'", destination);
-	close(fd);
-#endif
-	path = name.data();
-}
-
-AtomicPdfOutput::~AtomicPdfOutput() {
-	if (!path.empty())
-		std::remove(path.c_str());
+AtomicPdfOutput::AtomicPdfOutput(const string &destination) {
+	try {
+		file = make_uniq<pdf_files::StagedFile>(destination);
+	} catch (const std::exception &e) {
+		throw IOException("%s", string(e.what()));
+	}
 }
 
 void AtomicPdfOutput::Commit() {
-#ifdef _WIN32
-	if (!MoveFileExA(path.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING))
-		throw IOException("could not replace PDF output '%s'", destination);
-#else
-	if (std::rename(path.c_str(), destination.c_str()) != 0)
-		throw IOException("could not replace PDF output '%s'", destination);
-#endif
-	path.clear();
+	try {
+		file->Commit();
+	} catch (const std::exception &e) {
+		throw IOException("%s", string(e.what()));
+	}
 }
 
 string TempDir() {

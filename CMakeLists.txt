@@ -110,6 +110,7 @@ set(EXTENSION_SOURCES
     src/pdf_common.cpp
     src/pdf_input.cpp
     src/pdf_output.cpp
+    src/staged_file.cpp
     src/pdf_options.cpp
     src/pdf_layout.cpp
     src/pdf_ruled_tables.cpp
@@ -189,6 +190,11 @@ build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})
 add_executable(pdf_process_env_test test/process_env_test.cpp)
 target_link_libraries(pdf_process_env_test duckdb_static)
 link_extension_libraries(pdf_process_env_test "")
+
+# Written files get the permissions the umask allows.
+add_executable(pdf_output_permissions_test test/output_permissions_test.cpp)
+target_link_libraries(pdf_output_permissions_test duckdb_static)
+link_extension_libraries(pdf_output_permissions_test "")
 
 if(APPLE)
   find_library(PDF_CORESERVICES CoreServices REQUIRED)

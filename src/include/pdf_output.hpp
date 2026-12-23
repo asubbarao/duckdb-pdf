@@ -2,6 +2,7 @@
 #pragma once
 
 #include "pdf_common.hpp"
+#include "staged_file.hpp"
 
 namespace duckdb {
 namespace pdf {
@@ -35,20 +36,17 @@ struct TempFileGuard {
 
 // Stage outputs beside their destination and publish only after a successful
 // complete write. The same-directory rename avoids cross-filesystem failures.
+// StagedFile, with its errors as DuckDB's.
 class AtomicPdfOutput {
 public:
-	explicit AtomicPdfOutput(const string &destination_p);
-	~AtomicPdfOutput();
-	AtomicPdfOutput(const AtomicPdfOutput &) = delete;
-	AtomicPdfOutput &operator=(const AtomicPdfOutput &) = delete;
+	explicit AtomicPdfOutput(const string &destination);
 	const string &TempPath() const {
-		return path;
+		return file->TempPath();
 	}
 	void Commit();
 
 private:
-	string destination;
-	string path;
+	unique_ptr<pdf_files::StagedFile> file;
 };
 
 // Portable temp directory (avoids std::filesystem, which is unavailable on some
