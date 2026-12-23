@@ -1,0 +1,490 @@
+// OCR of one page, and when a page needs it.
+#include "pdf_page_ocr.hpp"
+#include "pdf_layout.hpp"
+#include "pdf_options.hpp"
+
+namespace duckdb {
+namespace pdf {
+
+//===--------------------------------------------------------------------===//
+// OCR bridge — poppler render (this TU) + tesseract/leptonica (ocr_ops TU)
+//===--------------------------------------------------------------------===//
+
+pdf_ocr::ImageFormat PopplerFormatToOcr(poppler::image::format_enum fmt) {
+	if (fmt == poppler::image::format_rgb24) {
+		return pdf_ocr::ImageFormat::RGB24;
+	}
+	return pdf_ocr::ImageFormat::ARGB32;
+}
+
+pdf_ocr::Options MakeOcrOptions(const PdfOptions &po, bool best_effort) {
+	pdf_ocr::Options o;
+	o.language = po.ocr_language;
+	o.dpi = po.ocr_dpi;
+	o.smooth = po.ocr_smooth;
+	o.psm = po.ocr_psm;
+	o.oem = po.ocr_oem;
+	o.tessdata_dir = po.tessdata_dir;
+	o.preprocess = po.ocr_preprocess;
+	o.best_effort = best_effort;
+	o.backend = pdf_ocr::BackendFromString(po.ocr_backend, "read_pdf");
+	o.external_plugin = po.ocr_plugin;
+	o.external_endpoint = po.ocr_endpoint;
+	o.vars = po.ocr_vars;
+	o.config = po.ocr_config;
+	return o;
+}
+
+poppler::image RenderPageForOcr(poppler::page *page, int dpi) {
+	PopplerDocGuard poppler_guard;
+	PreparePopplerForRendering();
+	poppler::page_renderer renderer;
+	renderer.set_render_hint(poppler::page_renderer::antialiasing, true);
+	renderer.set_render_hint(poppler::page_renderer::text_antialiasing, true);
+	return renderer.render_page(page, dpi, dpi);
+}
+
+// A scanned page stamped with a page number or Bates label ("Page 50 of 209")
+// carries a text layer that holds only the stamp. Asking "does the page have
+// any glyphs?" then answers yes, and auto_ocr skips the scan underneath: on a
+// 209-page county RFP addendum this hid a carrier's whole loss run. A page is
+// read as a scan when its native layer is a handful of small words and the
+// rendered page still has ink outside every native word box. A blank back page
+// with a stamp has no such ink and keeps its native text; a digital page with
+// real text has more words than a stamp — or, on a title slide, fewer words
+// but at display size, so the word count alone cannot tell a stamp from a
+// title: the stamp's words are small type, the title's are not.
+static constexpr size_t STAMP_ONLY_MAX_WORDS = 24;
+
+// A page number or Bates label runs 8–12pt; the DuckCon 6 title slide this
+// gate also has to exclude is 24pt at its smallest word.
+static constexpr double STAMP_ONLY_MAX_FONT_SIZE = 16.0;
+
+static constexpr int STAMP_PROBE_DPI = 36;
+
+// Five lines of 16pt type on a landscape page ink 0.8% of it at this dpi, so
+// the floor sits well below that. A blank back page that is OCR'd anyway costs
+// time, not text: OCR replaces the stamp only when it reads more than it.
+static constexpr double STAMP_PROBE_MIN_INK = 0.002;
+
+static constexpr size_t STAMP_PROBE_MAX_TEXT_BYTES = 400;
+
+bool NativeLayerIsAStampOverAScan(poppler::page *page, const std::vector<MergedTextBox> &boxes) {
+	if (!page || boxes.empty() || boxes.size() > STAMP_ONLY_MAX_WORDS) {
+		return false;
+	}
+	// Every native word must be small type. Without this a title slide reads as
+	// a stamp: ten words, and its background art inks outside every word box.
+	for (auto &box : boxes) {
+		const double size = box.has_font ? box.font_size : (box.y1 - box.y0);
+		if (size > STAMP_ONLY_MAX_FONT_SIZE) {
+			return false;
+		}
+	}
+	poppler::image img = RenderPageForOcr(page, STAMP_PROBE_DPI);
+	if (!img.is_valid() || img.width() <= 0 || img.height() <= 0) {
+		return false;
+	}
+	const int w = img.width();
+	const int h = img.height();
+	const auto format = img.format();
+	int bytes_per_pixel;
+	if (format == poppler::image::format_argb32) {
+		bytes_per_pixel = 4;
+	} else if (format == poppler::image::format_rgb24) {
+		bytes_per_pixel = 3;
+	} else if (format == poppler::image::format_gray8) {
+		bytes_per_pixel = 1;
+	} else {
+		return false;
+	}
+	std::vector<char> inside_native(static_cast<size_t>(w) * static_cast<size_t>(h), 0);
+	const double scale = STAMP_PROBE_DPI / 72.0;
+	for (auto &b : boxes) {
+		const int px0 = std::max(0, static_cast<int>(std::floor(b.x0 * scale)) - 1);
+		const int px1 = std::min(w - 1, static_cast<int>(std::ceil(b.x1 * scale)) + 1);
+		const int py0 = std::max(0, static_cast<int>(std::floor(b.y0 * scale)) - 1);
+		const int py1 = std::min(h - 1, static_cast<int>(std::ceil(b.y1 * scale)) + 1);
+		for (int y = py0; y <= py1; y++) {
+			for (int x = px0; x <= px1; x++) {
+				inside_native[static_cast<size_t>(y) * w + x] = 1;
+			}
+		}
+	}
+	const unsigned char *base = reinterpret_cast<const unsigned char *>(img.const_data());
+	size_t ink = 0;
+	for (int y = 0; y < h; y++) {
+		const unsigned char *row = base + static_cast<size_t>(y) * img.bytes_per_row();
+		for (int x = 0; x < w; x++) {
+			if (inside_native[static_cast<size_t>(y) * w + x]) {
+				continue;
+			}
+			const unsigned char *px = row + static_cast<size_t>(x) * bytes_per_pixel;
+			int luminance;
+			if (bytes_per_pixel == 1) {
+				luminance = px[0];
+			} else if (bytes_per_pixel == 4) {
+				// argb32 in little-endian memory order is B,G,R,A.
+				luminance = (px[2] * 299 + px[1] * 587 + px[0] * 114) / 1000;
+			} else {
+				luminance = (px[0] * 299 + px[1] * 587 + px[2] * 114) / 1000;
+			}
+			// At the probe's low dpi a type stroke is a grey pixel, not a black one.
+			if (luminance < 192) {
+				ink++;
+			}
+		}
+	}
+	return static_cast<double>(ink) / (static_cast<double>(w) * h) >= STAMP_PROBE_MIN_INK;
+}
+
+// A text layer drawn with fonts that have no Unicode map comes out of poppler
+// as control characters and private-use code points: the page looks like text
+// but reads as nothing (a Republic Indemnity loss run reads "0917)489\x13*$").
+// Real text has none of these, so a layer where at least one glyph in ten is
+// one is unreadable and auto_ocr reads the page image instead. The minimum
+// below keeps a stray control character or two in a mostly-readable layer from
+// triggering OCR; a layer of nothing but such characters is unreadable at any
+// size, since there is no readable content to protect.
+static constexpr size_t UNREADABLE_MIN_GLYPHS = 20;
+
+static constexpr size_t UNREADABLE_GLYPHS_PER_TEN = 1;
+
+static GlyphTally TallyGlyphs(const string &s) {
+	GlyphTally t;
+	for (size_t i = 0; i < s.size();) {
+		const unsigned char c = static_cast<unsigned char>(s[i]);
+		uint32_t cp;
+		size_t len;
+		if (c < 0x80) {
+			cp = c;
+			len = 1;
+		} else if ((c >> 5) == 0x6 && i + 1 < s.size()) {
+			cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
+			len = 2;
+		} else if ((c >> 4) == 0xE && i + 2 < s.size()) {
+			cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) |
+			     (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+			len = 3;
+		} else if ((c >> 3) == 0x1E && i + 3 < s.size()) {
+			cp = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 12) |
+			     ((static_cast<unsigned char>(s[i + 2]) & 0x3Fu) << 6) | (static_cast<unsigned char>(s[i + 3]) & 0x3Fu);
+			len = 4;
+		} else {
+			t.unreadable++;
+			i++;
+			continue;
+		}
+		i += len;
+		if (cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r' || cp == '\f' || cp == '\v') {
+			continue;
+		}
+		if (cp < 0x20 || cp == 0x7F || cp == 0xFFFD || (cp >= 0xE000 && cp <= 0xF8FF)) {
+			t.unreadable++;
+		} else {
+			t.readable++;
+		}
+	}
+	return t;
+}
+
+bool TextLayerIsUnreadable(const GlyphTally &t) {
+	const size_t glyphs = t.readable + t.unreadable;
+	// A layer of nothing but control characters is unreadable at any size:
+	// the OCR-wins guards below keep the native layer whenever OCR reads
+	// nothing better, so there is nothing to lose by trying. Without this a
+	// short stamp in a broken font over a scan is invisible to both detectors
+	// at once: too few glyphs for the minimum here, and too large a point
+	// size for the stamp probe's 16pt gate.
+	if (glyphs > 0 && t.unreadable == glyphs) {
+		return true;
+	}
+	return glyphs >= UNREADABLE_MIN_GLYPHS && t.unreadable * 10 >= glyphs * UNREADABLE_GLYPHS_PER_TEN;
+}
+
+GlyphTally TallyBoxes(const std::vector<MergedTextBox> &boxes) {
+	GlyphTally t;
+	for (auto &b : boxes) {
+		auto bt = TallyGlyphs(b.text);
+		t.readable += bt.readable;
+		t.unreadable += bt.unreadable;
+	}
+	return t;
+}
+
+size_t ReadableWordCount(const std::vector<MergedTextBox> &boxes) {
+	size_t n = 0;
+	for (auto &b : boxes) {
+		auto t = TallyGlyphs(b.text);
+		if (t.readable > 0 && t.unreadable == 0) {
+			n++;
+		}
+	}
+	return n;
+}
+
+// A short text layer made of dashes, rules, or other stamps is not useful page
+// content. Count only whitespace-delimited tokens that contain a Unicode letter
+// or number; punctuation-only tokens do not make a layer readable.
+static size_t AlphanumericWordCount(const string &text) {
+	size_t count = 0;
+	bool token_has_alphanumeric = false;
+	for (size_t i = 0; i < text.size();) {
+		utf8proc_int32_t codepoint;
+		const auto *bytes = reinterpret_cast<const utf8proc_uint8_t *>(text.data() + i);
+		const auto byte_count = utf8proc_iterate(bytes, static_cast<utf8proc_ssize_t>(text.size() - i), &codepoint);
+		if (byte_count <= 0) {
+			i++;
+			continue;
+		}
+		i += static_cast<size_t>(byte_count);
+		const auto category = utf8proc_category(codepoint);
+		const bool whitespace = codepoint == '\t' || codepoint == '\n' || codepoint == '\r' || codepoint == '\f' ||
+		                        codepoint == '\v' || category == UTF8PROC_CATEGORY_ZS ||
+		                        category == UTF8PROC_CATEGORY_ZL || category == UTF8PROC_CATEGORY_ZP;
+		if (whitespace) {
+			if (token_has_alphanumeric) {
+				count++;
+				token_has_alphanumeric = false;
+			}
+		} else if ((category >= UTF8PROC_CATEGORY_LU && category <= UTF8PROC_CATEGORY_LO) ||
+		           category == UTF8PROC_CATEGORY_ND || category == UTF8PROC_CATEGORY_NL ||
+		           category == UTF8PROC_CATEGORY_NO) {
+			token_has_alphanumeric = true;
+		}
+	}
+	if (token_has_alphanumeric) {
+		count++;
+	}
+	return count;
+}
+
+static size_t AlphanumericWordCount(const std::vector<MergedTextBox> &boxes) {
+	size_t count = 0;
+	for (auto &box : boxes) {
+		count += AlphanumericWordCount(box.text);
+	}
+	return count;
+}
+
+static constexpr size_t AUTO_OCR_MIN_CONTENT_WORDS = 10;
+
+bool AutoOcrWantsPage(poppler::page *page, const std::vector<MergedTextBox> &boxes) {
+	return boxes.empty() || AlphanumericWordCount(boxes) < AUTO_OCR_MIN_CONTENT_WORDS ||
+	       TextLayerIsUnreadable(TallyBoxes(boxes)) || NativeLayerIsAStampOverAScan(page, boxes);
+}
+
+bool AutoOcrWantsPageText(poppler::page *page, const string &native) {
+	if (!pdf_ocr::HasGlyphs(native) || AlphanumericWordCount(native) < AUTO_OCR_MIN_CONTENT_WORDS ||
+	    TextLayerIsUnreadable(TallyGlyphs(native))) {
+		return true;
+	}
+	if (native.size() > STAMP_PROBE_MAX_TEXT_BYTES) {
+		return false;
+	}
+	return NativeLayerIsAStampOverAScan(page,
+	                                    MergeSpacelessBoxes(page->text_list(poppler::page::text_list_include_font)));
+}
+
+size_t GlyphCount(const string &s) {
+	size_t n = 0;
+	for (unsigned char c : s) {
+		if (!std::isspace(c)) {
+			n++;
+		}
+	}
+	return n;
+}
+
+size_t ReadableGlyphCount(const string &s) {
+	return TallyGlyphs(s).readable;
+}
+
+static pdf_ocr::TextResult OcrBitmapText(const poppler::image &img, const pdf_ocr::Options &opt) {
+	if (!img.is_valid()) {
+		return pdf_ocr::TextResult();
+	}
+	try {
+		return pdf_ocr::RecognizeText(reinterpret_cast<const unsigned char *>(img.const_data()), img.width(),
+		                              img.height(), img.bytes_per_row(), PopplerFormatToOcr(img.format()), opt);
+	} catch (const std::exception &e) {
+		throw IOException("%s", string(e.what()));
+	}
+}
+
+static pdf_ocr::WordsResult OcrBitmapWords(const poppler::image &img, const pdf_ocr::Options &opt) {
+	if (!img.is_valid()) {
+		return pdf_ocr::WordsResult();
+	}
+	try {
+		return pdf_ocr::RecognizeWords(reinterpret_cast<const unsigned char *>(img.const_data()), img.width(),
+		                               img.height(), img.bytes_per_row(), PopplerFormatToOcr(img.format()), opt);
+	} catch (const std::exception &e) {
+		throw IOException("%s", string(e.what()));
+	}
+}
+
+bool LoadWordsForPage(poppler::page *page, const PdfOptions &opt, std::vector<MergedTextBox> &boxes,
+                      std::vector<OcrWord> &ocr_boxes) {
+	boxes.clear();
+	ocr_boxes.clear();
+	if (opt.force_ocr) {
+		// Probe native first so best_effort can stay false on image-only pages
+		// (loud missing-model error under explicit ocr:=true).
+		boxes = MergeSpacelessBoxes(page->text_list(poppler::page::text_list_include_font));
+		const bool has_native = !boxes.empty();
+		ocr_boxes = OcrPageWords(page, opt, /*best_effort=*/has_native);
+		if (!ocr_boxes.empty()) {
+			boxes.clear();
+			return true;
+		}
+		return false;
+	}
+	boxes = MergeSpacelessBoxes(page->text_list(poppler::page::text_list_include_font));
+	if (!opt.auto_ocr || !AutoOcrWantsPage(page, boxes)) {
+		return false;
+	}
+	ocr_boxes = OcrPageWords(page, opt, /*best_effort=*/true);
+	// Over a stamp, OCR wins only when it read more than the stamp itself.
+	if (ocr_boxes.size() <= ReadableWordCount(boxes)) {
+		ocr_boxes.clear();
+		return false;
+	}
+	boxes.clear();
+	return true;
+}
+
+// Render a poppler page and OCR it with tesseract, honoring engine knobs plus
+// the preprocessing and confidence-retry toggles on PdfOptions. When retry is
+// on and the first pass is low-confidence at a sub-400 dpi render, we re-render
+// at 2x dpi and keep whichever pass scored higher. Returns text + MeanTextConf.
+// The 55 threshold is Tesseract's MeanTextConf scale. Vision's line confidence
+// is not comparable and Vision does not gain from a larger render, so a retry
+// there would only double the work.
+static bool RetryAtDoubleDpi(const PdfOptions &po, const pdf_ocr::Options &opt, int confidence) {
+	return po.ocr_retry && opt.backend == pdf_ocr::Backend::Tesseract && confidence < 55 && po.ocr_dpi < 400;
+}
+
+pdf_ocr::TextResult OcrPageResult(poppler::page *page, const PdfOptions &po, bool best_effort, int32_t *dpi_used) {
+	auto opt = MakeOcrOptions(po, best_effort);
+	auto [first, dpi] = OcrAtCandidateDpis<pdf_ocr::TextResult>(po, [&](int32_t candidate_dpi) {
+		auto dpi_opt = opt;
+		dpi_opt.dpi = candidate_dpi;
+		return OcrBitmapText(RenderPageForOcr(page, candidate_dpi), dpi_opt);
+	});
+	if (dpi_used)
+		*dpi_used = dpi;
+	if (po.ocr_dpi_was_list)
+		return first;
+	if (RetryAtDoubleDpi(po, opt, first.confidence)) {
+		auto opt2 = opt;
+		opt2.dpi = dpi * 2;
+		poppler::image img2 = RenderPageForOcr(page, dpi * 2);
+		pdf_ocr::TextResult second = OcrBitmapText(img2, opt2);
+		if (second.confidence > first.confidence) {
+			if (dpi_used)
+				*dpi_used = dpi * 2;
+			return second;
+		}
+	}
+	if (dpi_used)
+		*dpi_used = dpi;
+	return first;
+}
+
+vector<string> AlphanumericTokens(const string &text) {
+	vector<string> tokens;
+	string token;
+	size_t token_length = 0;
+	auto finish_token = [&]() {
+		if (token_length >= 3)
+			tokens.push_back(token);
+		token.clear();
+		token_length = 0;
+	};
+	for (size_t i = 0; i < text.size();) {
+		utf8proc_int32_t codepoint;
+		const auto *bytes = reinterpret_cast<const utf8proc_uint8_t *>(text.data() + i);
+		const auto byte_count = utf8proc_iterate(bytes, static_cast<utf8proc_ssize_t>(text.size() - i), &codepoint);
+		if (byte_count <= 0) {
+			finish_token();
+			i++;
+			continue;
+		}
+		i += static_cast<size_t>(byte_count);
+		const auto category = utf8proc_category(codepoint);
+		const bool alphanumeric = (category >= UTF8PROC_CATEGORY_LU && category <= UTF8PROC_CATEGORY_LO) ||
+		                          category == UTF8PROC_CATEGORY_ND || category == UTF8PROC_CATEGORY_NL ||
+		                          category == UTF8PROC_CATEGORY_NO;
+		if (!alphanumeric) {
+			finish_token();
+			continue;
+		}
+		utf8proc_uint8_t lowered[4];
+		const auto lowered_length = utf8proc_encode_char(utf8proc_tolower(codepoint), lowered);
+		token.append(reinterpret_cast<const char *>(lowered), static_cast<size_t>(lowered_length));
+		token_length++;
+	}
+	finish_token();
+	return tokens;
+}
+
+double LayerAgreement(const string &layer, const string &ocr) {
+	auto layer_tokens = AlphanumericTokens(layer);
+	auto ocr_tokens = AlphanumericTokens(ocr);
+	idx_t matched = 0;
+	for (const auto &token : layer_tokens) {
+		if (std::find(ocr_tokens.begin(), ocr_tokens.end(), token) != ocr_tokens.end())
+			++matched;
+	}
+	return layer_tokens.empty() ? 1.0 : static_cast<double>(matched) / layer_tokens.size();
+}
+
+static string OcrPage(poppler::page *page, const PdfOptions &po, bool best_effort) {
+	return OcrPageResult(page, po, best_effort).text;
+}
+
+std::vector<OcrWord> OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort) {
+	auto opt = MakeOcrOptions(po, best_effort);
+	std::vector<std::pair<int32_t, double>> raster_heights;
+	auto [first, dpi] = OcrAtCandidateDpis<pdf_ocr::WordsResult>(po, [&](int32_t candidate_dpi) {
+		auto dpi_opt = opt;
+		dpi_opt.dpi = candidate_dpi;
+		auto image = RenderPageForOcr(page, candidate_dpi);
+		raster_heights.emplace_back(candidate_dpi, image.height() * 72.0 / candidate_dpi);
+		return OcrBitmapWords(image, dpi_opt);
+	});
+	double raster_height_points = 0;
+	for (const auto &candidate : raster_heights) {
+		if (candidate.first == dpi) {
+			raster_height_points = candidate.second;
+			break;
+		}
+	}
+	if (!po.ocr_dpi_was_list && RetryAtDoubleDpi(po, opt, first.confidence)) {
+		auto opt2 = opt;
+		opt2.dpi = dpi * 2;
+		poppler::image img2 = RenderPageForOcr(page, dpi * 2);
+		pdf_ocr::WordsResult second = OcrBitmapWords(img2, opt2);
+		if (second.confidence > first.confidence) {
+			first = std::move(second);
+			raster_height_points = img2.height() * 72.0 / (dpi * 2);
+		}
+	}
+	std::vector<OcrWord> out;
+	out.reserve(first.words.size());
+	for (auto &w : first.words) {
+		OcrWord ow;
+		ow.text = w.text;
+		ow.x0 = w.x0;
+		ow.y0 = raster_height_points - w.y1;
+		ow.x1 = w.x1;
+		ow.y1 = raster_height_points - w.y0;
+		ow.confidence = w.confidence;
+		out.push_back(std::move(ow));
+	}
+	return out;
+}
+
+} // namespace pdf
+} // namespace duckdb

@@ -1,4 +1,17 @@
-// Consolidated scalar PDF operations. Included after PdfLoader and the shared helpers.
+// Scalar functions with an options STRUCT.
+#include "document_ops.hpp"
+#include "registry.hpp"
+#include "export_markdown.hpp"
+#include "export_text.hpp"
+#include "ocr_image.hpp"
+#include "pdf_input.hpp"
+#include "pdf_options.hpp"
+#include "pdf_output.hpp"
+#include "render_pages.hpp"
+
+namespace duckdb {
+namespace pdf {
+
 static void PdfFamilyResolveOptions(ResolveScalarFunctionTypesInput &input) {
 	auto &function = input.GetBoundFunction();
 	auto index = input.GetArgumentCount() - 1;
@@ -472,13 +485,13 @@ static void PdfFamilyRewrite(DataChunk &args, ExpressionState &state, Vector &re
 	}
 }
 
-static void RegisterPdfFamilyScalars(PdfLoader &loader) {
+void RegisterScalarFamilies(PdfRegistry &registry) {
 	ScalarFunctionSet image_ocr("ocr_image");
 	image_ocr.AddFunction(ScalarFunction({LogicalType::BLOB}, LogicalType::VARCHAR, PdfFamilyOcrImage));
 	ScalarFunction image_ocr_options({LogicalType::BLOB, LogicalType::ANY}, LogicalType::VARCHAR, PdfFamilyOcrImage);
 	image_ocr_options.SetResolveTypesCallback(PdfFamilyResolveOptions);
 	image_ocr.AddFunction(std::move(image_ocr_options));
-	loader.RegisterFunction(std::move(image_ocr));
+	registry.RegisterFunction(std::move(image_ocr));
 	ScalarFunctionSet image_barcodes("image_barcodes");
 	image_barcodes.AddFunction(
 	    ScalarFunction({LogicalType::BLOB}, LogicalType::LIST(ImageBarcodeType()), PdfFamilyImageBarcodes));
@@ -486,7 +499,7 @@ static void RegisterPdfFamilyScalars(PdfLoader &loader) {
 	                                      PdfFamilyImageBarcodes);
 	image_barcodes_options.SetResolveTypesCallback(PdfFamilyResolveOptions);
 	image_barcodes.AddFunction(std::move(image_barcodes_options));
-	loader.RegisterFunction(std::move(image_barcodes));
+	registry.RegisterFunction(std::move(image_barcodes));
 	ScalarFunctionSet text_set("pdf_text"), render_set("pdf_render");
 	for (auto input : {LogicalType::VARCHAR, LogicalType::BLOB}) {
 		text_set.AddFunction(ScalarFunction({input}, LogicalType::VARCHAR, PdfFamilyText));
@@ -505,15 +518,15 @@ static void RegisterPdfFamilyScalars(PdfLoader &loader) {
 		if (f.GetSignature().GetParameterCount() == 3)
 			f.SetResolveTypesCallback(PdfFamilyResolveOptions);
 	});
-	loader.RegisterFunction(std::move(text_set));
+	registry.RegisterFunction(std::move(text_set));
 	ScalarFunctionSet legacy_text("pdf_to_text");
 	for (auto input : {LogicalType::VARCHAR, LogicalType::BLOB}) {
 		legacy_text.AddFunction(ScalarFunction({input}, LogicalType::VARCHAR, PdfLegacyText));
 		legacy_text.AddFunction(ScalarFunction({input, LogicalType::VARCHAR}, LogicalType::VARCHAR, PdfLegacyText));
 	}
 	legacy_text.ApplyToFunctions([](ScalarFunction &f) { f.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY); });
-	loader.RegisterFunction(std::move(legacy_text));
-	loader.RegisterFunction(std::move(render_set));
+	registry.RegisterFunction(std::move(legacy_text));
+	registry.RegisterFunction(std::move(render_set));
 	ScalarFunctionSet pages("pdf_pages");
 	pages.AddFunction(ScalarFunction({LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                                 LogicalType::VARCHAR, PdfFamilyPages));
@@ -529,15 +542,18 @@ static void RegisterPdfFamilyScalars(PdfLoader &loader) {
 		if (f.GetSignature().GetParameterCount() == 4)
 			f.SetResolveTypesCallback(PdfFamilyResolveOptions);
 	});
-	loader.RegisterFunction(std::move(pages));
+	registry.RegisterFunction(std::move(pages));
 	ScalarFunction stamp("pdf_stamp", {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::ANY},
 	                     LogicalType::VARCHAR, PdfFamilyStamp);
 	stamp.SetVolatile();
 	stamp.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	loader.RegisterFunction(std::move(stamp));
+	registry.RegisterFunction(std::move(stamp));
 	ScalarFunction rewrite("pdf_rewrite", {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::ANY},
 	                       LogicalType::VARCHAR, PdfFamilyRewrite);
 	rewrite.SetVolatile();
 	rewrite.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	loader.RegisterFunction(std::move(rewrite));
+	registry.RegisterFunction(std::move(rewrite));
 }
+
+} // namespace pdf
+} // namespace duckdb

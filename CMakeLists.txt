@@ -104,6 +104,37 @@ add_custom_command(
   VERBATIM)
 set(EXTENSION_SOURCES
     src/pdf_extension.cpp
+    src/registry.cpp
+    src/native_reader.cpp
+    src/pdf_common.cpp
+    src/pdf_input.cpp
+    src/pdf_output.cpp
+    src/pdf_options.cpp
+    src/pdf_layout.cpp
+    src/pdf_table_grid.cpp
+    src/pdf_page_ocr.cpp
+    src/read_pages.cpp
+    src/read_words.cpp
+    src/read_lines.cpp
+    src/read_elements.cpp
+    src/read_chunks.cpp
+    src/read_tables.cpp
+    src/inspect_document.cpp
+    src/inspect_objects.cpp
+    src/inspect_revisions.cpp
+    src/signatures.cpp
+    src/export_text.cpp
+    src/export_markdown.cpp
+    src/render_pages.cpp
+    src/ocr_image.cpp
+    src/to_pdf.cpp
+    src/write_pdf.cpp
+    src/copy_pdf.cpp
+    src/document_ops.cpp
+    src/split_pdf.cpp
+    src/searchable_ocr.cpp
+    src/redact.cpp
+    src/scalar_families.cpp
     src/ocr_ops.cpp
     src/ocr_renderer.cpp
     src/qpdf_ops.cpp
