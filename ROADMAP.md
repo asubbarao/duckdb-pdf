@@ -10,22 +10,26 @@ Status: **done**, **open** (in an open pull request), **next**, **planned**,
 
 ## Where it stands
 
-Measured 2026-12-23 on `main` at f865cac plus the fixes in F1 to F4, on a 4-core cloud
-machine. The scripts are in `bench/` and print these lines again.
+Measured 2026-12-23 with S1 to S5 in place, on a 4-core cloud machine. The scripts
+are in `bench/` and print these lines again.
 
-Text of the 117-page GeoTopo book, native text only. Accuracy is the share of
+Text of the 117-page GeoTopo book, native text only. Times are the median of 100
+runs, except pdftotext (20), pypdf and pdfplumber (5). Accuracy is the share of
 characters that match the hand-corrected text from
 [py-pdf/benchmarks](https://github.com/py-pdf/benchmarks).
 
 | Tool | Median time | Accuracy |
 |---|---:|---:|
-| pypdfium2 | 0.19 s | 0.967 |
-| PyMuPDF | 0.21 s | 0.955 |
+| duckdb-pdf, 4 threads | 0.15 s (0.73 s before) | 0.901 |
+| pypdfium2 | 0.18 s | 0.967 |
+| PyMuPDF | 0.20 s | 0.955 |
+| duckdb-pdf, 1 thread | 0.43 s (2.76 s before) | 0.901 |
 | pdftotext | 0.78 s | 0.921 |
-| duckdb-pdf, 4 threads | 0.85 s | 0.901 |
 | pypdf | 1.80 s | 0.952 |
-| duckdb-pdf, 1 thread | 3.16 s | 0.901 |
 | pdfplumber | 11.03 s | 0.755 |
+
+Lines, elements and chunks went from 2.8 s to 0.2 s on 4 threads, since they used
+only one before.
 
 Tables of the ICDAR 2013 competition set (67 government PDFs, cell-adjacency
 score, mean over documents):
@@ -33,14 +37,13 @@ score, mean over documents):
 | Tool | Precision | Recall | F1 | Time |
 |---|---:|---:|---:|---:|
 | PyMuPDF | 0.761 | 0.673 | 0.715 | 96.0 s |
-| duckdb-pdf | 0.652 | 0.621 | 0.637 | 2.3 s |
+| duckdb-pdf | 0.652 | 0.621 | 0.637 | 0.7 s |
 | Camelot, stream | 0.519 | 0.800 | 0.630 | 15.9 s |
 | pdfplumber | 0.609 | 0.563 | 0.585 | 30.5 s |
 | Camelot, lattice | 0.593 | 0.554 | 0.573 | 81.9 s |
 
-So tables are already the fastest by a wide margin and second in accuracy, while
-plain text is slower than the fast Python libraries and less accurate than it
-should be. That sets the order below.
+So both are fast now, tables are second in accuracy, and plain text is less
+accurate than it should be. Accuracy comes next.
 
 ## 1. Fixes that were finished but never merged
 
