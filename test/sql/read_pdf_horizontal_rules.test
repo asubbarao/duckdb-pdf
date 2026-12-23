@@ -36,8 +36,18 @@ SELECT table_index, array_to_string(cells, '|') FROM read_pdf('test/data/horizon
 3	3 years|3,124|43 years|2,327
 3	4 years|3,134|44 years|2,337
 
-# Neither bullets beside their items nor the numbers of a chart beside prose are a table.
+# Rows of one ruled box that only blank lines part.
 query I
-SELECT count() FROM read_pdf('test/data/horizontal_rules.pdf', grain := 'table') WHERE page >= 3;
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/horizontal_rules.pdf', grain := 'table') WHERE page = 5;
+----
+Gear|Used for|Seen on
+Trawl|Cod and haddock near the sea floor|Large boats that stay out for days
+Creel|Crab and lobster|Small boats, most of them open
+Line|Mackerel, and now and then a tuna|Boats of any size
+
+# Neither bullets beside their items nor the numbers of a chart beside prose are a table,
+# also when the list has a heading in it.
+query I
+SELECT count() FROM read_pdf('test/data/horizontal_rules.pdf', grain := 'table') WHERE page IN (3, 4, 6);
 ----
 0

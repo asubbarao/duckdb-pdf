@@ -8,6 +8,10 @@
 namespace duckdb {
 namespace pdf {
 
+// Some fonts, bullets most of all, claim several lines of height for each character. Boxes
+// this much taller than the type size are cut to the character.
+static constexpr double MAX_BOX_HEIGHT = 1.8;
+
 std::vector<PdfWord> TableWordsFromBoxes(const std::vector<MergedTextBox> &boxes) {
 	std::vector<PdfWord> words;
 	words.reserve(boxes.size());
@@ -18,6 +22,11 @@ std::vector<PdfWord> TableWordsFromBoxes(const std::vector<MergedTextBox> &boxes
 		word.xMax = box.x1;
 		word.yMax = box.y1;
 		word.font_size = box.has_font ? box.font_size : 0.0;
+		if (box.rotation == 0 && word.font_size > 0.0 && box.y1 - box.y0 > MAX_BOX_HEIGHT * word.font_size) {
+			const auto trimmed = LayoutWordFromBox(box);
+			word.yMin = trimmed.y0;
+			word.yMax = trimmed.y1;
+		}
 		word.text = box.text;
 		words.push_back(std::move(word));
 	}
@@ -78,6 +87,31 @@ static double MedianCharacterWidth(const std::vector<PdfWord> &words) {
 	}
 	return Median(widths);
 }
+
+// Sizes measured on the words of a page or of one table.
+struct TextMetrics {
+	double line_height = 0.0;
+	double character_width = 0.0;
+
+	explicit TextMetrics(const std::vector<PdfWord> &words) {
+		std::vector<double> heights;
+		for (auto &word : words) {
+			if (word.yMax > word.yMin) {
+				heights.push_back(word.yMax - word.yMin);
+			}
+		}
+		line_height = Median(std::move(heights));
+		line_height = line_height > 0 ? line_height : 10.0;
+		character_width = MedianCharacterWidth(words);
+		character_width = character_width > 0 ? character_width : 0.5 * line_height;
+	}
+	double CellGap() const {
+		return CELL_GAP_IN_CHARACTERS * character_width;
+	}
+	double EdgeTolerance() const {
+		return 1.5 * character_width;
+	}
+};
 
 struct ProvCell {
 	double xMin = 0, xMax = 0, yMin = 0, yMax = 0;
@@ -384,13 +418,21 @@ static bool IsRunningText(const std::vector<std::vector<string>> &grid) {
 	return sentences * 100 > cells * 60;
 }
 
-// Bullets beside their items. A bullet from a symbol font can be any character, but it is
-// the same one each time.
+// Bullets beside their items, perhaps with headings between them. A bullet from a symbol
+// font can be any character, but it is the same one each time.
 static bool IsBulletList(const std::vector<std::vector<string>> &grid) {
+	if (grid.front().size() != 2) {
+		return false;
+	}
 	string bullet;
+	size_t bullets = 0, headings = 0;
 	for (auto &row : grid) {
 		const auto &mark = row.front();
 		if (mark.empty()) {
+			continue;
+		}
+		if (Utf8CodepointCount(mark) != 1 && row.back().empty()) {
+			headings++;
 			continue;
 		}
 		if (Utf8CodepointCount(mark) != 1 || std::isalnum(static_cast<unsigned char>(mark[0])) ||
@@ -398,8 +440,9 @@ static bool IsBulletList(const std::vector<std::vector<string>> &grid) {
 			return false;
 		}
 		bullet = mark;
+		bullets++;
 	}
-	return grid.front().size() == 2 && !bullet.empty();
+	return bullets > headings;
 }
 
 // Prose beside a chart or a list lines up with it like a column. Most of its lines go on
@@ -722,6 +765,45 @@ static std::vector<double> RowCuts(const std::vector<std::vector<std::vector<Pdf
 	return cuts;
 }
 
+// Other tables only leave a blank line between their rows. Returns where to cut a band whose
+// lines stop in all columns at once, when each part begins with a label in the first column
+// and at least two columns go on below a cut. A label centred beside a heading does not.
+static std::vector<double> BlankLineCuts(const std::vector<std::vector<std::vector<PdfWord>>> &cells) {
+	std::vector<PdfWord> words;
+	for (auto &lines : cells) {
+		for (auto &line : lines) {
+			words.insert(words.end(), line.begin(), line.end());
+		}
+	}
+	const double line_height = TextMetrics(words).line_height;
+	std::sort(words.begin(), words.end(), [](const PdfWord &a, const PdfWord &b) { return a.yMin < b.yMin; });
+	auto starts_with_label = [&](double top) {
+		return std::any_of(cells.front().begin(), cells.front().end(), [&](const std::vector<PdfWord> &line) {
+			return std::fabs(line.front().yMin - top) < 0.5 * line_height;
+		});
+	};
+	std::vector<double> cuts;
+	if (words.empty() || !starts_with_label(words.front().yMin)) {
+		return cuts;
+	}
+	double bottom = words.front().yMax;
+	for (auto &word : words) {
+		if (word.yMin - bottom > 0.8 * line_height) {
+			if (!starts_with_label(word.yMin)) {
+				return {};
+			}
+			cuts.push_back(0.5 * (bottom + word.yMin));
+		}
+		bottom = std::max(bottom, word.yMax);
+	}
+	const auto goes_on = std::count_if(cells.begin(), cells.end(), [&](const std::vector<std::vector<PdfWord>> &lines) {
+		return std::any_of(cuts.begin(), cuts.end(), [&](double cut) {
+			return !lines.empty() && lines.front().front().yMin < cut && lines.back().front().yMin > cut;
+		});
+	});
+	return goes_on >= 2 ? cuts : std::vector<double>();
+}
+
 // Some tables rule off groups of columns but not the columns of a group. Split a ruled
 // column where a gutter runs down between values, or between labels and their values.
 static void SplitUnruledColumns(RuledGrid &ruled, const std::vector<PdfWord> &words, double gap_tol) {
@@ -835,7 +917,10 @@ static std::vector<std::vector<string>> FillRuledGrid(RuledGrid ruled, const std
 	for (size_t r = 0; r < rows; r++) {
 		const std::vector<std::vector<std::vector<PdfWord>>> cells(cell_lines.begin() + r * columns,
 		                                                           cell_lines.begin() + (r + 1) * columns);
-		const auto cuts = RowCuts(cells, has_heading[r]);
+		auto cuts = RowCuts(cells, has_heading[r]);
+		if (cuts.empty()) {
+			cuts = BlankLineCuts(cells);
+		}
 		std::vector<std::vector<string>> band(cuts.size() + 1, std::vector<string>(columns));
 		for (size_t c = 0; c < columns; c++) {
 			for (auto &line : cells[c]) {
@@ -905,31 +990,6 @@ static std::vector<std::vector<string>> ReconstructWhitespaceGrid(const std::vec
 	}
 	return grid;
 }
-
-// Sizes measured on the words of a page or of one table.
-struct TextMetrics {
-	double line_height = 0.0;
-	double character_width = 0.0;
-
-	explicit TextMetrics(const std::vector<PdfWord> &words) {
-		std::vector<double> heights;
-		for (auto &word : words) {
-			if (word.yMax > word.yMin) {
-				heights.push_back(word.yMax - word.yMin);
-			}
-		}
-		line_height = Median(std::move(heights));
-		line_height = line_height > 0 ? line_height : 10.0;
-		character_width = MedianCharacterWidth(words);
-		character_width = character_width > 0 ? character_width : 0.5 * line_height;
-	}
-	double CellGap() const {
-		return CELL_GAP_IN_CHARACTERS * character_width;
-	}
-	double EdgeTolerance() const {
-		return 1.5 * character_width;
-	}
-};
 
 // A label of two lines often stands beside values centred between them. Join it to one
 // word in the row of its values.
