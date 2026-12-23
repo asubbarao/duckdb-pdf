@@ -45,7 +45,7 @@ names and field types, and execution checks which fields apply to the mode.
 | `pdf_stamp` | Scalar | Watermark or Bates numbering. |
 | `pdf_fill_form` | Scalar | Fill form fields, and optionally flatten them. |
 | `pdf_rewrite` | Scalar | Compress, repair, encrypt or decrypt. |
-| `pdf_redact` | Table | Raster redaction with constant boxes and named options. |
+| `pdf_redact` | Table | Redaction with constant boxes and named options: removes the text, or makes the page a picture. |
 | `pdf_redact_lateral` | In-out table | Raster redaction with per-row inputs. |
 | `pdf_sign` | Table | Apply a detached CMS signature. |
 | `write_pdf` | Scalar | Native text-to-PDF writer. |
@@ -315,14 +315,19 @@ Compression is structural, without image downsampling. Encryption uses AES-256.
 Repair accepts an optional password. Watermark opacity defaults to 0.30 and must
 be in (0, 1]. Bates identifiers use a prefix and at least six decimal digits.
 
-`pdf_redact(input, output, boxes, dpi := 200, password := '')` accepts a list of
-`{page, x, y, w, h}` boxes in original PDF user-space points with a bottom-left
-origin. This differs from word-reader coordinates. It replaces affected pages
-with raster content and removes their underlying text; any redaction also drops
-forms, annotations, attachments, encryption and document metadata. It is not a
-content-stream redaction/sanitization engine. `pdf_redact_lateral` supports
-per-row inputs with fixed dpi 200 and empty password. Both return per-page rows.
-Their columns are `page INTEGER, redacted BOOLEAN, boxes_applied INTEGER`.
+`pdf_redact(input, output, boxes, dpi := 200, password := '', method := 'image')`
+accepts a list of `{page, x, y, w, h}` boxes in original PDF user-space points with a
+bottom-left origin. This differs from word-reader coordinates. With `method := 'image'`
+every page with a box becomes a picture with the boxes painted black. With
+`method := 'text'` the glyphs under the boxes are taken out of the page, and the rest
+stays sharp and searchable. The written page is read back to check that nothing is left
+under a box and that no other glyph moved. A page where that fails, or that has a
+picture, a drawing or hidden text under or beside the box, becomes a picture after
+all; the `method` column says which. The gap keeps the width of the words taken out.
+Any redaction also drops forms, annotations, attachments, encryption and document
+metadata. `pdf_redact_lateral` supports per-row inputs with fixed dpi 200, method
+`image` and empty password. Both return per-page rows. Their columns are `page
+INTEGER, redacted BOOLEAN, boxes_applied INTEGER, method VARCHAR`.
 
 `pdf_sign(input, output, certificate, key, ...)` uses PEM files and supports
 `key_password, reason, location, signer_name, field_name, password`. Existing
@@ -586,7 +591,7 @@ WebAssembly, mingw/rtools and Windows ARM64 are not supported targets.
 This extension provides deterministic extraction, rendering, OCR and document
 operations. It does not provide ML layout understanding, reliable merged-cell or
 complex borderless-table reconstruction, PDF/A conformance validation, or
-content-stream redaction. PDF/A metadata detection is not validation.
+redaction inside pictures. PDF/A metadata detection is not validation.
 
 GPL-2.0-or-later. Distribution of binaries linked with Poppler must provide the
 corresponding source. See [LICENSE](LICENSE).

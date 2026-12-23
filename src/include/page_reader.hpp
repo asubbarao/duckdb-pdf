@@ -36,8 +36,8 @@ struct Word {
 	int rotation = 0;      // quarter turns clockwise, 0 for upright text
 	FontStyle style;
 	bool has_space_after = true; // Poppler's guess from the distance to the next word
+	int drawn_at = -1;           // where in the page's content the word starts
 	// Whether the page draws a space character right before or after the word.
-	int drawn_at = -1; // where in the page's content the word starts
 	bool space_drawn_before = false;
 	bool space_drawn_after = false;
 };

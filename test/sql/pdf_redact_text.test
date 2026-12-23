@@ -1,0 +1,71 @@
+# name: test/sql/pdf_redact_text.test
+# description: pdf_redact(method := 'text') takes glyphs out of the page and leaves the rest (test/data/gen_redact_text.py)
+# group: [sql]
+
+require pdf
+
+# Every word to take out begins with ZQ. They are drawn with all four text operators, in a
+# form, and under words for screen readers; on page 2 over a picture.
+statement ok
+SET VARIABLE boxes = (
+  SELECT list({'page': page, 'x': x0, 'y': page_height - y1, 'w': x1 - x0, 'h': y1 - y0})
+  FROM read_pdf_words('test/data/redact_text.pdf', auto_ocr := false)
+  WHERE starts_with(word, 'ZQ'));
+
+# What is under the box on page 2 is not only text, so that page becomes a picture.
+query IIII
+FROM pdf_redact('test/data/redact_text.pdf', '{TEST_DIR}/redact_text.pdf', getvariable('boxes'), method := 'text');
+----
+1	true	6	text
+2	true	1	image
+
+query IT
+SELECT page, word FROM read_pdf_words('{TEST_DIR}/redact_text.pdf', auto_ocr := false) WHERE contains(word, 'ZQ');
+----
+
+# Everything else is still text, in its place.
+query I
+SELECT string_agg(word, ' ' ORDER BY round(y0), x0)
+FROM read_pdf_words('{TEST_DIR}/redact_text.pdf', auto_ocr := false);
+----
+Name staysKerned stays Next line stays Spaced stays kept words Formed stays
+
+query I
+SELECT count(*)
+FROM read_pdf_words('test/data/redact_text.pdf', auto_ocr := false) AS before
+LEFT JOIN read_pdf_words('{TEST_DIR}/redact_text.pdf', auto_ocr := false) AS after
+  ON before.word = after.word AND abs(before.x0 - after.x0) < 0.1 AND abs(before.y0 - after.y0) < 0.1
+WHERE before.page = 1 AND NOT starts_with(before.word, 'ZQ') AND after.word IS NULL;
+----
+0
+
+# The default stays the picture, for every page with a box.
+query IIII
+FROM pdf_redact('test/data/redact_text.pdf', '{TEST_DIR}/redact_text_image.pdf', getvariable('boxes'));
+----
+1	true	6	image
+2	true	1	image
+
+# Annotations and forms go, as with the picture: their values repeat what the page shows.
+query II
+SELECT redacted, method
+FROM pdf_redact('test/data/redact_form_secret.pdf', '{TEST_DIR}/redact_form.pdf',
+                [{'page': 1, 'x': 10.0, 'y': 10.0, 'w': 30.0, 'h': 10.0}], method := 'text')
+WHERE page = 1;
+----
+true	text
+
+query I
+SELECT contains(content::VARCHAR, 'AcroForm') FROM read_blob('{TEST_DIR}/redact_form.pdf');
+----
+false
+
+statement error
+FROM pdf_redact('test/data/redact_text.pdf', '{TEST_DIR}/x.pdf', getvariable('boxes'), method := 'blur');
+----
+method must be 'image' or 'text' (got 'blur')
+
+statement error
+FROM pdf_redact('test/data/redact_text.pdf', '{TEST_DIR}/x.pdf', [{'page': 1, 'x': 900.0, 'y': 10.0, 'w': 5.0, 'h': 5.0}], method := 'text');
+----
+box does not intersect page CropBox

@@ -29,8 +29,8 @@ struct LayoutWord {
 	double font_size = 0.0; // 0 when unknown (OCR); only used to spot display type
 	// poppler text_box::rotation(): quarter turns, 0 for upright text. OCR words are 0.
 	int rotation = 0;
-	// Whether the page draws a space character right before or after the word.
 	int drawn_at = -1; // where in the page's content the word starts; -1 when unknown (OCR)
+	// Whether the page draws a space character right before or after the word.
 	bool space_drawn_before = false;
 	bool space_drawn_after = false;
 	// The box of a whole table instead of a word. It has no part in finding the columns,

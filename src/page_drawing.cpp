@@ -1,0 +1,206 @@
+// What a page draws and where, through Poppler's private API (C++20 TU).
+//
+// MUST NOT include duckdb.hpp, for the reason given in poppler_private_ops.cpp.
+
+#include "page_drawing.hpp"
+
+#include "GfxFont.h"
+#include "GfxState.h"
+#include "Object.h"
+#include "OutputDev.h"
+#include "PDFDoc.h"
+#include "Stream.h"
+#include "goo/GooString.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <initializer_list>
+#include <limits>
+#include <optional>
+#include <utility>
+
+namespace duckdb {
+namespace pdf_page {
+
+namespace {
+
+// Letters reach about this far above and below the line they stand on, in font sizes.
+// What a font declares can be twice as much, or nothing.
+constexpr double GLYPH_ASCENT = 0.75;
+constexpr double GLYPH_DESCENT = 0.22;
+
+using Matrix6 = std::array<double, 6>;
+
+std::pair<double, double> Apply(const Matrix6 &m, double x, double y) {
+	return {m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]};
+}
+
+std::optional<Matrix6> Inverse(const Matrix6 &m) {
+	const double determinant = m[0] * m[3] - m[1] * m[2];
+	if (!std::isfinite(determinant) || std::fabs(determinant) < 1e-12) {
+		return std::nullopt;
+	}
+	return Matrix6 {m[3] / determinant,
+	                -m[1] / determinant,
+	                -m[2] / determinant,
+	                m[0] / determinant,
+	                (m[2] * m[5] - m[3] * m[4]) / determinant,
+	                (m[1] * m[4] - m[0] * m[5]) / determinant};
+}
+
+class DrawingOutput : public OutputDev {
+public:
+	bool upsideDown() override {
+		return true;
+	}
+	bool useDrawChar() override {
+		return true;
+	}
+	bool interpretType3Chars() override {
+		return false;
+	}
+
+	void startPage(int, GfxState *state, XRef *) override {
+		const auto &ctm = state->getCTM();
+		to_page = Inverse({ctm[0], ctm[1], ctm[2], ctm[3], ctm[4], ctm[5]});
+	}
+
+	void beginString(GfxState *, const GooString *text) override {
+		drawing.strings.emplace_back();
+		drawing.strings.back().bytes = text->toStr();
+		glyph_bytes = 0;
+		is_horizontal = true;
+	}
+	void drawChar(GfxState *state, double x, double y, double dx, double dy, double, double, CharCode, int bytes,
+	              const Unicode *, int) override {
+		if (drawing.strings.empty()) {
+			return;
+		}
+		DrawnGlyph glyph;
+		glyph.bytes = bytes;
+		glyph_bytes += static_cast<size_t>(bytes);
+		// Back from the user space to the text space the TJ numbers move in.
+		const auto &m = state->getTextMat();
+		const auto to_text = Inverse({m[0], m[1], m[2], m[3], 0.0, 0.0});
+		const double unit = state->getFontSize() * state->getHorizScaling();
+		if (!to_text || !(std::fabs(unit) > 1e-9) || state->getFont()->getWMode() != 0) {
+			is_horizontal = false;
+			return;
+		}
+		glyph.advance = -1000.0 * Apply(*to_text, dx, dy).first / unit;
+		double up_x, up_y, down_x, down_y;
+		state->textTransformDelta(0.0, GLYPH_ASCENT * state->getFontSize(), &up_x, &up_y);
+		state->textTransformDelta(0.0, -GLYPH_DESCENT * state->getFontSize(), &down_x, &down_y);
+		glyph.area = AreaOf(*state, {{x + up_x, y + up_y},
+		                             {x + down_x, y + down_y},
+		                             {x + dx + up_x, y + dy + up_y},
+		                             {x + dx + down_x, y + dy + down_y}});
+		drawing.strings.back().glyphs.push_back(glyph);
+	}
+	void endString(GfxState *) override {
+		auto &string = drawing.strings.back();
+		string.is_complete = is_horizontal && glyph_bytes == string.bytes.size();
+	}
+
+	void stroke(GfxState *state) override {
+		AddPath(*state);
+	}
+	void fill(GfxState *state) override {
+		AddPath(*state);
+	}
+	void eoFill(GfxState *state) override {
+		AddPath(*state);
+	}
+	void drawImageMask(GfxState *state, Object *, Stream *, int, int, bool, bool, bool) override {
+		AddImage(*state);
+	}
+	void setSoftMaskFromImageMask(GfxState *state, Object *, Stream *, int, int, bool, bool, double *) override {
+		AddImage(*state);
+	}
+	void drawImage(GfxState *state, Object *, Stream *, int, int, GfxImageColorMap *, bool, const int *,
+	               bool) override {
+		AddImage(*state);
+	}
+	void drawMaskedImage(GfxState *state, Object *, Stream *, int, int, GfxImageColorMap *, bool, Stream *, int, int,
+	                     bool, bool) override {
+		AddImage(*state);
+	}
+	void drawSoftMaskedImage(GfxState *state, Object *, Stream *, int, int, GfxImageColorMap *, bool, Stream *, int,
+	                         int, GfxImageColorMap *, bool) override {
+		AddImage(*state);
+	}
+
+	PageDrawing drawing;
+
+private:
+	std::optional<Matrix6> to_page; // from the coordinates Poppler displays the page in
+	size_t glyph_bytes = 0;
+	bool is_horizontal = true;
+
+	void Extend(Area &area, const GfxState &state, double x, double y) const {
+		double display_x, display_y;
+		state.transform(x, y, &display_x, &display_y);
+		const auto point = to_page ? Apply(*to_page, display_x, display_y) : std::make_pair(display_x, display_y);
+		area.x0 = std::min(area.x0, point.first);
+		area.x1 = std::max(area.x1, point.first);
+		area.y0 = std::min(area.y0, point.second);
+		area.y1 = std::max(area.y1, point.second);
+	}
+	static Area Nothing() {
+		constexpr double FAR = std::numeric_limits<double>::max();
+		return {FAR, FAR, -FAR, -FAR};
+	}
+	Area AreaOf(const GfxState &state, std::initializer_list<std::pair<double, double>> points) const {
+		Area area = Nothing();
+		for (const auto &point : points) {
+			Extend(area, state, point.first, point.second);
+		}
+		return area;
+	}
+	void AddImage(const GfxState &state) {
+		drawing.shapes.push_back({AreaOf(state, {{0, 0}, {0, 1}, {1, 0}, {1, 1}}), false});
+	}
+	void AddPath(const GfxState &state) {
+		const GfxPath *path = state.getPath();
+		DrawnShape shape;
+		shape.area = Nothing();
+		shape.is_simple = path->getNumSubpaths() == 1 && path->getSubpath(0)->getNumPoints() <= 5;
+		for (int i = 0; i < path->getNumSubpaths(); i++) {
+			const GfxSubpath *part = path->getSubpath(i);
+			for (int j = 0; j < part->getNumPoints(); j++) {
+				Extend(shape.area, state, part->getX(j), part->getY(j));
+				shape.is_simple = shape.is_simple && !part->getCurve(j);
+			}
+		}
+		if (path->getNumSubpaths() > 0) {
+			drawing.shapes.push_back(shape);
+		}
+	}
+};
+
+std::optional<GooString> OptionalPassword(const std::string &password) {
+	return password.empty() ? std::optional<GooString>() : std::optional<GooString>(GooString(password));
+}
+
+} // namespace
+
+std::vector<PageDrawing> ReadPageDrawings(const std::string &pdf_bytes, const std::string &password,
+                                          const std::vector<int> &pages) {
+	PDFDoc doc(new MemStream(pdf_bytes.data(), 0, static_cast<Goffset>(pdf_bytes.size()), Object::null()),
+	           OptionalPassword(password), OptionalPassword(password));
+	std::vector<PageDrawing> drawings;
+	for (const int page : pages) {
+		DrawingOutput output;
+		if (doc.isOk()) {
+			doc.displayPageSlice(
+			    &output, page + 1, 72, 72, /*rotate=*/0, /*useMediaBox=*/true, /*crop=*/false, /*printing=*/false, -1,
+			    -1, -1, -1, nullptr, nullptr, [](Annot *, void *) { return false; }, nullptr);
+		}
+		drawings.push_back(std::move(output.drawing));
+	}
+	return drawings;
+}
+
+} // namespace pdf_page
+} // namespace duckdb

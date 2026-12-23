@@ -251,7 +251,26 @@ struct RedactGeometry {
 };
 std::vector<RedactGeometry> ReadRedactGeometry(const std::string &input, const std::string &password);
 
-// One output page for pdf_redact. When `redacted` is true, the page is REPLACED
+// A string a page draws, split into its glyphs, for taking some of them out.
+struct RedactedGlyph {
+	size_t bytes = 0;
+	double advance = 0.0; // the number that moves as far in a TJ array
+	bool is_removed = false;
+};
+struct RedactedString {
+	std::string bytes;
+	std::vector<RedactedGlyph> glyphs;
+};
+
+// A black box, in the page's own coordinates.
+struct RedactBar {
+	double x = 0, y = 0, w = 0, h = 0;
+};
+
+enum class RedactMethod { IMAGE, TEXT };
+
+// One output page for pdf_redact. With RedactMethod::TEXT the page stays as it is, less
+// the removed glyphs of `strings`, and `bars` are painted over it. With IMAGE, the page is REPLACED
 // by an image-only page whose sole content is a single DeviceRGB image XObject
 // (8 bits/component) drawn to fill a MediaBox of `media_w` x `media_h` points —
 // there is no text object left on the page, so text under the redaction boxes
@@ -261,11 +280,14 @@ std::vector<RedactGeometry> ReadRedactGeometry(const std::string &input, const s
 // metadata and interactive annotations are removed when any page is redacted.
 struct RebuiltPage {
 	bool redacted = false;
-	int width = 0;      // raster pixel width  (redacted pages only)
-	int height = 0;     // raster pixel height (redacted pages only)
-	double media_w = 0; // target MediaBox width in points  (redacted pages only)
-	double media_h = 0; // target MediaBox height in points (redacted pages only)
-	std::string rgb;    // width*height*3 packed RGB bytes  (redacted pages only)
+	RedactMethod method = RedactMethod::IMAGE;
+	std::vector<RedactedString> strings; // every string of the page, in drawing order (TEXT only)
+	std::vector<RedactBar> bars;         // (TEXT only)
+	int width = 0;                       // raster pixel width  (redacted pages only)
+	int height = 0;                      // raster pixel height (redacted pages only)
+	double media_w = 0;                  // target MediaBox width in points  (redacted pages only)
+	double media_h = 0;                  // target MediaBox height in points (redacted pages only)
+	std::string rgb;                     // width*height*3 packed RGB bytes  (redacted pages only)
 };
 
 // Compose `output` from `input`: every page flagged `redacted` in `pages` has its
@@ -274,9 +296,14 @@ struct RebuiltPage {
 // A fresh catalog omits document metadata, forms, annotations, and attachments. `pages.size()` MUST equal the input's
 // page count (the caller enforces this). `password` may be empty (unencrypted / owner-open). The caller validates paths
 // and that input != output; a bad password or unreadable file surfaces via the error contract (thrown std::exception).
-// Runs under QpdfMutex.
-void RebuildPagesAsImages(const std::string &input, const std::string &output, const std::vector<RebuiltPage> &pages,
-                          const std::string &password);
+// When a page cannot be redacted with TEXT, nothing is written, and all such pages are
+// returned with the reason. Runs under QpdfMutex.
+struct PageFailure {
+	size_t page = 0; // from 0
+	std::string reason;
+};
+std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std::string &output,
+                                            const std::vector<RebuiltPage> &pages, const std::string &password);
 
 //===--------------------------------------------------------------------===//
 // Structure / encryption / repair / JSON — high-value qpdf inspection surface

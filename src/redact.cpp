@@ -2,27 +2,33 @@
 #include "pdf_input.hpp"
 #include "pdf_options.hpp"
 #include "pdf_output.hpp"
+#include "redact_text.hpp"
 #include "registry.hpp"
 
 namespace duckdb {
 namespace pdf {
 
 //===--------------------------------------------------------------------===//
-// pdf_redact(input, output, redactions[, dpi := 200, password := '...'])
-//   -> TABLE(page INTEGER, redacted BOOLEAN, boxes_applied INTEGER)
+// pdf_redact(input, output, redactions[, dpi := 200, password := '...', method := 'image'])
+//   -> TABLE(page INTEGER, redacted BOOLEAN, boxes_applied INTEGER, method VARCHAR)
 //
-// TRUE (raster) redaction — the redacted text is removed, not merely hidden
-// behind a drawn rectangle. `redactions` is a LIST(STRUCT(page INTEGER,
-// x DOUBLE, y DOUBLE, w DOUBLE, h DOUBLE)) in PDF POINTS with the ORIGIN at the
-// page's BOTTOM-LEFT (standard PDF user space): (x, y) is the lower-left corner
-// of the box, w/h its width/height. `page` is 1-based.
+// The redacted text is removed, not merely hidden behind a drawn rectangle.
+// `redactions` is a LIST(STRUCT(page INTEGER, x DOUBLE, y DOUBLE, w DOUBLE,
+// h DOUBLE)) in PDF POINTS with the ORIGIN at the page's BOTTOM-LEFT (standard
+// PDF user space): (x, y) is the lower-left corner of the box, w/h its
+// width/height. `page` is 1-based.
 //
-// Every page carrying at least one box is re-rendered to an RGB raster (poppler,
-// the same renderer read_pdf/pdf_render use), the boxes are painted solid black
-// in the raster, and the page is rebuilt (qpdf side) as an image-only page whose
-// only content is that raster. The whole page becomes an image, so NO text from
-// a redacted page is extractable afterwards. Pages with no boxes are copied
-// through untouched and keep their live text.
+// method := 'image' re-renders every page with a box to an RGB raster (poppler,
+// the same renderer read_pdf/pdf_render use), paints the boxes solid black in it,
+// and rebuilds the page (qpdf side) as that picture. NO text of such a page is
+// extractable afterwards.
+//
+// method := 'text' takes the glyphs under the boxes out of the page's content and
+// leaves the rest of the page as it is. The written page is read back: if a glyph is
+// still under a box, or another one moved, or if anything but text is under a box, the
+// page becomes a picture after all. The `method` column says what was done.
+//
+// Pages with no boxes are copied through and keep their live text.
 //
 // Two separately-named entry points (read_lines / read_lines_lateral pattern):
 //   - pdf_redact          classic table function; bind-time constant args;
@@ -43,6 +49,7 @@ struct PdfRedactBindData : public TableFunctionData {
 	string output;
 	string password;
 	int32_t dpi = 200;
+	pdf_qpdf::RedactMethod method = pdf_qpdf::RedactMethod::IMAGE;
 	vector<RedactBox> boxes;
 };
 
@@ -137,14 +144,20 @@ static unique_ptr<FunctionData> PdfRedactBind(ClientContext &context, TableFunct
 			result->dpi = IntegerValue::Get(kv.second.DefaultCastAs(LogicalType::INTEGER));
 		} else if (key == "password") {
 			result->password = StringValue::Get(kv.second);
+		} else if (key == "method") {
+			const auto method = StringUtil::Lower(StringValue::Get(kv.second));
+			if (method != "image" && method != "text") {
+				throw InvalidInputException("pdf_redact: method must be 'image' or 'text' (got '%s')", method);
+			}
+			result->method = method == "text" ? pdf_qpdf::RedactMethod::TEXT : pdf_qpdf::RedactMethod::IMAGE;
 		}
 	}
 	if (result->dpi < 1 || result->dpi > 2400) {
 		throw InvalidInputException("pdf_redact: dpi must be between 1 and 2400 (got %d)", result->dpi);
 	}
 
-	return_types = {LogicalType::INTEGER, LogicalType::BOOLEAN, LogicalType::INTEGER};
-	names = {"page", "redacted", "boxes_applied"};
+	return_types = {LogicalType::INTEGER, LogicalType::BOOLEAN, LogicalType::INTEGER, LogicalType::VARCHAR};
+	names = {"page", "redacted", "boxes_applied", "method"};
 	return std::move(result);
 }
 
@@ -296,11 +309,70 @@ static pdf_qpdf::RebuiltPage RenderRedactedPage(poppler::document &doc, int page
 	return out;
 }
 
+// The boxes of one page.
+struct PageBoxes {
+	vector<const RedactBox *> boxes;
+	std::vector<pdf_qpdf::RedactBar> bars; // the same, for the content of the page
+};
+
+static std::vector<pdf_page::PageDrawing> DrawingsOf(const string &pdf, const string &password,
+                                                     const std::vector<int> &pages) {
+	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	return pdf_page::ReadPageDrawings(pdf, password, pages);
+}
+
+// Plans the pages with boxes as text redactions. A page this cannot do stays an image.
+static std::map<int, TextRedaction> PlanTextRedactions(const string &pdf, const string &password,
+                                                       const std::vector<PageBoxes> &pages,
+                                                       const std::vector<pdf_qpdf::RedactGeometry> &geometry) {
+	std::vector<int> wanted;
+	for (idx_t p = 0; p < pages.size(); p++) {
+		// A box beside the page is an error, which the image method reports.
+		const auto &crop = geometry[p];
+		const bool on_page =
+		    std::all_of(pages[p].bars.begin(), pages[p].bars.end(), [&](const pdf_qpdf::RedactBar &bar) {
+			    return bar.x < crop.x1 && bar.x + bar.w > crop.x0 && bar.y < crop.y1 && bar.y + bar.h > crop.y0;
+		    });
+		if (!pages[p].bars.empty() && on_page) {
+			wanted.push_back(static_cast<int>(p));
+		}
+	}
+	std::map<int, TextRedaction> plans;
+	const auto drawings = DrawingsOf(pdf, password, wanted);
+	for (idx_t i = 0; i < wanted.size(); i++) {
+		auto plan = PlanTextRedaction(drawings[i], pages[wanted[i]].bars);
+		if (plan.obstacle.empty()) {
+			plans.emplace(wanted[i], std::move(plan));
+		}
+	}
+	return plans;
+}
+
+// The planned pages that still show what they should not, or lost what they should show.
+static std::vector<int> BrokenTextRedactions(ClientContext &context, const string &output_path,
+                                             const std::map<int, TextRedaction> &plans,
+                                             const std::vector<PageBoxes> &pages) {
+	std::vector<int> planned;
+	for (const auto &plan : plans) {
+		planned.push_back(plan.first);
+	}
+	string written;
+	ReadAllBytes(context, output_path, written);
+	const auto drawings = DrawingsOf(written, "", planned);
+	std::vector<int> broken;
+	for (idx_t i = 0; i < planned.size(); i++) {
+		if (!TextRedactionHolds(plans.at(planned[i]), drawings[i], pages[planned[i]].bars)) {
+			broken.push_back(planned[i]);
+		}
+	}
+	return broken;
+}
+
 // Shared redaction core used by both pdf_redact (constant-arg scan) and
 // pdf_redact_lateral (per-row in-out). Appends one result row per output page.
 static void PdfRedactExecuteFile(ClientContext &context, const string &input_path, const string &output_path,
-                                 const string &password, int32_t dpi, const vector<RedactBox> &boxes,
-                                 std::vector<std::vector<Value>> &rows) {
+                                 const string &password, int32_t dpi, pdf_qpdf::RedactMethod method,
+                                 const vector<RedactBox> &boxes, std::vector<std::vector<Value>> &rows) {
 	PdfCheckAccess(context, input_path);
 	PdfCheckAccess(context, output_path);
 	PdfOpsCheckInputExists("pdf_redact", input_path);
@@ -314,43 +386,66 @@ static void PdfRedactExecuteFile(ClientContext &context, const string &input_pat
 	auto doc = LoadDoc("pdf_redact", bytes, password, input_path);
 	const int page_count = doc->pages();
 
+	std::vector<PageBoxes> page_boxes(static_cast<size_t>(page_count));
 	for (auto &box : boxes) {
 		if (box.page > page_count) {
 			throw InvalidInputException("pdf_redact: redaction page %d is out of range (document has %d page%s)",
 			                            box.page, page_count, page_count == 1 ? "" : "s");
 		}
+		page_boxes[box.page - 1].boxes.push_back(&box);
+		page_boxes[box.page - 1].bars.push_back({box.x, box.y, box.w, box.h});
 	}
 
 	auto geometry = pdf_qpdf::ReadRedactGeometry(input_path, password);
 	if (geometry.size() != static_cast<size_t>(page_count))
 		throw InvalidInputException("pdf_redact: geometry page count mismatch");
-	std::vector<pdf_qpdf::RebuiltPage> rebuilt(static_cast<size_t>(page_count));
-	std::vector<int> box_counts(static_cast<size_t>(page_count), 0);
-	for (int p = 1; p <= page_count; p++) {
-		vector<const RedactBox *> page_boxes;
-		for (auto &box : boxes) {
-			if (box.page == p) {
-				page_boxes.push_back(&box);
-			}
-		}
-		if (page_boxes.empty()) {
-			rebuilt[p - 1].redacted = false;
-			continue;
-		}
-		rebuilt[p - 1] = RenderRedactedPage(*doc, p - 1, dpi, page_boxes, geometry[p - 1]);
-		box_counts[p - 1] = static_cast<int>(page_boxes.size());
-	}
 
+	std::map<int, TextRedaction> plans;
+	if (method == pdf_qpdf::RedactMethod::TEXT) {
+		plans = PlanTextRedactions(bytes, password, page_boxes, geometry);
+	}
+	std::vector<pdf_qpdf::RebuiltPage> rebuilt(static_cast<size_t>(page_count));
 	try {
 		AtomicPdfOutput staged(output_path);
-		pdf_qpdf::RebuildPagesAsImages(input_path, staged.TempPath(), rebuilt, password);
+		// Each round turns the pages that failed as text into images, so it ends.
+		for (bool is_done = false; !is_done;) {
+			for (int p = 0; p < page_count; p++) {
+				if (page_boxes[p].boxes.empty() || !rebuilt[p].rgb.empty()) {
+					continue;
+				}
+				auto plan = plans.find(p);
+				if (plan == plans.end()) {
+					rebuilt[p] = RenderRedactedPage(*doc, p, dpi, page_boxes[p].boxes, geometry[p]);
+				} else {
+					rebuilt[p].redacted = true;
+					rebuilt[p].method = pdf_qpdf::RedactMethod::TEXT;
+					rebuilt[p].strings = plan->second.strings;
+					rebuilt[p].bars = page_boxes[p].bars;
+				}
+			}
+			const auto failures = pdf_qpdf::WriteRedactedPages(input_path, staged.TempPath(), rebuilt, password);
+			for (const auto &failure : failures) {
+				plans.erase(static_cast<int>(failure.page));
+			}
+			is_done = failures.empty();
+			if (is_done) {
+				for (const int page : BrokenTextRedactions(context, staged.TempPath(), plans, page_boxes)) {
+					plans.erase(page);
+					is_done = false;
+				}
+			}
+		}
 		staged.Commit();
 	} catch (const std::exception &e) {
 		throw InvalidInputException("pdf_redact: %s", string(e.what()));
 	}
 
-	for (int p = 1; p <= page_count; p++) {
-		rows.push_back({Value::INTEGER(p), Value::BOOLEAN(rebuilt[p - 1].redacted), Value::INTEGER(box_counts[p - 1])});
+	for (int p = 0; p < page_count; p++) {
+		const auto &page = rebuilt[p];
+		rows.push_back({Value::INTEGER(p + 1), Value::BOOLEAN(page.redacted),
+		                Value::INTEGER(static_cast<int32_t>(page_boxes[p].boxes.size())),
+		                page.redacted ? Value(page.method == pdf_qpdf::RedactMethod::TEXT ? "text" : "image")
+		                              : Value(LogicalType::VARCHAR)});
 	}
 }
 
@@ -358,7 +453,8 @@ static void PdfRedactScan(ClientContext &context, TableFunctionInput &data_p, Da
 	auto &bind = data_p.bind_data->Cast<PdfRedactBindData>();
 	auto &st = data_p.global_state->Cast<PdfRedactState>();
 	if (!st.executed) {
-		PdfRedactExecuteFile(context, bind.input, bind.output, bind.password, bind.dpi, bind.boxes, st.rows);
+		PdfRedactExecuteFile(context, bind.input, bind.output, bind.password, bind.dpi, bind.method, bind.boxes,
+		                     st.rows);
 		st.executed = true;
 	}
 	idx_t count = 0;
@@ -381,8 +477,8 @@ static void PdfRedactScan(ClientContext &context, TableFunctionInput &data_p, Da
 
 static unique_ptr<FunctionData> PdfRedactLateralBind(ClientContext &, TableFunctionBindInput &,
                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return_types = {LogicalType::INTEGER, LogicalType::BOOLEAN, LogicalType::INTEGER};
-	names = {"page", "redacted", "boxes_applied"};
+	return_types = {LogicalType::INTEGER, LogicalType::BOOLEAN, LogicalType::INTEGER, LogicalType::VARCHAR};
+	names = {"page", "redacted", "boxes_applied", "method"};
 	return make_uniq<PdfRedactLateralBindData>();
 }
 
@@ -438,8 +534,8 @@ static OperatorResultType PdfRedactLateralInOut(ExecutionContext &context, Table
 
 			state.page_rows.clear();
 			// Lateral: fixed defaults (dpi=200, password='').
-			PdfRedactExecuteFile(context.client, input_path, output_path, /*password=*/"", /*dpi=*/200, boxes,
-			                     state.page_rows);
+			PdfRedactExecuteFile(context.client, input_path, output_path, /*password=*/"", /*dpi=*/200,
+			                     pdf_qpdf::RedactMethod::IMAGE, boxes, state.page_rows);
 			state.row_active = true;
 			state.emit_idx = 0;
 		}
@@ -503,6 +599,7 @@ void RegisterRedact(PdfRegistry &registry) {
 	                         PdfRedactScan, PdfRedactBind, PdfRedactInit);
 	AddNamedParameter(pdf_redact, "dpi", LogicalType::INTEGER);
 	AddNamedParameter(pdf_redact, "password", LogicalType::VARCHAR);
+	AddNamedParameter(pdf_redact, "method", LogicalType::VARCHAR);
 	registry.RegisterFunction(pdf_redact);
 
 	TableFunction pdf_redact_lateral("pdf_redact_lateral",
