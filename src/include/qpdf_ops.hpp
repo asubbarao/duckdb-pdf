@@ -9,8 +9,9 @@
 // archive AND implicitly-inline definitions in a C++17 TU — `ld` then fails
 // with "multiple definition of duckdb::FileFlags::FILE_FLAGS_READ".
 //
-// The fix: qpdf_ops.cpp is the ONLY C++17 TU (pinned in CMakeLists.txt) and
-// includes qpdf + the standard library ONLY — no duckdb headers, no poppler.
+// The fix: qpdf_ops.cpp and qpdf_forms.cpp are the C++17 TUs (pinned in
+// CMakeLists.txt) and include qpdf + the standard library ONLY — no duckdb
+// headers, no poppler.
 // This header is the boundary: plain std types in, plain std types out, no
 // qpdf types, no duckdb types. The callers compile at DuckDB's own
 // standard and never see a qpdf header.
@@ -96,6 +97,17 @@ struct FormField {
 	bool is_required = false;
 };
 std::vector<FormField> ReadFormFields(const std::string &pdf_bytes);
+
+// A value for a form field, as text: a state name, true or false for check boxes and radio groups. Empty clears it.
+struct FormValue {
+	std::string name; // fully qualified
+	std::string text; // UTF-8
+};
+
+// Writes a copy of `input` with the fields set and drawn. `flatten` turns every field into page content.
+// Throws for unknown names and invalid values, listing the valid ones, and for signed documents.
+void FillForm(const std::string &input, const std::string &output, const std::vector<FormValue> &values, bool flatten,
+              const std::string &password);
 
 // One entry per page annotation. `subtype` is qpdf's raw name ('/Link', ...);
 // uri is populated for Link annotations with an /A /URI action.

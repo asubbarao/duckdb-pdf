@@ -1,0 +1,268 @@
+# name: test/sql/pdf_fill_form.test
+# description: pdf_fill_form writes text, check box, radio and choice values and draws them
+# group: [sql]
+
+require pdf
+
+# The blank form, in the order of the form itself: one row per field, also for radio groups and for a field
+# that shows on two pages.
+query IIIII
+SELECT page, field_name, field_type, value, is_required FROM pdf_objects('test/data/form.pdf', kind := 'form_fields');
+----
+1	applicant.name	text	NULL	true
+1	applicant.city	text	NULL	false
+1	notes	text	NULL	false
+1	code	text	NULL	false
+1	terms	button	Off	false
+1	color	button	Off	false
+1	size	button	NULL	false
+1	country	choice	NULL	false
+1	greeting	choice	NULL	false
+1	plan	choice	NULL	false
+1	newsletter	button	NULL	false
+1	serif	text	NULL	false
+1	reference	text	NULL	false
+1	sideways	text	NULL	false
+1	send	button	NULL	false
+1	signature	signature	NULL	false
+
+query I
+SELECT ends_with(pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/filled.pdf', MAP {
+    'applicant.name': 'Zoë Fröhlich – Dr.', 'applicant.city': 'Köln', 'notes': E'First line.\nSecond (line) \\ here.',
+    'code': 'AB12CD', 'terms': 'true', 'color': 'green', 'size': 'Large', 'country': 'Germany', 'greeting': 'Moin',
+    'plan': 'Plan F', 'newsletter': 'true', 'serif': 'Times', 'reference': 'REF-1', 'sideways': 'Turned'}), 'filled.pdf');
+----
+true
+
+query II
+SELECT field_name, value FROM pdf_objects('__TEST_DIR__/filled.pdf', kind := 'form_fields')
+WHERE value IS NOT NULL AND field_name <> 'notes';
+----
+applicant.name	Zoë Fröhlich – Dr.
+applicant.city	Köln
+code	AB12CD
+terms	Yes
+color	green
+size	Large
+country	DE
+greeting	Moin
+plan	Plan F
+newsletter	Yes
+serif	Times
+reference	REF-1
+sideways	Turned
+
+query I
+SELECT value = E'First line.\nSecond (line) \\ here.' FROM pdf_objects('__TEST_DIR__/filled.pdf', kind := 'form_fields')
+WHERE field_name = 'notes';
+----
+true
+
+# The values are drawn: the display name of a choice, both widgets of one field, letters at their comb positions,
+# the scrolled list box, right-aligned text, and the field's own font where that works.
+query I
+SELECT list_has_all(list(word), ['Zoë', 'Fröhlich', 'Köln', 'Second', '(line)', '\', 'Germany', 'Moin', 'F', 'Times', 'Turned'])
+FROM read_pdf_words('__TEST_DIR__/filled.pdf');
+----
+true
+
+query II
+SELECT page, round(y0) FROM read_pdf_words('__TEST_DIR__/filled.pdf', auto_ocr := false) WHERE word = 'REF-1' ORDER BY page;
+----
+1	513.0
+2	43.0
+
+query I
+SELECT x1 BETWEEN 316 AND 319 FROM read_pdf_words('__TEST_DIR__/filled.pdf') WHERE word = 'Köln';
+----
+true
+
+query II
+SELECT word, font_name FROM read_pdf_words('__TEST_DIR__/filled.pdf') WHERE word IN ('Times', 'Moin') ORDER BY word;
+----
+Moin	Helvetica
+Times	Times-Roman
+
+# Acrobat would show the old XFA copy of the form instead of the new values.
+query II
+SELECT contains(pdf_text('test/data/form.pdf', {format: 'json'}), '/XFA'),
+       contains(pdf_text('__TEST_DIR__/filled.pdf', {format: 'json'}), '/XFA');
+----
+true	false
+
+# A STRUCT carries typed values. NULL and false clear, and fields that are not named keep their value.
+statement ok
+SELECT pdf_fill_form('__TEST_DIR__/filled.pdf', '__TEST_DIR__/changed.pdf',
+                     {reference: 42, serif: DATE '2024-05-06', terms: false, color: NULL, country: NULL, plan: 'Plan A'});
+
+query II
+SELECT field_name, value FROM pdf_objects('__TEST_DIR__/changed.pdf', kind := 'form_fields')
+WHERE field_name IN ('reference', 'serif', 'terms', 'color', 'country', 'plan', 'code');
+----
+code	AB12CD
+terms	Off
+color	Off
+country	NULL
+plan	Plan A
+serif	2024-05-06
+reference	42
+
+query I
+SELECT list_contains(list(word), 'Germany') FROM read_pdf_words('__TEST_DIR__/changed.pdf', auto_ocr := false);
+----
+false
+
+# One file per row.
+query I
+SELECT count(pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/letter_' || i || '.pdf', {reference: 'R' || i})) FROM range(3) t(i);
+----
+3
+
+query I
+SELECT value FROM pdf_objects('__TEST_DIR__/letter_*.pdf', kind := 'form_fields') WHERE field_name = 'reference' ORDER BY value;
+----
+R0
+R1
+R2
+
+# Long text shrinks to stay inside its field, whether it wraps or not.
+statement ok
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/long.pdf',
+                     MAP {'notes': repeat('several words to wrap ', 40), 'applicant.city': repeat('narrow ', 14)});
+
+query IIIII
+SELECT word, count(*), min(x0) >= 120, max(x1) <= 320.5, max(y1) <= 190.5
+FROM read_pdf_words('__TEST_DIR__/long.pdf', auto_ocr := false) WHERE word IN ('wrap', 'narrow') GROUP BY word ORDER BY word;
+----
+narrow	14	true	true	true
+wrap	40	true	true	true
+
+# Flattened: the values are page text, the fields are gone, and links and comments stay.
+statement ok
+SELECT pdf_fill_form('__TEST_DIR__/filled.pdf', '__TEST_DIR__/flat.pdf', {reference: 'FINAL'}, {flatten: true});
+
+query I
+SELECT count(*) FROM pdf_objects('__TEST_DIR__/flat.pdf', kind := 'form_fields');
+----
+0
+
+query II
+SELECT subtype, coalesce(uri, contents) FROM pdf_objects('__TEST_DIR__/flat.pdf', kind := 'annotations') ORDER BY subtype;
+----
+Link	https://example.com/
+Text	Ask about this
+
+query II
+SELECT list_has_all(list(word), ['Zoë', 'Germany', 'FINAL']), count(*) FILTER (WHERE word = 'FINAL')
+FROM read_pdf_words('__TEST_DIR__/flat.pdf', auto_ocr := false);
+----
+true	2
+
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {reference: repeat('much too long ', 60)}, {flatten: true});
+----
+field 'reference' is too small to show its whole value on a flattened page
+
+# An encrypted form opens with its password and stays encrypted.
+statement ok
+SELECT pdf_rewrite('test/data/form.pdf', '__TEST_DIR__/locked.pdf', {mode: 'encrypt', password: 'pw'});
+
+statement ok
+SELECT pdf_fill_form('__TEST_DIR__/locked.pdf', '__TEST_DIR__/locked_filled.pdf', {reference: 'secret'}, {password: 'pw'});
+
+query I
+SELECT word FROM read_pdf_words('__TEST_DIR__/locked_filled.pdf', password := 'pw', auto_ocr := false) WHERE page = 2;
+----
+secret
+
+statement error
+SELECT pdf_fill_form('__TEST_DIR__/locked.pdf', '__TEST_DIR__/bad.pdf', {reference: 'x'});
+----
+invalid password
+
+# Errors name the valid choices.
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {nme: 'x'});
+----
+there is no field 'nme'; the fields are 'applicant.name', 'applicant.city', 'notes', 'code', 'terms', 'color'
+
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {color: 'purple'});
+----
+field 'color' cannot be 'purple'; valid values are 'red', 'green', 'blue', false
+
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {color: true});
+----
+field 'color' cannot be 'true'
+
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {terms: 'maybe'});
+----
+field 'terms' cannot be 'maybe'; valid values are 'Yes', true, false
+
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {country: 'France'});
+----
+field 'country' cannot be 'France'; valid values are 'United States', 'Germany', 'Canada'
+
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {code: '123456789'});
+----
+field 'code' holds at most 8 characters, but the value has 9
+
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {notes: 'Привет'});
+----
+field 'notes' cannot show the value character 1, 'П' (U+041F), is not in WinAnsiEncoding
+
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {send: 'x'});
+----
+field 'send' is a push button, which has no value
+
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {signature: 'x'});
+----
+field 'signature' is a signature field; sign it with pdf_sign
+
+statement error
+SELECT pdf_fill_form('test/data/signed.pdf', '__TEST_DIR__/bad.pdf', {x: 'x'});
+----
+the document is signed
+
+statement error
+SELECT pdf_fill_form('test/data/hello.pdf', '__TEST_DIR__/bad.pdf', {x: 'x'});
+----
+the document has no form fields
+
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', 'test/data/form.pdf', {notes: 'x'});
+----
+output path must differ from input path
+
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', 'notes');
+----
+fields must be a STRUCT or a MAP
+
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {notes: [1, 2]});
+----
+the value of field 'notes' must be text
+
+statement error
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {notes: 'x'}, {flat: true});
+----
+unknown option 'flat'
+
+query I
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/null.pdf', NULL::MAP(VARCHAR, VARCHAR)) IS NULL;
+----
+true
+
+# A failed call leaves no file behind.
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/bad.pdf*');
+----
+0

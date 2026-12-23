@@ -73,6 +73,13 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "Stamp a local PDF. STRUCT mode watermark requires text, optional opacity defaults to 0.30; mode bates requires "
      "prefix and start. Output is atomically published.",
      "SELECT pdf_stamp('document.pdf', 'marked.pdf', {mode: 'watermark', text: 'DRAFT'});"},
+    {"pdf_fill_form", "input,output,fields,options",
+     "Fill the form fields of a local PDF from a STRUCT or a MAP of field name to value, and draw the values so that "
+     "every viewer shows them. Check boxes take true, false or a state name; radio groups and choices take one of "
+     "their values; NULL clears a field. An unknown name or value raises an error that lists the valid ones. Optional "
+     "STRUCT: flatten (default false) turns the fields into page content, password opens an encrypted input. Values "
+     "print in WinAnsiEncoding (cp1252). List the fields with pdf_objects kind form_fields.",
+     "SELECT pdf_fill_form('form.pdf', 'filled.pdf', {name: 'Ada', subscribe: true});"},
     {"pdf_rewrite", "input,output,options",
      "Rewrite a local PDF. STRUCT mode is compress, repair, encrypt or decrypt. Encrypt/decrypt require password; "
      "encrypt optionally accepts owner_password. Repair optionally accepts password. Output is atomically published.",

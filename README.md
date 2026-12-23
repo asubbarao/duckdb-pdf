@@ -3,9 +3,9 @@
 **Everything PDF, in SQL.** A DuckDB community extension (`pdf`) that turns PDFs into tables and tables into PDFs: read text at every grain (page, line, word, layout element, retrieval chunk), inspect metadata / outlines / attachments / form fields / annotations / revisions / digital signatures, and do the everyday document operations people open Adobe Acrobat for — merge, split, rotate, compress, encrypt, decrypt, extract pages, write new PDFs. Built on [Poppler](https://poppler.freedesktop.org/) (parsing/rendering), [Tesseract](https://github.com/tesseract-ocr/tesseract) (OCR for scanned documents; on macOS, Apple Vision is a second OCR engine and also reads barcodes and QR codes), [qpdf](https://qpdf.sourceforge.io/) (document surgery), and [libharu](https://github.com/libharu/libharu) (native PDF writing) — in the DuckDB process. Office conversion through `to_pdf` uses installed Microsoft or Apple apps on macOS, with LibreOffice as a fallback.
 
 
-This branch consolidates the API into **20 canonical function families**.
+This branch consolidates the API into **21 canonical function families**.
 Two deprecated compatibility aliases, `read_pdf_elements` and `pdf_to_text`,
-remain for downstream migration: the catalog therefore contains **22 names**.
+remain for downstream migration: the catalog therefore contains **23 names**.
 Other retired names are removed. The community registry and released binaries
 may lag this source tree.
 
@@ -43,6 +43,7 @@ names and field types, and execution checks which fields apply to the mode.
 | `pdf_pages` | Scalar | Extract/reorder pages or rotate a document. |
 | `pdf_split` | Table | Split by page or blank separator. |
 | `pdf_stamp` | Scalar | Watermark or Bates numbering. |
+| `pdf_fill_form` | Scalar | Fill form fields, and optionally flatten them. |
 | `pdf_rewrite` | Scalar | Compress, repair, encrypt or decrypt. |
 | `pdf_redact` | Table | Raster redaction with constant boxes and named options. |
 | `pdf_redact_lateral` | In-out table | Raster redaction with per-row inputs. |
@@ -201,7 +202,9 @@ All use native file scheduling and retain the prior object-specific schema:
 Password is supported for outline, structure, destinations, fonts, attachments,
 images, signatures, revisions and pages. Outline/structure accept `ignore_errors`;
 structure also accepts page bounds. Annotations and form_fields currently do not
-accept a password. A missing form value or widget page is NULL.
+accept a password. A missing form value or widget page is NULL. Form fields come one
+row per field in form order; the value of a check box or radio group is its state, such
+as `Yes` or `Off`, and that of a choice is its export value.
 `verified` checks CMS integrity, not certificate trust; whole-file coverage is
 reported separately. Revisions run oldest first. Image `format` describes the
 encoded or raw `data`; page rendering is a different operation.
@@ -269,6 +272,26 @@ SELECT pdf_rewrite('document.pdf', 'locked.pdf', {mode: 'encrypt', password: 're
 SELECT pdf_rewrite('locked.pdf', 'plain.pdf', {mode: 'decrypt', password: 'reader'});
 SELECT pdf_rewrite('damaged.pdf', 'repaired.pdf', {mode: 'repair'});
 ```
+
+`pdf_fill_form(input, output, fields [, options])` fills an AcroForm from a STRUCT or a
+MAP of field name to value and returns the output path:
+
+```sql
+SELECT pdf_fill_form('form.pdf', 'filled.pdf', {name: 'Ada', born: DATE '1815-12-10', subscribe: true});
+SELECT pdf_fill_form('form.pdf', 'final.pdf', MAP {'applicant.name': 'Ada', 'size': 'Large'}, {flatten: true});
+SELECT pdf_fill_form('form.pdf', 'letters/' || id || '.pdf', {name: name, city: city}) FROM customers;
+```
+
+Names are the full names that `pdf_objects(..., kind := 'form_fields')` lists. A check box
+takes true, false or its state name, a radio group one of its state names, and a choice an
+export or display value. NULL or an empty string clears a field; fields that are not named
+stay as they are. An unknown name or value is an error that lists the valid ones, and a
+signed document is refused. The function draws each value into the page, with alignment,
+wrapping, comb fields and automatic font size, so viewers that do not draw forms show it
+too. Text prints in WinAnsiEncoding (cp1252), in the field's own font when its widths are
+known and otherwise in Helvetica. Scripts in the form do not run, so calculated fields have
+to be filled as well. `flatten` (default false) turns all fields into page content, and
+keeps links and comments. `password` opens an encrypted input; the output stays encrypted.
 
 Whole-document `pdf_pages(input, output, {rotate: ...})` preserves the original
 document catalog, metadata and bookmarks. Optional `rotate_pages` defaults to

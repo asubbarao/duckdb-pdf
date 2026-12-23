@@ -1,11 +1,11 @@
 //===--------------------------------------------------------------------===//
-// qpdf_ops.cpp — the ONLY C++17 translation unit in this extension.
+// qpdf_ops.cpp — document operations on qpdf.
 //
 // See qpdf_ops.hpp for why: qpdf headers require C++17, libduckdb_static may
 // be built at C++11, and mixing standards across a duckdb header is an ODR
 // violation. This file therefore includes qpdf and the standard library ONLY —
 // absolutely no duckdb headers, no poppler. CMakeLists.txt pins -std=c++17
-// (/std:c++17 on MSVC) on this one source file.
+// (/std:c++17 on MSVC) on it and on qpdf_forms.cpp.
 //
 // Locking: qpdf documents its C++ API as safe for concurrent use on distinct
 // QPDF objects, but we stay conservative and consistent with this codebase —
@@ -14,6 +14,7 @@
 // libraries may run concurrently with each other, just not with themselves.
 //===--------------------------------------------------------------------===//
 #include "qpdf_ops.hpp"
+#include "qpdf_internal.hpp"
 #include "winansi.hpp"
 
 #include <qpdf/Buffer.hh>
@@ -78,7 +79,7 @@
 
 namespace pdf_qpdf {
 
-static std::recursive_mutex &QpdfMutex() {
+std::recursive_mutex &QpdfMutex() {
 	static std::recursive_mutex m;
 	return m;
 }
@@ -88,7 +89,7 @@ static std::recursive_mutex &QpdfMutex() {
 // s3:// document is as readable as a local one. `name` is only qpdf's label in
 // error messages. Writers still take paths: qpdf streams the source lazily into
 // the output file it owns.
-static void OpenQpdfBytes(QPDF &doc, const char *name, const std::string &pdf_bytes, const std::string &password) {
+void OpenQpdfBytes(QPDF &doc, const char *name, const std::string &pdf_bytes, const std::string &password) {
 	doc.processMemoryFile(name, pdf_bytes.data(), pdf_bytes.size(), password.empty() ? nullptr : password.c_str());
 }
 
@@ -369,49 +370,6 @@ void Pages(const std::string &input, const std::string &output, const std::strin
 	// source must outlive the write: foreign pages are pulled lazily.
 	QPDFWriter writer(subset, output.c_str());
 	writer.write();
-}
-
-std::vector<FormField> ReadFormFields(const std::string &pdf_bytes) {
-	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
-	std::vector<FormField> fields;
-	QPDF doc;
-	OpenQpdfBytes(doc, "pdf_form_fields", pdf_bytes, "");
-	QPDFAcroFormDocumentHelper acroform(doc);
-	if (!acroform.hasAcroForm()) {
-		return fields;
-	}
-	// Map field object -> 1-based page number via each page's widget
-	// annotations (a field with no widget keeps page unset).
-	std::map<QPDFObjGen, int> field_page;
-	QPDFPageDocumentHelper doc_pages(doc);
-	auto pages = doc_pages.getAllPages();
-	for (size_t page_idx = 0; page_idx < pages.size(); page_idx++) {
-		for (auto &field : acroform.getFormFieldsForPage(pages[page_idx])) {
-			auto og = field.getObjectHandle().getObjGen();
-			if (!field_page.count(og)) {
-				field_page[og] = static_cast<int>(page_idx + 1);
-			}
-		}
-	}
-	for (auto &field : acroform.getFormFields()) {
-		FormField out;
-		auto og = field.getObjectHandle().getObjGen();
-		auto page_it = field_page.find(og);
-		if (page_it != field_page.end()) {
-			out.has_page = true;
-			out.page = page_it->second;
-		}
-		out.name = field.getFullyQualifiedName();
-		out.type = field.getFieldType();
-		auto value_handle = field.getValue();
-		if (!value_handle.isNull()) {
-			out.has_value = true;
-			out.value = field.getValueAsString();
-		}
-		out.is_required = (field.getFlags() & ff_all_required) != 0;
-		fields.push_back(std::move(out));
-	}
-	return fields;
 }
 
 std::vector<Annotation> ReadAnnotations(const std::string &pdf_bytes) {
@@ -1114,8 +1072,6 @@ bool IsRgbColorSpace(const std::string &cs) {
 // its own MediaBox so mixed-size documents stamp correctly.
 //===--------------------------------------------------------------------===//
 
-namespace {
-
 // Escape a byte string for use inside a PDF literal string `( ... )`: backslash,
 // parentheses get a `\` prefix; any non-printable / non-ASCII byte becomes a
 // `\ddd` octal escape so the content stream stays well-formed for any input.
@@ -1144,6 +1100,8 @@ std::string Num(double v) {
 	std::snprintf(buf, sizeof(buf), "%.4f", v);
 	return std::string(buf);
 }
+
+namespace {
 
 struct MediaBox {
 	double llx = 0, lly = 0, urx = 612, ury = 792;
