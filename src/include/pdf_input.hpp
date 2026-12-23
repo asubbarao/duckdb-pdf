@@ -81,6 +81,9 @@ public:
 	const std::vector<pdf_page::Rule> &Rules() const {
 		return reader->Rules(index);
 	}
+	bool ShowsMoreThanText() const {
+		return reader->ShowsMoreThanText(index);
+	}
 
 private:
 	unique_ptr<poppler::page> page;

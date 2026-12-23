@@ -106,7 +106,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 			// below would leave the page un-OCR'd. The read_pdf grains already
 			// see through both.
 			native_not_usable = had_text_layer && (TextLayerIsUnreadable(TallyBoxes(native_boxes)) ||
-			                                       NativeLayerIsAStampOverAScan(page.get(), native_boxes));
+			                                       NativeLayerIsAStampOverAScan(page, native_boxes));
 			readable_native_words = ReadableWordCount(native_boxes);
 		}
 

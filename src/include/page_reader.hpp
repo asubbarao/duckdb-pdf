@@ -68,6 +68,8 @@ public:
 	std::vector<Word> Words(int page_index);
 	// The page's rules come from the same pass as its words, so ask for the words first.
 	const std::vector<Rule> &Rules(int page_index);
+	// Whether the page shows anything besides text that can be read from it, such as a scan.
+	bool ShowsMoreThanText(int page_index);
 	// Whether the document names its pages (a /PageLabels entry in its catalog).
 	bool HasPageLabels();
 

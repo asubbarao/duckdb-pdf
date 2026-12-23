@@ -4,6 +4,7 @@
 
 #include "page_reader.hpp"
 #include "glyph_names.hpp"
+#include "page_drawing.hpp"
 
 #include "Object.h"
 #include "PDFDoc.h"
@@ -389,6 +390,11 @@ bool PageReader::HasPageLabels() {
 	}
 	Object catalog = doc.getXRef()->getCatalog();
 	return catalog.isDict() && catalog.dictLookup("PageLabels").isDict();
+}
+
+bool PageReader::ShowsMoreThanText(int page_index) {
+	auto &doc = Open().doc;
+	return !doc.isOk() || pdf_page::ShowsMoreThanText(doc, page_index);
 }
 
 std::vector<Word> PageReader::Words(int page_index) {

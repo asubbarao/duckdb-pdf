@@ -78,6 +78,7 @@ as wrong are signs we read correctly and the reference text does not: it has `6=
 | A2 | Keep two lines apart when a superscript stretches the first | Words of the next line are read into the middle of the line above | open |
 | A3 | Read columns that stand close together, and three of them, one by one | LaTeX sets two columns 10 pt apart, which was too narrow to count; the lines of both were read as one | open |
 | A4 | Read signs, formulas and wrapped cells the way they were typed | TeX fonts name their signs in a way Poppler does not know, so a prime came out as `0`. The parts of a fraction, or the two lines of a table cell, were lines of their own before and after the text beside them | open (accuracy 0.937 to 0.961) |
+| A5 | Read a short page from its text, not by OCR | Any page of fewer than ten words went to OCR, which took up to seconds and could replace right text with wrong: `ééé` became `Ms.`. Now OCR needs a picture, a drawing or letters that the font does not name | open |
 | T1 | Read ruling lines the way they are painted | The current reader ignores saved graphics states, form XObjects, the crop box and page rotation, and counts clip paths as lines | open |
 | T2 | One grid per table, not per page | All rules on a page are pooled, so two ruled tables on one page break each other | open |
 | T3 | Keep merged cells whole, and split rows and columns that the page leaves unruled | Common in government tables; costs both precision and recall. A merged cell stands in its first column and the others are empty, as in the Python tools | open |

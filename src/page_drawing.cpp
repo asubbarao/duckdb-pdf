@@ -73,12 +73,13 @@ public:
 		is_horizontal = true;
 	}
 	void drawChar(GfxState *state, double x, double y, double dx, double dy, double, double, CharCode, int bytes,
-	              const Unicode *, int) override {
+	              const Unicode *characters, int length) override {
 		if (drawing.strings.empty()) {
 			return;
 		}
 		DrawnGlyph glyph;
 		glyph.bytes = bytes;
+		glyph.has_character = length > 0 && characters[0] >= 0x20;
 		glyph_bytes += static_cast<size_t>(bytes);
 		// Back from the user space to the text space the TJ numbers move in.
 		const auto &m = state->getTextMat();
@@ -184,6 +185,22 @@ std::optional<GooString> OptionalPassword(const std::string &password) {
 }
 
 } // namespace
+
+bool ShowsMoreThanText(PDFDoc &doc, int page) {
+	// Lines and boxes frame text. This many of them draw something.
+	constexpr size_t MAX_FRAMES = 100;
+	DrawingOutput output;
+	doc.displayPageSlice(&output, page + 1, 72, 72, /*rotate=*/0, /*useMediaBox=*/false, /*crop=*/true,
+	                     /*printing=*/false, -1, -1, -1, -1);
+	const auto &shapes = output.drawing.shapes;
+	const auto &strings = output.drawing.strings;
+	return shapes.size() > MAX_FRAMES ||
+	       std::any_of(shapes.begin(), shapes.end(), [](const DrawnShape &shape) { return !shape.is_simple; }) ||
+	       std::any_of(strings.begin(), strings.end(), [](const DrawnString &string) {
+		       return std::any_of(string.glyphs.begin(), string.glyphs.end(),
+		                          [](const DrawnGlyph &glyph) { return !glyph.has_character; });
+	       });
+}
 
 std::vector<PageDrawing> ReadPageDrawings(const std::string &pdf_bytes, const std::string &password,
                                           const std::vector<int> &pages) {

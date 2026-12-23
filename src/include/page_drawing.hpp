@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+class PDFDoc;
+
 namespace duckdb {
 namespace pdf_page {
 
@@ -24,6 +26,7 @@ struct DrawnGlyph {
 	int bytes = 0; // how much of the string stands for this glyph
 	// The number that moves the pen as far as the glyph does when it stands in a TJ array.
 	double advance = 0.0;
+	bool has_character = false; // whether the font says which character it is
 };
 
 // The operand of one text-showing operator, or one string of a TJ array.
@@ -49,6 +52,10 @@ struct PageDrawing {
 // the call, and needs a poppler::document to be open: that sets up Poppler's globals.
 std::vector<PageDrawing> ReadPageDrawings(const std::string &pdf_bytes, const std::string &password,
                                           const std::vector<int> &pages);
+
+// Whether the page shows anything besides text that can be read from it: a picture, a
+// drawing, or letters whose font does not name them. Annotations count.
+bool ShowsMoreThanText(PDFDoc &doc, int page);
 
 } // namespace pdf_page
 } // namespace duckdb

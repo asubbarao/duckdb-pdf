@@ -69,7 +69,7 @@ static constexpr double STAMP_PROBE_MIN_INK = 0.002;
 
 static constexpr size_t STAMP_PROBE_MAX_TEXT_BYTES = 400;
 
-bool NativeLayerIsAStampOverAScan(poppler::page *page, const std::vector<MergedTextBox> &boxes) {
+bool NativeLayerIsAStampOverAScan(const PdfPage &page, const std::vector<MergedTextBox> &boxes) {
 	if (!page || boxes.empty() || boxes.size() > STAMP_ONLY_MAX_WORDS) {
 		return false;
 	}
@@ -81,7 +81,10 @@ bool NativeLayerIsAStampOverAScan(poppler::page *page, const std::vector<MergedT
 			return false;
 		}
 	}
-	poppler::image img = RenderPageForOcr(page, STAMP_PROBE_DPI);
+	if (!page.ShowsMoreThanText()) {
+		return false;
+	}
+	poppler::image img = RenderPageForOcr(page.get(), STAMP_PROBE_DPI);
 	if (!img.is_valid() || img.width() <= 0 || img.height() <= 0) {
 		return false;
 	}
@@ -269,20 +272,26 @@ static size_t AlphanumericWordCount(const std::vector<MergedTextBox> &boxes) {
 
 static constexpr size_t AUTO_OCR_MIN_CONTENT_WORDS = 10;
 
-bool AutoOcrWantsPage(poppler::page *page, const std::vector<MergedTextBox> &boxes) {
-	return boxes.empty() || AlphanumericWordCount(boxes) < AUTO_OCR_MIN_CONTENT_WORDS ||
-	       TextLayerIsUnreadable(TallyBoxes(boxes)) || NativeLayerIsAStampOverAScan(page, boxes);
+bool AutoOcrWantsPage(const PdfPage &page, const std::vector<MergedTextBox> &boxes) {
+	if (TextLayerIsUnreadable(TallyBoxes(boxes))) {
+		return true;
+	}
+	// A short page is not a scan. There must be something on it that is not text.
+	return AlphanumericWordCount(boxes) < AUTO_OCR_MIN_CONTENT_WORDS ? page.ShowsMoreThanText()
+	                                                                 : NativeLayerIsAStampOverAScan(page, boxes);
 }
 
 bool AutoOcrWantsPageText(const PdfPage &page, const string &native) {
-	if (!pdf_ocr::HasGlyphs(native) || AlphanumericWordCount(native) < AUTO_OCR_MIN_CONTENT_WORDS ||
-	    TextLayerIsUnreadable(TallyGlyphs(native))) {
+	if (TextLayerIsUnreadable(TallyGlyphs(native))) {
 		return true;
+	}
+	if (AlphanumericWordCount(native) < AUTO_OCR_MIN_CONTENT_WORDS) {
+		return page.ShowsMoreThanText();
 	}
 	if (native.size() > STAMP_PROBE_MAX_TEXT_BYTES) {
 		return false;
 	}
-	return NativeLayerIsAStampOverAScan(page.get(), MergeSpacelessBoxes(page.Words()));
+	return NativeLayerIsAStampOverAScan(page, MergeSpacelessBoxes(page.Words()));
 }
 
 size_t GlyphCount(const string &s) {
@@ -340,7 +349,7 @@ bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<Me
 		return false;
 	}
 	boxes = MergeSpacelessBoxes(page.Words());
-	if (!opt.auto_ocr || !AutoOcrWantsPage(page.get(), boxes)) {
+	if (!opt.auto_ocr || !AutoOcrWantsPage(page, boxes)) {
 		return false;
 	}
 	ocr_boxes = OcrPageWords(page.get(), opt, /*best_effort=*/true);

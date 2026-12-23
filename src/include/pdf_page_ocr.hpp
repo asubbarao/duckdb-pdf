@@ -17,7 +17,7 @@ pdf_ocr::Options MakeOcrOptions(const PdfOptions &po, bool best_effort);
 // Windows retains the global guard. Caller owns the returned poppler::image.
 poppler::image RenderPageForOcr(poppler::page *page, int dpi);
 
-bool NativeLayerIsAStampOverAScan(poppler::page *page, const std::vector<MergedTextBox> &boxes);
+bool NativeLayerIsAStampOverAScan(const PdfPage &page, const std::vector<MergedTextBox> &boxes);
 
 struct GlyphTally {
 	size_t readable = 0;
@@ -35,7 +35,7 @@ size_t ReadableWordCount(const std::vector<MergedTextBox> &boxes);
 // The one auto_ocr decision for every grain: a page with no native text, a
 // native layer that is only a stamp over a scan (see above), or one that is
 // unreadable.
-bool AutoOcrWantsPage(poppler::page *page, const std::vector<MergedTextBox> &boxes);
+bool AutoOcrWantsPage(const PdfPage &page, const std::vector<MergedTextBox> &boxes);
 
 // Page and line grains hold the native text as a string. Only a short one can
 // be a stamp, so the word boxes are fetched again only then.
