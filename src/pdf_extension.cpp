@@ -793,6 +793,18 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 	return {{best.first, best.second}};
 }
 
+// The rotation every word on the page shares, or 0 when the page is upright or
+// mixes rotations (its turned words are margin stamps and axis labels, not the body).
+static int LayoutPageRotation(const std::vector<LayoutWord> &words) {
+	const int rotation = words.empty() ? 0 : words.front().rotation & 3;
+	for (const auto &w : words) {
+		if ((w.rotation & 3) != rotation) {
+			return 0;
+		}
+	}
+	return rotation;
+}
+
 // Map a fully turned page's words into reading coordinates: the frame the text
 // reads in, where the band axis runs across the columns and the line axis down
 // the lines. The copies are upright in that frame by construction, so their
@@ -860,15 +872,8 @@ static std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &wor
 	if (words.size() < LAYOUT_MIN_WORDS_TO_SPLIT || page_width <= 0.0) {
 		return band_of;
 	}
-	int rotation = words.front().rotation & 3;
-	bool fully_turned = rotation != 0;
-	for (const auto &w : words) {
-		if ((w.rotation & 3) != rotation) {
-			fully_turned = false;
-			break;
-		}
-	}
-	if (fully_turned) {
+	const int rotation = LayoutPageRotation(words);
+	if (rotation != 0) {
 		std::vector<LayoutWord> reading = LayoutToReadingCoords(words, rotation);
 		// The recursive analysis runs in reading coordinates, so its band
 		// floor needs the reading width: the display height on a quarter
@@ -1017,15 +1022,8 @@ static std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::ve
 	// cleared, so the upright grouping applies — and the line ids still index
 	// the original words, as the bands do. Mixed-rotation pages are untouched:
 	// their turned words are margin stamps and axis labels, not the body.
-	int rotation = words.front().rotation & 3;
-	bool fully_turned = rotation != 0;
-	for (const auto &w : words) {
-		if ((w.rotation & 3) != rotation) {
-			fully_turned = false;
-			break;
-		}
-	}
-	if (fully_turned) {
+	const int rotation = LayoutPageRotation(words);
+	if (rotation != 0) {
 		words = LayoutToReadingCoords(words, rotation);
 	}
 	struct LineGroup {
@@ -5147,6 +5145,7 @@ struct ElemWord {
 
 struct ElemLine {
 	double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
+	double reading_y0 = 0.0, reading_y1 = 0.0; // extent down the page as the text is read
 	std::vector<ElemWord> words;
 	string text;
 	double font_size = 0.0;   // dominant (modal by char count); 0 => unknown
@@ -5459,6 +5458,8 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 			members[static_cast<size_t>(line_ids[i] - 1)].push_back(i);
 		}
 	}
+	const int rotation = LayoutPageRotation(geom);
+	const auto reading = rotation == 0 ? geom : LayoutToReadingCoords(geom, rotation);
 	std::vector<ElemLine> lines(static_cast<size_t>(line_count));
 	for (size_t li = 0; li < members.size(); li++) {
 		auto &idxs = members[li];
@@ -5469,6 +5470,9 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 		ElemFontHistogram line_size_hist;
 		for (size_t k = 0; k < idxs.size(); k++) {
 			const auto &w = words[idxs[k]];
+			const auto &r = reading[idxs[k]];
+			line.reading_y0 = k == 0 ? r.y0 : MinValue<double>(line.reading_y0, r.y0);
+			line.reading_y1 = k == 0 ? r.y1 : MaxValue<double>(line.reading_y1, r.y1);
 			if (k == 0) {
 				line.x0 = w.x0;
 				line.y0 = w.y0;
@@ -5512,7 +5516,7 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 	std::vector<double> heights;
 	heights.reserve(lines.size());
 	for (auto &line : lines) {
-		heights.push_back(line.y1 - line.y0);
+		heights.push_back(line.reading_y1 - line.reading_y0);
 	}
 	double median_height = Median(heights);
 
@@ -5523,7 +5527,7 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 		if (!start_new) {
 			const auto &prev = lines[blocks.back().back()];
 			const auto &cur = lines[li];
-			double gap = cur.y0 - prev.y1;
+			double gap = cur.reading_y0 - prev.reading_y1;
 			bool gap_break = median_height > 0 && gap > ELEM_BLOCK_GAP_RATIO * median_height; // rule 2a
 			bool font_break =
 			    prev.size_signal > 0 && cur.size_signal > 0 &&
