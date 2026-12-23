@@ -358,7 +358,10 @@ void ClearPaper(Pix *grey, Pix *ink, int dpi) {
 // Clockwise degrees that straighten a slightly tilted grey scan, or 0 when it is
 // straight or no lines of text show which way it leans.
 double FindTilt(Pix *grey) {
-	Pix *ink = pixThresholdToBinary(grey, 130);
+	// The dots of a halftone screen line up at angles of their own; blurred, they are gone.
+	Pix *soft = pixBlockconv(grey, 1, 1);
+	Pix *ink = soft ? pixThresholdToBinary(soft, 130) : nullptr;
+	pixDestroy(&soft);
 	l_float32 angle = 0.0f;
 	l_float32 conf = 0.0f;
 	const bool found = ink && pixFindSkewSweepAndSearch(ink, &angle, &conf, 4, 2, 7.0f, 1.0f, 0.01f) == 0 &&

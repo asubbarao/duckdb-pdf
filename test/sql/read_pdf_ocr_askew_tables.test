@@ -22,10 +22,11 @@ SELECT cells FROM read_pdf('test/data/${scan}.pdf', grain := 'table') ORDER BY t
 [Freeman, Open, 07/23/2025, '15,960.40']
 [Grant, Closed, 08/30/2025, '2,385.90']
 
-query II
-SELECT count(DISTINCT line), count(*) FROM read_pdf_words('test/data/${scan}.pdf');
+# The wide gap in the middle makes two columns of 8 lines, as it does on a straight page.
+query III
+SELECT count(DISTINCT line), count(DISTINCT column_index), count(*) FROM read_pdf_words('test/data/${scan}.pdf');
 ----
-8	32
+16	2	32
 
 query I
 SELECT contains(pdf_text('test/data/${scan}.pdf', {format: 'markdown'}), '| Dawson | Open | 05/19/2025 | 27,300.00 |');
