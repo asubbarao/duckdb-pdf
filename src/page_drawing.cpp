@@ -149,8 +149,8 @@ private:
 		area.y1 = std::max(area.y1, point.second);
 	}
 	static Area Nothing() {
-		constexpr double FAR = std::numeric_limits<double>::max();
-		return {FAR, FAR, -FAR, -FAR};
+		constexpr double beyond_any_page = std::numeric_limits<double>::max();
+		return {beyond_any_page, beyond_any_page, -beyond_any_page, -beyond_any_page};
 	}
 	Area AreaOf(const GfxState &state, std::initializer_list<std::pair<double, double>> points) const {
 		Area area = Nothing();
