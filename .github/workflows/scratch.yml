@@ -16,4 +16,6 @@ jobs:
           sw_vers
           python3 -c "import PIL" 2>/dev/null || pip3 install --break-system-packages -q pillow
           python3 scratch/mk.py
-          for v in none push; do echo "== $v"; python3 scratch/ask.py scratch/$v.js test/data/barcode_ean13.png 2; python3 scratch/ask.py scratch/$v.js big.tiff 60; done
+          sed -e 's/IDLE_SECONDS = 300/IDLE_SECONDS = 4/' -e 's/FIRST_TIMEOUT_SECONDS = 120/FIRST_TIMEOUT_SECONDS = 15/' src/vision_helper.mm > src/vh.mm
+          clang++ -std=c++11 -fobjc-arc -Wall -Isrc -framework Foundation -o m scratch/main.mm src/vh.mm
+          ./m; echo "exit $?"; sleep 1; pgrep osascript | wc -l

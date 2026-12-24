@@ -3,7 +3,7 @@
 //
 // Messages both ways are a length in 12 digits and that many bytes: a JSON request and
 // the image go in, a JSON reply comes out. The helper ends when its input closes, which
-// also happens when this process goes away.
+// also happens when this process goes away, or when it has had nothing to do for a while.
 //===--------------------------------------------------------------------===//
 #include "vision_helper.h"
 
@@ -38,6 +38,8 @@ const char *const SCRIPT = R"JS(
 ObjC.import('Foundation');
 ObjC.import('Vision');
 
+const IDLE_SECONDS = 300; // it holds a few hundred megabytes; the next request starts another
+
 function recognize(query, image) {
 	const request = $.VNRecognizeTextRequest.alloc.init;
 	request.recognitionLevel = 0;
@@ -71,6 +73,7 @@ function recognize(query, image) {
 }
 
 function run() {
+	ObjC.bindFunction('alarm', ['unsigned int', ['unsigned int']]);
 	const input = $.NSFileHandle.fileHandleWithStandardInput;
 	const output = $.NSFileHandle.fileHandleWithStandardOutput;
 	const utf8 = $.NSUTF8StringEncoding;
@@ -80,8 +83,9 @@ function run() {
 		return isNaN(length) ? null : input.readDataOfLength(length);
 	};
 	for (;;) {
-		const pool = $.NSAutoreleasePool.alloc.init;
+		$.alarm(IDLE_SECONDS);
 		const query = read();
+		$.alarm(0);
 		if (!query) return;
 		let reply;
 		try {
@@ -92,7 +96,6 @@ function run() {
 		const bytes = $(JSON.stringify(reply)).dataUsingEncoding(utf8);
 		output.writeData($(String(bytes.length).padStart(12, '0')).dataUsingEncoding(utf8));
 		output.writeData(bytes);
-		pool.drain;
 	}
 }
 )JS";
@@ -168,6 +171,10 @@ public:
 	NSDictionary *Ask(NSData *request, NSData *image, int timeout_seconds) {
 		const auto timeout = std::chrono::seconds(timeout_seconds);
 		std::unique_ptr<FirstRequestLock> lock;
+		if (pid > 0 && waitpid(pid, nullptr, WNOHANG) != 0) {
+			pid = -1; // it has ended
+			Stop();
+		}
 		if (pid <= 0) {
 			lock.reset(new FirstRequestLock(Clock::now() + timeout));
 			if (!Start()) {
@@ -243,8 +250,10 @@ private:
 			while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
 			}
 		}
-		close(to);
-		close(from);
+		if (to >= 0) {
+			close(to);
+			close(from);
+		}
 		pid = to = from = -1;
 	}
 
