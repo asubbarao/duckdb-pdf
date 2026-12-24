@@ -818,6 +818,27 @@ void StraightenWords(std::vector<Word> &words, const unsigned char *data, int wi
 	}
 }
 
+// Puts the upright boxes of words read on a sideways or upside-down page the way a turn
+// by `turn` clockwise degrees leaves them. The page size is in points.
+void TurnWords(std::vector<Word> &words, int turn, double width, double height) {
+	for (auto &word : words) {
+		const Box box = word.upright;
+		const double top = height - box.y1, bottom = height - box.y0; // y goes down from here
+		if (turn == 90) {
+			word.upright = Box {height - bottom, box.x0, height - top, box.x1};
+		} else if (turn == 180) {
+			word.upright = Box {width - box.x1, height - bottom, width - box.x0, height - top};
+		} else if (turn == 270) {
+			word.upright = Box {top, width - box.x1, bottom, width - box.x0};
+		} else {
+			return;
+		}
+		const double turned_top = word.upright.y0;
+		word.upright.y0 = height - word.upright.y1;
+		word.upright.y1 = height - turned_top;
+	}
+}
+
 // Returns the clockwise degrees of the better turn (0 when none was better)
 // and leaves that image set on the API; `processed` then owns it. Whenever the
 // page was re-read (confidence below the bar) the API holds a fresh image with
@@ -1116,9 +1137,11 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 		for (auto &word : read.words) {
 			word.upright = Box {word.x0, word.y0, word.x1, word.y1};
 		}
+		const int dpi = opt.dpi > 0 ? opt.dpi : 300;
 		if (opt.preprocess && !read.words.empty()) {
-			StraightenWords(read.words, data, width, height, bytes_per_row, format, opt.dpi > 0 ? opt.dpi : 300);
+			StraightenWords(read.words, data, width, height, bytes_per_row, format, dpi);
 		}
+		TurnWords(read.words, read.rotation, width * 72.0 / dpi, height * 72.0 / dpi);
 		return read;
 	}
 	return RecognizeTesseractWords(data, width, height, bytes_per_row, format, opt);

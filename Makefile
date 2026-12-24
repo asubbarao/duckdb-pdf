@@ -100,14 +100,16 @@ endif
 # The outside-container Linux pass deliberately skips all executable tests.
 ifneq ($(SKIP_TESTS),1)
 define OFFICE_CONVERSION_TEST
-test_$(1): office_conversion_test_$(1) process_env_test_$(1) output_permissions_test_$(1)
+test_$(1): office_conversion_test_$(1) process_env_test_$(1) output_permissions_test_$(1) $(if $(filter Darwin,$(shell uname -s)),vision_helper_test_$(1))
 office_conversion_test_$(1):
 	./build/$(1)/extension/pdf/pdf_office_conversion_test
 process_env_test_$(1):
 	./build/$(1)/extension/pdf/pdf_process_env_test
 output_permissions_test_$(1):
 	./build/$(1)/extension/pdf/pdf_output_permissions_test
-.PHONY: office_conversion_test_$(1) process_env_test_$(1) output_permissions_test_$(1)
+vision_helper_test_$(1):
+	./build/$(1)/extension/pdf/pdf_vision_helper_test
+.PHONY: office_conversion_test_$(1) process_env_test_$(1) output_permissions_test_$(1) vision_helper_test_$(1)
 endef
 $(foreach config,release debug reldebug,$(eval $(call OFFICE_CONVERSION_TEST,$(config))))
 endif
