@@ -1,0 +1,92 @@
+# name: test/sql/read_pdf_ocr_askew_tables.test
+# description: tables and text layers of scans that are tilted, sideways or upside down
+# group: [sql]
+
+require pdf
+
+# Regenerate with: python3 test/data/gen_tilted_table_scan.py
+
+# Tilted by 3 degrees, the end of each row stands level with the start of the next.
+# Lines and tables are found on the straightened page.
+foreach scan tilted_table_scan sideways_table_scan
+
+query I
+SELECT cells FROM read_pdf('test/data/${scan}.pdf', grain := 'table') ORDER BY table_index, row_index;
+----
+[Claimant, Status, Reported, Incurred]
+[Anderson, Closed, 03/14/2025, '12,500.00']
+[Baker, Open, 04/02/2025, '9,210.55']
+[Coleman, Closed, 04/28/2025, '3,475.20']
+[Dawson, Open, 05/19/2025, '27,300.00']
+[Ellison, Closed, 06/07/2025, '6,842.75']
+[Freeman, Open, 07/23/2025, '15,960.40']
+[Grant, Closed, 08/30/2025, '2,385.90']
+
+# The wide gap in the middle makes two columns of 8 lines, as it does on a straight page.
+query III
+SELECT count(DISTINCT line), count(DISTINCT column_index), count(*) FROM read_pdf_words('test/data/${scan}.pdf');
+----
+16	2	32
+
+query I
+SELECT contains(pdf_text('test/data/${scan}.pdf', {format: 'markdown', auto_ocr: true}), '|Dawson|Open|05/19/2025|27,300.00|');
+----
+true
+
+endloop
+
+# The boxes still mark the words on the page as it was scanned: the header row falls by
+# about 23 points from its first word to its last, and runs down the sideways page.
+query I
+SELECT l.y0 - f.y0 BETWEEN 15 AND 30 AND l.x0 - f.x0 > 400
+FROM read_pdf_words('test/data/tilted_table_scan.pdf') f, read_pdf_words('test/data/tilted_table_scan.pdf') l
+WHERE f.word = 'Claimant' AND l.word = 'Incurred';
+----
+true
+
+query I
+SELECT l.y0 - f.y0 > 400 AND abs(l.x0 - f.x0) < 5
+FROM read_pdf_words('test/data/sideways_table_scan.pdf') f, read_pdf_words('test/data/sideways_table_scan.pdf') l
+WHERE f.word = 'Claimant' AND l.word = 'Incurred';
+----
+true
+
+# Element boxes are on the scanned page too: that of the sideways table is tall.
+query I
+SELECT max(bbox_y1) - min(bbox_y0) > max(bbox_x1) - min(bbox_x0) + 200
+   AND min(bbox_x0) >= 0 AND max(bbox_x1) <= 396.1 AND max(bbox_y1) <= 612.1
+FROM read_pdf('test/data/sideways_table_scan.pdf', grain := 'element', auto_ocr := true);
+----
+true
+
+# Without preprocessing nothing is straightened.
+query I
+SELECT count(*) > 0 FROM read_pdf_words('test/data/tilted_table_scan.pdf', ocr_preprocess := false);
+----
+true
+
+# pdf_ocr wrote what it read of a turned scan without turning it: nonsense. Its text
+# layer has to read well and stand on the words of the page as it was scanned.
+foreach scan scan_upside_down sideways_table_scan tilted_table_scan
+
+query II
+SELECT ocr_applied, mean_confidence > 80
+FROM pdf_ocr('test/data/${scan}.pdf', '{TEST_DIR}/askew_${scan}.pdf', ocr_retry := false);
+----
+true	true
+
+query II
+WITH seen AS (
+  SELECT word, x0, y0, x1, y1 FROM read_pdf_words('test/data/${scan}.pdf', ocr := true, ocr_retry := false)
+), layer AS (
+  SELECT word, x0, y0, x1, y1 FROM read_pdf_words('{TEST_DIR}/askew_${scan}.pdf', auto_ocr := false)
+), placed AS (
+  SELECT seen.word, min(greatest(abs(seen.x0 + seen.x1 - layer.x0 - layer.x1),
+                                 abs(seen.y0 + seen.y1 - layer.y0 - layer.y1)) / 2) AS distance
+  FROM seen LEFT JOIN layer USING (word) GROUP BY seen.word
+)
+SELECT count(*) > 20, count(*) FILTER (distance < 8) >= 0.9 * count(*) FROM placed;
+----
+true	true
+
+endloop

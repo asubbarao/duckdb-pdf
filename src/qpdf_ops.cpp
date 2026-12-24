@@ -222,7 +222,7 @@ void Compress(const std::string &input, const std::string &output) {
 	writer.write();
 }
 
-void AddTextLayers(const std::string &input, const std::string &output, const std::vector<std::string> &layers,
+void AddTextLayers(const std::string &input, const std::string &output, const std::vector<TextLayer> &layers,
                    const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
@@ -236,18 +236,23 @@ void AddTextLayers(const std::string &input, const std::string &output, const st
 	std::vector<std::unique_ptr<QPDF>> layer_docs;
 	layer_docs.reserve(layers.size());
 	for (size_t i = 0; i < pages.size(); i++) {
-		if (layers[i].empty()) {
+		if (layers[i].path.empty()) {
 			continue;
 		}
 		auto layer_doc = std::make_unique<QPDF>();
-		layer_doc->processFile(layers[i].c_str());
+		layer_doc->processFile(layers[i].path.c_str());
 		QPDFPageDocumentHelper layer_pages(*layer_doc);
 		auto rendered_pages = layer_pages.getAllPages();
 		if (rendered_pages.size() != 1) {
 			throw std::runtime_error("pdf_ocr: Tesseract returned a text layer with an unexpected page count");
 		}
 		QPDFPageObjectHelper layer_page = rendered_pages[0];
-		auto form = layer_page.getFormXObjectForPage(false);
+		// As a page's /Rotate this undoes the turn, and the form takes it over as its matrix.
+		const int turn_back = (360 - layers[i].rotation) % 360;
+		if (turn_back != 0) {
+			layer_page.rotatePage(turn_back, false);
+		}
+		auto form = layer_page.getFormXObjectForPage(turn_back != 0);
 		if (!form.isIndirect())
 			form = layer_doc->makeIndirectObject(form);
 		// Keep the OCR resources isolated in a form XObject: merging font names

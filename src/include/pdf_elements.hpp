@@ -34,9 +34,13 @@ bool ElemIsListMarkerLine(const string &line_text);
 // Unicode bullets become "- "; numbered markers keep their digits, ZWSP gone.
 string ElemMarkdownListLine(const string &plain);
 
+// A tilted or turned scan is put into lines and tables as it was read, straight and the
+// right way up. The boxes called `on_page` are in the frame of the page as scanned; for
+// every other page the two are the same.
 struct ElemWord : pdf_page::Word {
-	explicit ElemWord(pdf_page::Word box) : pdf_page::Word(std::move(box)) {
+	explicit ElemWord(pdf_page::Word box) : pdf_page::Word(std::move(box)), on_page {x0, y0, x1, y1} {
 	}
+	pdf_ocr::Box on_page;
 	double size_signal = 0.0; // OCR box height, standing in for the font size it lacks
 	bool has_size_signal = false;
 	bool space_before = false; // whether a space parts it from the word before it on its line
@@ -45,6 +49,7 @@ struct ElemWord : pdf_page::Word {
 
 struct ElemLine {
 	double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
+	pdf_ocr::Box on_page;
 	double reading_y0 = 0.0, reading_y1 = 0.0; // extent down the page as the text is read
 	double column_x1 = 0.0;                    // how far right the lines of its column reach
 	std::vector<ElemWord> words;

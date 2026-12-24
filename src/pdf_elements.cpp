@@ -362,6 +362,13 @@ static void ElemDemoteRunningHeaders(std::vector<PdfElementRow> &rows, const std
 	}
 }
 
+static void ElemExtend(pdf_ocr::Box &box, const pdf_ocr::Box &other) {
+	box.x0 = MinValue<double>(box.x0, other.x0);
+	box.y0 = MinValue<double>(box.y0, other.y0);
+	box.x1 = MaxValue<double>(box.x1, other.x1);
+	box.y1 = MaxValue<double>(box.y1, other.y1);
+}
+
 // Rule 1: cluster one page's words into lines.
 // Lines for read_pdf(grain := 'element'). Grouping and reading order come from the shared
 // layout engine, so a two-column page no longer merges words from both columns
@@ -406,7 +413,9 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 				line.y0 = w.y0;
 				line.x1 = w.x1;
 				line.y1 = w.y1;
+				line.on_page = w.on_page;
 			} else {
+				ElemExtend(line.on_page, w.on_page);
 				line.x0 = MinValue<double>(line.x0, w.x0);
 				line.y0 = MinValue<double>(line.y0, w.y0);
 				line.x1 = MaxValue<double>(line.x1, w.x1);
@@ -496,22 +505,15 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 		ElemFontNameHistogram block_font_hist;
 		size_t word_count = 0;
 		size_t word_order = 0;
+		pdf_ocr::Box on_page = lines[block.front()].on_page;
 		bool first = true;
 		for (auto li : block) {
 			const auto &line = lines[li];
-			if (first) {
-				row.x0 = line.x0;
-				row.y0 = line.y0;
-				row.x1 = line.x1;
-				row.y1 = line.y1;
-				first = false;
-			} else {
-				row.x0 = MinValue<double>(row.x0, line.x0);
-				row.y0 = MinValue<double>(row.y0, line.y0);
-				row.x1 = MaxValue<double>(row.x1, line.x1);
-				row.y1 = MaxValue<double>(row.y1, line.y1);
+			ElemExtend(on_page, line.on_page);
+			if (!first) {
 				row.text += " ";
 			}
+			first = false;
 			row.text += line.text;
 			word_count += line.words.size();
 			for (auto &w : line.words) {
@@ -527,6 +529,10 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 				word_order++;
 			}
 		}
+		row.x0 = on_page.x0;
+		row.y0 = on_page.y0;
+		row.x1 = on_page.x1;
+		row.y1 = on_page.y1;
 		row.font_size = ElemModalFontSize(block_hist);
 		row.has_font = row.font_size > 0;
 		double block_size = ElemModalFontSize(block_size_hist);
@@ -674,13 +680,29 @@ static std::vector<PageTable> ElemTakeOutTables(std::vector<ElemWord> &words, co
 		return {};
 	}
 	const std::vector<pdf_page::Word> boxes(words.begin(), words.end());
+	const bool straightened = std::any_of(words.begin(), words.end(), [](const ElemWord &w) {
+		return w.on_page.x0 != w.x0 || w.on_page.y0 != w.y0 || w.on_page.x1 != w.x1 || w.on_page.y1 != w.y1;
+	});
 	auto tables = ElemFindTables(boxes, rules, page_width, page_height);
 	for (size_t t = 0; t < tables.size(); t++) {
 		auto &table = tables[t];
-		words.erase(
-		    std::remove_if(words.begin(), words.end(),
-		                   [&](const ElemWord &w) { return w.table < 0 && table.Contains(w.x0, w.y0, w.x1, w.y1); }),
-		    words.end());
+		// Its box where the page was read as it stands; elsewhere that of its words.
+		pdf_ocr::Box on_page {table.x0, table.y0, table.x1, table.y1};
+		bool moved = false;
+		words.erase(std::remove_if(words.begin(), words.end(),
+		                           [&](const ElemWord &w) {
+			                           if (w.table >= 0 || !table.Contains(w.x0, w.y0, w.x1, w.y1)) {
+				                           return false;
+			                           }
+			                           if (straightened && !moved) {
+				                           on_page = w.on_page;
+				                           moved = true;
+			                           } else if (straightened) {
+				                           ElemExtend(on_page, w.on_page);
+			                           }
+			                           return true;
+		                           }),
+		            words.end());
 		pdf_page::Word box;
 		box.x0 = table.x0;
 		box.y0 = table.y0;
@@ -688,6 +710,7 @@ static std::vector<PageTable> ElemTakeOutTables(std::vector<ElemWord> &words, co
 		box.y1 = table.y1;
 		words.emplace_back(std::move(box));
 		words.back().table = static_cast<int>(t);
+		words.back().on_page = on_page;
 	}
 	return tables;
 }
@@ -698,23 +721,24 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 	out.page_number = page_idx + 1;
 	out.height = dimensions.second;
 	std::vector<pdf_page::Word> boxes;
-	std::vector<pdf_ocr::Word> ocr_boxes;
-	out.is_ocr = LoadWordsForPage(page, opt, boxes, ocr_boxes);
+	pdf_ocr::WordsResult ocr;
+	out.is_ocr = LoadWordsForPage(page, opt, boxes, ocr);
 	std::vector<ElemWord> words;
 	if (out.is_ocr) {
 		// OCR has no font metrics; box height is the scale signal, with the
 		// median line height providing the page's body-size baseline.
-		words.reserve(ocr_boxes.size());
-		for (auto &b : ocr_boxes) {
+		words.reserve(ocr.words.size());
+		for (auto &b : ocr.words) {
 			pdf_page::Word box;
 			box.text = std::move(b.text);
-			box.x0 = b.x0;
-			box.y0 = b.y0;
-			box.x1 = b.x1;
-			box.y1 = b.y1;
+			box.x0 = b.upright.x0;
+			box.y0 = b.upright.y0;
+			box.x1 = b.upright.x1;
+			box.y1 = b.upright.y1;
 			box.space_drawn_after = true; // Tesseract splits words at spaces only
 			ElemWord w(std::move(box));
-			w.size_signal = b.y1 - b.y0;
+			w.on_page = {b.x0, b.y0, b.x1, b.y1};
+			w.size_signal = b.upright.y1 - b.upright.y0;
 			w.has_size_signal = w.size_signal > 0.0;
 			words.push_back(std::move(w));
 		}
@@ -726,6 +750,9 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 			}
 			words.emplace_back(std::move(b));
 		}
+	}
+	if (ocr.rotation % 180 != 0) {
+		std::swap(dimensions.first, dimensions.second); // the lines of a sideways scan run along its height
 	}
 	if (find_tables) {
 		out.tables = ElemTakeOutTables(words, page.Rules(), dimensions.first, dimensions.second);

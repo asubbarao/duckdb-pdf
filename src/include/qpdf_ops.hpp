@@ -54,9 +54,16 @@ void Split(const std::string &input, const std::string &output_dir, const std::s
 // linearization ("fast web view"). Image data is carried over as-is.
 void Compress(const std::string &input, const std::string &output);
 
-// Appends each non-empty text-only PDF page in `layers` to the corresponding
-// source page, copying its font resources into the source document.
-void AddTextLayers(const std::string &input, const std::string &output, const std::vector<std::string> &layers,
+// A text-only PDF of one page, or an empty path for none.
+struct TextLayer {
+	std::string path;
+	// Clockwise degrees the page was turned before its text was read.
+	int rotation = 0;
+};
+
+// Appends each text layer to the corresponding source page, turned back to the way the
+// page was scanned, copying its font resources into the source document.
+void AddTextLayers(const std::string &input, const std::string &output, const std::vector<TextLayer> &layers,
                    const std::string &password);
 
 // AES-256 (R6) with all permissions allowed; the caller has already resolved

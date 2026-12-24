@@ -128,7 +128,8 @@ string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, d
 // poppler text_list() -> the layout engine's word grain. Boxes that carry no
 // glyphs are dropped so they cannot anchor a phantom line.
 LayoutWord LayoutWordFromBox(const pdf_page::Word &box);
-// The same for a word OCR read, which has no font.
+// The same for a word OCR read, which has no font. It stands where it does on the
+// straightened page.
 LayoutWord LayoutWordFromOcr(const pdf_ocr::Word &read);
 std::vector<LayoutWord> LayoutWordsFromBoxes(const std::vector<pdf_page::Word> &boxes);
 

@@ -38,6 +38,13 @@ FROM vision JOIN tesseract USING (word);
 ----
 true
 
+# The rows of a table tilted by 3 degrees line up once the page is straightened.
+query II
+SELECT count(*), bool_and(len(cells) = 4 AND NOT list_contains(cells, ''))
+FROM read_pdf('test/data/tilted_table_scan.pdf', ocr := true, ocr_backend := 'vision', grain := 'table');
+----
+8	true
+
 # Rotated, cropped pages share the frame Tesseract uses. The two engines read
 # the digits differently (Tesseract: SECRET90/65), so match on the word's prefix.
 query I
