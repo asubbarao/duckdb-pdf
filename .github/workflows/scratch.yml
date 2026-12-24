@@ -1,0 +1,17 @@
+name: Vision helper check
+on:
+  push:
+    branches: [claude/vision-helper-check]
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sw_vers
+          python3 scratch/ask.py scratch/helper.js test/data/barcode_ean13.png
