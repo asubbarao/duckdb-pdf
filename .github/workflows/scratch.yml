@@ -14,4 +14,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sw_vers
-          python3 scratch/ask.py scratch/helper.js test/data/barcode_ean13.png
+          python3 -c "import PIL" 2>/dev/null || pip3 install --break-system-packages -q pillow
+          python3 scratch/mk.py
+          for v in none push; do echo "== $v"; python3 scratch/ask.py scratch/$v.js test/data/barcode_ean13.png 2; python3 scratch/ask.py scratch/$v.js big.tiff 60; done
