@@ -793,6 +793,34 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 	return {{best.first, best.second}};
 }
 
+// Map one display box into the reading frame of a fully turned page: the
+// frame the text reads in, where the band axis runs across the columns and
+// the line axis down the lines. A quarter turn swaps the axes; upside down
+// mirrors both.
+static void LayoutBoxToReadingCoords(double &x0, double &y0, double &x1, double &y1, int rotation) {
+	const double ox0 = x0, oy0 = y0, ox1 = x1, oy1 = y1;
+	switch (rotation) {
+	case 1: // quarter turn: columns separate in y, lines stack in -x
+		x0 = oy0;
+		x1 = oy1;
+		y0 = -ox1;
+		y1 = -ox0;
+		break;
+	case 2: // upside down: both axes mirror
+		x0 = -ox1;
+		x1 = -ox0;
+		y0 = -oy1;
+		y1 = -oy0;
+		break;
+	default: // 270: columns separate in -y, lines stack in x
+		x0 = -oy1;
+		x1 = -oy0;
+		y0 = ox0;
+		y1 = ox1;
+		break;
+	}
+}
+
 // Map a fully turned page's words into reading coordinates: the frame the text
 // reads in, where the band axis runs across the columns and the line axis down
 // the lines. The copies are upright in that frame by construction, so their
@@ -801,27 +829,7 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 static std::vector<LayoutWord> LayoutToReadingCoords(const std::vector<LayoutWord> &words, int rotation) {
 	std::vector<LayoutWord> reading = words;
 	for (auto &w : reading) {
-		const double x0 = w.x0, y0 = w.y0, x1 = w.x1, y1 = w.y1;
-		switch (rotation) {
-		case 1: // quarter turn: columns separate in y, lines stack in -x
-			w.x0 = y0;
-			w.x1 = y1;
-			w.y0 = -x1;
-			w.y1 = -x0;
-			break;
-		case 2: // upside down: both axes mirror
-			w.x0 = -x1;
-			w.x1 = -x0;
-			w.y0 = -y1;
-			w.y1 = -y0;
-			break;
-		default: // 270: columns separate in -y, lines stack in x
-			w.x0 = -y1;
-			w.x1 = -y0;
-			w.y0 = x0;
-			w.y1 = x1;
-			break;
-		}
+		LayoutBoxToReadingCoords(w.x0, w.y0, w.x1, w.y1, rotation);
 		w.rotation = 0;
 	}
 	return reading;
@@ -5147,6 +5155,12 @@ struct ElemWord {
 
 struct ElemLine {
 	double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
+	// Vertical interval in the frame the text reads in: y0/y1 on an upright
+	// page, the mapped interval on a fully turned one. Block segmentation
+	// measures its gaps against this, not the display boxes — a turned line's
+	// display box is a vertical strip, so a display gap is the wrong axis
+	// entirely (pdf_text_rotated_pages.test:149).
+	double ry0 = 0.0, ry1 = 0.0;
 	std::vector<ElemWord> words;
 	string text;
 	double font_size = 0.0;   // dominant (modal by char count); 0 => unknown
@@ -5498,6 +5512,33 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 		line.size_signal = ElemModalFontSize(line_size_hist);
 		line.has_font = !line_hist.empty();
 	}
+	// A fully turned page segments its blocks in the frame it reads in, not
+	// the display frame: the line grouping already runs there (LayoutLineIds),
+	// but the display boxes of turned lines are vertical strips, so a display
+	// gap between two lines of one column is the line length and a gap across
+	// the gutter is negative — the block split flipped with rotation while
+	// pdf_text stayed identical. Mixed-rotation pages are untouched: their
+	// turned words are margin stamps and axis labels, not the body.
+	int rotation = 0;
+	bool fully_turned = !words.empty();
+	if (fully_turned) {
+		rotation = words.front().rotation & 3;
+		fully_turned = rotation != 0;
+		for (const auto &w : words) {
+			if ((w.rotation & 3) != rotation) {
+				fully_turned = false;
+				break;
+			}
+		}
+	}
+	for (auto &line : lines) {
+		double rx0 = line.x0, ry0 = line.y0, rx1 = line.x1, ry1 = line.y1;
+		if (fully_turned) {
+			LayoutBoxToReadingCoords(rx0, ry0, rx1, ry1, rotation);
+		}
+		line.ry0 = ry0;
+		line.ry1 = ry1;
+	}
 	return lines;
 }
 
@@ -5512,7 +5553,7 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 	std::vector<double> heights;
 	heights.reserve(lines.size());
 	for (auto &line : lines) {
-		heights.push_back(line.y1 - line.y0);
+		heights.push_back(line.ry1 - line.ry0);
 	}
 	double median_height = Median(heights);
 
@@ -5523,7 +5564,7 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 		if (!start_new) {
 			const auto &prev = lines[blocks.back().back()];
 			const auto &cur = lines[li];
-			double gap = cur.y0 - prev.y1;
+			double gap = cur.ry0 - prev.ry1;
 			bool gap_break = median_height > 0 && gap > ELEM_BLOCK_GAP_RATIO * median_height; // rule 2a
 			bool font_break =
 			    prev.size_signal > 0 && cur.size_signal > 0 &&
