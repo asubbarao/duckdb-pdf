@@ -175,9 +175,10 @@ set(EXTENSION_SOURCES
 # stub that reports the backend as unavailable.
 if(APPLE)
   enable_language(OBJCXX)
-  list(APPEND EXTENSION_SOURCES src/vision_ocr.mm)
-  set_source_files_properties(src/vision_ocr.mm PROPERTIES COMPILE_OPTIONS
-                                                           "-fobjc-arc")
+  list(APPEND EXTENSION_SOURCES src/vision_ocr.mm src/vision_helper.mm)
+  set_source_files_properties(
+    src/vision_ocr.mm src/vision_helper.mm PROPERTIES COMPILE_OPTIONS
+                                                      "-fobjc-arc")
 else()
   list(APPEND EXTENSION_SOURCES src/vision_ocr_stub.cpp)
 endif()

@@ -152,7 +152,7 @@ struct WordsResult {
 	int confidence = 0; // MeanTextConf 0..100 of the whole page
 	Backend backend_used = Backend::Tesseract;
 	// Clockwise degrees (0, 90, 180, 270) that set a sideways or upside-down scan
-	// upright, as Tesseract read it. Word boxes are mapped back to the image as
+	// upright, as the engine read it. Word boxes are mapped back to the image as
 	// given, so they stay in the page's frame; their `upright` boxes do not.
 	int rotation = 0;
 };
