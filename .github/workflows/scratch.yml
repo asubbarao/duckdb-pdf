@@ -16,6 +16,13 @@ jobs:
           sw_vers
           python3 -c "import PIL" 2>/dev/null || pip3 install --break-system-packages -q pillow
           python3 scratch/mk.py
-          sed -e 's/IDLE_SECONDS = 300/IDLE_SECONDS = 4/' -e 's/FIRST_TIMEOUT_SECONDS = 120/FIRST_TIMEOUT_SECONDS = 15/' src/vision_helper.mm > src/vh.mm
+          cat > inject.py <<'PY'
+          s=open('src/vision_helper.mm').read().replace('FIRST_TIMEOUT_SECONDS = 120','FIRST_TIMEOUT_SECONDS = 10')
+          a="function recognize(query, image) {\n"
+          assert a in s
+          s=s.replace(a,a+"if ($.NSFileManager.defaultManager.fileExistsAtPath('/tmp/hang')) { $.NSFileManager.defaultManager.removeItemAtPathError('/tmp/hang', null); $.NSThread.sleepForTimeInterval(500); }\n")
+          open('src/vh.mm','w').write(s)
+          PY
+          python3 inject.py
           clang++ -std=c++11 -fobjc-arc -Wall -Isrc -framework Foundation -o m scratch/main.mm src/vh.mm
-          ./m; echo "exit $?"; sleep 1; pgrep osascript | wc -l
+          ./m; echo "exit $?"
