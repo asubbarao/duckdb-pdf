@@ -176,9 +176,8 @@ set(EXTENSION_SOURCES
 if(APPLE)
   enable_language(OBJCXX)
   list(APPEND EXTENSION_SOURCES src/vision_ocr.mm src/vision_helper.mm)
-  set_source_files_properties(
-    src/vision_ocr.mm src/vision_helper.mm PROPERTIES COMPILE_OPTIONS
-                                                      "-fobjc-arc")
+  set_source_files_properties(src/vision_ocr.mm src/vision_helper.mm
+                              PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 else()
   list(APPEND EXTENSION_SOURCES src/vision_ocr_stub.cpp)
 endif()
@@ -207,6 +206,14 @@ if(APPLE)
                            ${PDF_COREGRAPHICS} ${PDF_IMAGEIO} ${PDF_VISION})
   target_link_libraries(${EXTENSION_NAME} ${PDF_APPLE_FRAMEWORKS})
   target_link_libraries(${LOADABLE_EXTENSION_NAME} ${PDF_APPLE_FRAMEWORKS})
+
+  # Vision goes on reading when macOS deletes the models it compiled.
+  add_executable(pdf_vision_helper_test test/vision_helper_test.mm)
+  set_source_files_properties(test/vision_helper_test.mm
+                              PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_include_directories(pdf_vision_helper_test PRIVATE src)
+  target_link_libraries(pdf_vision_helper_test duckdb_static)
+  link_extension_libraries(pdf_vision_helper_test "")
 endif()
 
 set_source_files_properties(${BASE14_FONT_GEN} PROPERTIES GENERATED TRUE)
