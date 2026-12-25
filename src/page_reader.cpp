@@ -122,8 +122,10 @@ constexpr double MAX_FILLED_RULE_THICKNESS = 3.0;
 class RuleCollector {
 public:
 	std::vector<Rule> rules;
+	std::vector<Dot> dots;
 
 	void Stroke(const GfxState &state) {
+		AddDot(state);
 		ForEachSubpath(state, [&](const std::vector<Point> &points) {
 			for (size_t i = 1; i < points.size(); i++) {
 				if (!points[i].curved) {
@@ -134,6 +136,12 @@ public:
 	}
 
 	void Fill(const GfxState &state) {
+		GfxRGB colour;
+		state.getFillRGB(&colour);
+		constexpr double almost_white = 0.95;
+		if (std::min({colToDbl(colour.r), colToDbl(colour.g), colToDbl(colour.b)}) < almost_white) {
+			AddDot(state);
+		}
 		ForEachSubpath(state, [&](const std::vector<Point> &points) {
 			if (!IsRectangle(points)) {
 				return;
@@ -176,6 +184,31 @@ private:
 			}
 			function(points);
 		}
+	}
+
+	void AddDot(const GfxState &state) {
+		constexpr double min_size = 1.5, max_size = 10.0;
+		const GfxPath *path = state.getPath();
+		if (!path || path->getNumSubpaths() != 1) {
+			return;
+		}
+		ForEachSubpath(state, [&](const std::vector<Point> &points) {
+			if (points.size() < 4) {
+				return;
+			}
+			Dot dot {points[0].x, points[0].y, points[0].x, points[0].y};
+			for (const Point &point : points) {
+				dot.x0 = std::min(dot.x0, point.x);
+				dot.y0 = std::min(dot.y0, point.y);
+				dot.x1 = std::max(dot.x1, point.x);
+				dot.y1 = std::max(dot.y1, point.y);
+			}
+			const double width = dot.x1 - dot.x0, height = dot.y1 - dot.y0;
+			if (std::min(width, height) >= min_size && std::max(width, height) <= max_size &&
+			    std::fabs(width - height) <= 0.2 * std::max(width, height)) {
+				dots.push_back(dot);
+			}
+		});
 	}
 
 	static bool IsRectangle(const std::vector<Point> &points) {
@@ -275,6 +308,9 @@ public:
 	}
 	std::vector<Rule> TakeRules() {
 		return std::move(rules.rules);
+	}
+	std::vector<Dot> TakeDots() {
+		return std::move(rules.dots);
 	}
 
 	// A character's position counts the bytes of text drawn before it, as TextWord does.
@@ -480,12 +516,31 @@ void FindVerticalText(std::vector<Word> &words) {
 
 } // namespace
 
+namespace {
+
+// The first character of a word that is no quotation mark, comma or other sign, whose font may
+// be another. In Hebrew and Arabic the comma after a word comes first here.
+int FirstLetter(const TextWord &word) {
+	for (int i = 0; i < word.getLength(); i++) {
+		const Unicode character = *word.getChar(i);
+		const bool is_sign = character < 0x80 ? !std::isalnum(static_cast<int>(character))
+		                                      : character == 0x60C || (character >= 0x2010 && character <= 0x2027);
+		if (!is_sign) {
+			return i;
+		}
+	}
+	return 0;
+}
+
+} // namespace
+
 struct PageReader::State {
 	std::deque<std::vector<unsigned char>> kept; // backs the streams put into the document
 	size_t kept_bytes = 0;
 	std::set<int> visited; // object numbers of the fonts, forms and streams already seen
 	PDFDoc doc;
 	std::vector<Rule> rules; // of `rules_page`
+	std::vector<Dot> dots;   // likewise
 	int rules_page = -1;
 
 	State(const std::string &bytes, const std::string &password)
@@ -652,6 +707,7 @@ std::vector<Word> PageReader::Words(int page_index) {
 	doc.displayPageSlice(&output, page_index + 1, 72, 72, /*rotate=*/0, /*useMediaBox=*/false, /*crop=*/false,
 	                     /*printing=*/false, -1, -1, -1, -1);
 	state->rules = output.TakeRules();
+	state->dots = output.TakeDots();
 	state->rules_page = page_index;
 	auto list = output.makeWordList();
 	if (!list) {
@@ -674,15 +730,19 @@ std::vector<Word> PageReader::Words(int page_index) {
 		word.space_drawn_before = output.SpaceBefore(source.getCharPos());
 		word.space_drawn_after = output.SpaceAfter(source.getCharPos() + source.getCharLen());
 		if (source.getLength() > 0) {
-			if (const GooString *name = source.getFontName(0)) {
+			const int letter = FirstLetter(source);
+			if (const GooString *name = source.getFontName(letter)) {
 				word.font_name = name->toStr();
 			}
-			if (const TextFontInfo *font = source.getFontInfo(0)) {
+			if (const TextFontInfo *font = source.getFontInfo(letter)) {
 				auto known = styles.find(font);
 				if (known == styles.end()) {
 					known = styles.emplace(font, StyleOf(*font)).first;
 				}
 				word.style = known->second;
+				// The letters of Chinese, Japanese and Korean have one width in every font.
+				const Unicode character = *source.getChar(letter);
+				word.style.monospaced = word.style.monospaced && !(character >= 0x2E80 && character < 0xE000);
 			}
 		}
 		words.push_back(std::move(word));
@@ -695,9 +755,15 @@ std::vector<Word> PageReader::Words(int page_index) {
 const std::vector<Rule> &PageReader::Rules(int page_index) {
 	if (Open().rules_page != page_index) {
 		state->rules.clear();
+		state->dots.clear();
 		Words(page_index);
 	}
 	return state->rules;
+}
+
+const std::vector<Dot> &PageReader::Dots(int page_index) {
+	Rules(page_index);
+	return state->dots;
 }
 
 } // namespace pdf_page

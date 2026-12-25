@@ -90,6 +90,9 @@ public:
 	const std::vector<pdf_page::Rule> &Rules() const {
 		return reader->Rules(index);
 	}
+	const std::vector<pdf_page::Dot> &Dots() const {
+		return reader->Dots(index);
+	}
 	bool ShowsMoreThanText() const {
 		return reader->ShowsMoreThanText(index);
 	}
