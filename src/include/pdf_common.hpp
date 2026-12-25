@@ -178,5 +178,8 @@ string TrimPdfPageText(string s);
 
 double Median(std::vector<double> v);
 
+// 'a', 'b', 'c' for a message that lists what an argument can be.
+string QuotedList(const vector<string> &items);
+
 } // namespace pdf
 } // namespace duckdb

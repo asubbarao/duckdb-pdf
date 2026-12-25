@@ -74,6 +74,7 @@ static void OcrOnePage(const PdfDocument &doc, int page_idx, const PdfOptions &p
 	PdfPage page;
 	bool had_text_layer = false;
 	bool native_not_usable = false;
+	bool is_blank = false;
 	size_t readable_native_words = 0;
 	auto &row = result.row;
 	row.page = page_idx + 1;
@@ -99,10 +100,11 @@ static void OcrOnePage(const PdfDocument &doc, int page_idx, const PdfOptions &p
 		native_not_usable = had_text_layer && (TextLayerIsUnreadable(TallyBoxes(native_boxes)) ||
 		                                       NativeLayerIsAStampOverAScan(page, native_boxes));
 		readable_native_words = ReadableWordCount(native_boxes);
+		is_blank = native_boxes.empty() && !page.ShowsMoreThanText();
 	}
 	row.had_text_layer = had_text_layer;
 	const bool selected = row.page >= po.first_page && (po.last_page < 0 || row.page <= po.last_page);
-	if (!selected || (had_text_layer && !force && !native_not_usable)) {
+	if (!selected || is_blank || (had_text_layer && !force && !native_not_usable)) {
 		return;
 	}
 
@@ -151,7 +153,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 	PdfCheckAccess(context, output);
 	PdfOpsCheckInOut("pdf_ocr", input, output);
 	string storage;
-	const auto &bytes = ReadPdfInput(context, "pdf_ocr", input, storage);
+	const auto &bytes = BorrowAllBytes(context, input, storage);
 	PdfOptions every_page; // pages that are not selected are copied, and have a row too
 	every_page.function = "pdf_ocr";
 	every_page.password = po.password;
@@ -239,7 +241,7 @@ void RegisterSearchableOcr(PdfRegistry &registry) {
 	// pdf_ocr: persist Tesseract's invisible text layer, then splice it into the
 	// original document so pages without OCR remain structurally untouched.
 	TableFunction pdf_ocr("pdf_ocr", {LogicalType::VARCHAR, LogicalType::VARCHAR}, PdfOcrScan, PdfOcrBind, PdfOcrInit);
-	AddCommonNamedParams(pdf_ocr);
+	AddOcrNamedParams(pdf_ocr);
 	AddNamedParameter(pdf_ocr, "force", LogicalType::BOOLEAN);
 	registry.RegisterFunction(pdf_ocr);
 }

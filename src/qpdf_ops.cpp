@@ -36,7 +36,6 @@
 #include <qpdf/QPDFXRefEntry.hh>
 #include <qpdf/QUtil.hh>
 
-
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX

@@ -74,9 +74,9 @@ SELECT pdf_text('test/data/markdown_features.pdf', {format: 'markdown', first_pa
 pdf_text: last_page (1) must be >= first_page (2)
 
 statement error
-SELECT pdf_text('test/data/markdown_features.pdf', {format: 'html', first_page: 1});
+SELECT pdf_text('test/data/markdown_features.pdf', {format: 'json', first_page: 1});
 ----
-inapplicable option 'first_page'
+inapplicable option 'first_page': it is for format 'text', 'markdown', 'html', 'xml', not 'json'
 
 # a document in memory, also one that is no PDF
 query I

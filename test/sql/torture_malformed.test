@@ -132,22 +132,22 @@ could not open
 statement error
 SELECT * FROM read_pdf('test/data/does_not_exist_98765.pdf');
 ----
-open file
+does not exist
 
 statement error
 SELECT * FROM read_pdf('test/data/does_not_exist_98765.pdf', grain := 'line');
 ----
-open file
+does not exist
 
 statement error
 SELECT * FROM read_pdf_words('test/data/does_not_exist_98765.pdf');
 ----
-open file
+does not exist
 
 statement error
 SELECT * FROM read_pdf('test/data/does_not_exist_98765.pdf', grain := 'table');
 ----
-open file
+does not exist
 
 statement error
 SELECT pdf_text('test/data/does_not_exist_98765.pdf');

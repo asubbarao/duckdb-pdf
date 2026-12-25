@@ -194,3 +194,11 @@ SELECT bool_and(listed.words = scalar.words AND listed.mean_confidence = scalar.
 FROM listed JOIN scalar USING (page);
 ----
 true
+
+# Pages that draw nothing are left as they are: each took many seconds to read as nothing.
+query III
+SELECT page, ocr_applied, words FROM pdf_ocr('test/data/outline.pdf', '{TEST_DIR}/blank_pages.pdf');
+----
+1	false	0
+2	false	0
+3	false	0

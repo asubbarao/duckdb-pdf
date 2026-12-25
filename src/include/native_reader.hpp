@@ -20,7 +20,8 @@ struct PdfLaneState : public LocalTableFunctionState {
 };
 
 // DuckDB owns file discovery, open-ahead, source scheduling, projection mapping
-// and scan teardown. The document libraries below only decode one ready file.
+// and scan teardown. The document libraries below only decode one ready file. init_global
+// opens it: a file whose init_global throws is the one that ignore_errors skips.
 struct PdfNativeFunctionInfo : public TableFunctionInfo {
 	TableFunction decode;
 	std::function<unique_ptr<FunctionData>(const FunctionData &, const string &)> clone_bind;

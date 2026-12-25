@@ -1,8 +1,5 @@
 // pdf_objects(kind := 'revisions')
 #include "inspect_document.hpp"
-#include "native_reader.hpp"
-#include "pdf_input.hpp"
-#include "pdf_options.hpp"
 #include "registry.hpp"
 
 namespace duckdb {
@@ -245,8 +242,8 @@ static bool PdfReadPrevAtXref(const string &bytes, int64_t xref_offset, int64_t 
 // Enumerate revisions oldest-first by walking the trailer /Prev chain from the
 // last startxref section. Falls back to every startxref/%%EOF pair in file
 // order when the chain cannot be reconstructed.
-static vector<PdfRevisionRow> EnumeratePdfRevisions(const string &bytes) {
-	vector<PdfRevisionRow> rows;
+static std::vector<PdfRevisionRow> EnumeratePdfRevisions(const string &bytes) {
+	std::vector<PdfRevisionRow> rows;
 	auto sections = PdfFindStartxrefSections(bytes);
 	if (sections.empty()) {
 		return rows;
@@ -308,16 +305,6 @@ static vector<PdfRevisionRow> EnumeratePdfRevisions(const string &bytes) {
 	return rows;
 }
 
-struct PdfRevisionsState : public GlobalTableFunctionState {
-	string current_file;
-	idx_t file_idx = 0;
-	idx_t row_idx = 0;
-	std::vector<PdfRevisionRow> rows;
-	idx_t MaxThreads() const override {
-		return 1;
-	}
-};
-
 static unique_ptr<FunctionData> PdfRevisionsBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	return_types = {LogicalType::INTEGER, LogicalType::BIGINT,  LogicalType::BIGINT,
@@ -326,62 +313,34 @@ static unique_ptr<FunctionData> PdfRevisionsBind(ClientContext &context, TableFu
 	return PdfInspectBindCommon(context, input);
 }
 
-static unique_ptr<GlobalTableFunctionState> PdfRevisionsInit(ClientContext &, TableFunctionInitInput &) {
-	return make_uniq<PdfRevisionsState>();
+// The password is accepted like that of the other kinds but not needed: trailers are never
+// encrypted. The document is not opened either, so a file with a damaged body still shows
+// its revisions.
+static std::vector<PdfRevisionRow> ReadRevisionRows(ClientContext &context, const string &path, const PdfOptions &opt) {
+	string storage;
+	const auto &bytes = BorrowAllBytes(context, path, storage);
+	if (bytes.find("%PDF-") == string::npos) {
+		throw IOException("%s: '%s' is not a PDF (missing %%PDF- header)", opt.function, path);
+	}
+	auto rows = EnumeratePdfRevisions(bytes);
+	if (rows.empty()) {
+		throw IOException("%s: '%s' has no startxref/%%EOF revision markers", opt.function, path);
+	}
+	return rows;
 }
 
-static void PdfRevisionsScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
-	auto &st = data_p.global_state->Cast<PdfRevisionsState>();
-	idx_t count = 0;
-	while (count < STANDARD_VECTOR_SIZE) {
-		if (st.row_idx >= st.rows.size()) {
-			if (st.file_idx >= bind.files.size()) {
-				break;
-			}
-			st.rows.clear();
-			st.row_idx = 0;
-			string path = bind.files[st.file_idx++];
-			st.current_file = path;
-			string storage;
-			const auto &bytes = BorrowAllBytes(context, path, storage);
-			// Password is accepted for API parity; trailers sit outside encrypted
-			// streams so revision discovery does not require decryption. Skip
-			// LoadDoc so a structured incremental tail remains visible even when
-			// the body is damaged.
-			(void)bind.opt.password;
-			if (bytes.size() < 5 || bytes.compare(0, 5, "%PDF-") != 0) {
-				// Tolerate leading junk (see garbage_header.pdf) by searching.
-				size_t magic = bytes.find("%PDF-");
-				if (magic == string::npos) {
-					throw IOException("pdf_objects: '%s' is not a PDF (missing %%PDF- header)", path);
-				}
-			}
-			st.rows = EnumeratePdfRevisions(bytes);
-			if (st.rows.empty()) {
-				throw IOException("pdf_objects: '%s' has no startxref/%%EOF revision markers", path);
-			}
-			continue;
-		}
-		auto &row = st.rows[st.row_idx];
-		OutInt32(output.data[0], count, row.revision_index);
-		OutInt64(output.data[1], count, row.startxref_offset);
-		OutInt64(output.data[2], count, row.eof_offset);
-		OutInt64(output.data[3], count, row.size_bytes);
-		OutBool(output.data[4], count, row.is_incremental);
-		OutString(output.data[5], count, st.current_file);
-		st.row_idx++;
-		count++;
-	}
-	output.SetChildCardinality(count);
+static void WriteRevisionRow(DataChunk &output, idx_t i, const string &path, const PdfRevisionRow &row) {
+	OutInt32(output.data[0], i, row.revision_index);
+	OutInt64(output.data[1], i, row.startxref_offset);
+	OutInt64(output.data[2], i, row.eof_offset);
+	OutInt64(output.data[3], i, row.size_bytes);
+	OutBool(output.data[4], i, row.is_incremental);
+	OutString(output.data[5], i, path);
 }
 
 void RegisterInspectRevisions(PdfRegistry &registry) {
-	// Forensic incremental-update revisions (byte-level startxref / /Prev walk)
-	TableFunction pdf_revisions("pdf_revisions", {LogicalType::VARCHAR}, PdfRevisionsScan, PdfRevisionsBind,
-	                            PdfRevisionsInit);
-	AddNamedParameter(pdf_revisions, "password", LogicalType::VARCHAR);
-	registry.objects.AddReader("revisions", NativePdfReader<PdfInspectBindData>(pdf_revisions));
+	registry.objects.AddReader("revisions", PdfRowsReader<PdfRevisionRow, ReadRevisionRows, WriteRevisionRow>(
+	                                            "pdf_revisions", PdfRevisionsBind));
 }
 
 } // namespace pdf

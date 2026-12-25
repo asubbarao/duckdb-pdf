@@ -1,0 +1,88 @@
+# name: test/sql/reader_ignore_errors.test
+# description: ignore_errors skips the files that cannot be opened in every reader
+# group: [sql]
+
+require pdf
+
+# test/data/mixed_glob holds two good files and three that cannot be opened.
+foreach reader read_pdf('test/data/mixed_glob/*.pdf',grain:='page' read_pdf('test/data/mixed_glob/*.pdf',grain:='line' read_pdf('test/data/mixed_glob/*.pdf',grain:='element' read_pdf('test/data/mixed_glob/*.pdf',grain:='table' read_pdf('test/data/mixed_glob/*.pdf',grain:='chunk' read_pdf_words('test/data/mixed_glob/*.pdf' pdf_info('test/data/mixed_glob/*.pdf',detail:='basic' pdf_info('test/data/mixed_glob/*.pdf',detail:='qpdf' pdf_render('test/data/mixed_glob/*.pdf',dpi:=20
+
+statement error
+SELECT count(*) FROM {reader});
+----
+could not open
+
+statement ok
+SELECT count(*) FROM {reader}, ignore_errors := true);
+
+endloop
+
+foreach kind outline structure destinations fonts form_fields annotations attachments images signatures revisions pages
+
+statement error
+SELECT count(*) FROM pdf_objects('test/data/text_as_pdf.pdf', kind := '{kind}');
+----
+pdf_objects: 
+
+query I
+SELECT count(*) FROM pdf_objects('test/data/text_as_pdf.pdf', kind := '{kind}', ignore_errors := true);
+----
+0
+
+endloop
+
+# The good files keep all their rows, in the order of the file names.
+query II
+SELECT parse_filename(filename), page FROM read_pdf('test/data/mixed_glob/*.pdf', ignore_errors := true);
+----
+good1.pdf	1
+good2.pdf	1
+good2.pdf	2
+
+foreach grain line element chunk
+
+query I
+SELECT (SELECT count(*) FROM read_pdf('test/data/mixed_glob/*.pdf', grain := '{grain}', ignore_errors := true))
+     = (SELECT count(*) FROM read_pdf('test/data/mixed_glob/good*.pdf', grain := '{grain}'));
+----
+true
+
+endloop
+
+# qpdf also opens bad_truncated.pdf, by repairing it.
+query I
+SELECT count(DISTINCT file) FROM pdf_info('test/data/mixed_glob/*.pdf', detail := 'qpdf', ignore_errors := true);
+----
+3
+
+query I
+SELECT count(DISTINCT filename) FROM read_pdf_words('test/data/mixed_glob/*.pdf', ignore_errors := true);
+----
+2
+
+query I
+SELECT count(*) FROM pdf_render('test/data/mixed_glob/*.pdf', output_dir := '{TEST_DIR}/mixed_pages', dpi := 20,
+                                ignore_errors := true);
+----
+3
+
+# A missing file is skipped too, and a wrong password.
+query I
+SELECT count(*) FROM read_pdf(['test/data/hello.pdf', 'test/data/nope.pdf', 'test/data/nope*.pdf'],
+                              grain := 'line', ignore_errors := true);
+----
+1
+
+statement ok
+SELECT pdf_rewrite('test/data/hello.pdf', '{TEST_DIR}/locked.pdf', {mode: 'encrypt', password: 'x'});
+
+query I
+SELECT count(*) FROM read_pdf(['test/data/hello.pdf', '{TEST_DIR}/locked.pdf'], grain := 'element', ignore_errors := true);
+----
+1
+
+# pdf_check has no such option: no rows would read as no findings.
+statement error
+SELECT * FROM pdf_check('test/data/text_as_pdf.pdf', ignore_errors := true);
+----
+Invalid named parameter

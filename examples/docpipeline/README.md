@@ -25,9 +25,8 @@ bundled; other languages require the selected models on disk.
 
 Edit the parameter block in [pipeline.sql](pipeline.sql) to select another
 `folder`, an existing writable `out_dir`, and search terms. Values set before
-running the file are overwritten by that block. An unreadable file is skipped
-by the page reader's `ignore_errors`; the word reader still fails on it.
-Use a corpus whose files both readers can open.
+running the file are overwritten by that block. Files that cannot be read are
+skipped.
 
 ## Stages and outputs
 

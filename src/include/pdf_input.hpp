@@ -19,7 +19,11 @@ void PdfCheckPairArgs(ClientContext &context, DataChunk &args);
 // Poppler word boxes and rendered pixels follow the rotated display page.
 std::pair<double, double> PageDisplayDimensions(poppler::page &page);
 
+// Whether the call has ignore_errors := true: files that cannot be opened are skipped.
+bool IgnoresErrors(const TableFunctionBindInput &input);
+
 // The files named by the first argument of a reader: a path or glob, or a list of them.
+// Throws when one names no file.
 vector<string> ResolveFiles(ClientContext &context, const TableFunctionBindInput &input);
 
 // Throws when an argument is NULL. Every table function calls this before it reads its arguments.
@@ -34,7 +38,6 @@ struct PdfNativeInput {
 	string path;
 	string bytes;
 	std::exception_ptr error;
-	bool file_exists = true;
 };
 
 extern thread_local const PdfNativeInput *native_pdf_input;
@@ -53,11 +56,6 @@ void ReadAllBytes(ClientContext &context, const string &path, string &out);
 // The same bytes without a copy where the native reader already holds them; it keeps
 // them until its scan ends. Otherwise they are read into `storage`.
 const string &BorrowAllBytes(ClientContext &context, const string &path, string &storage);
-
-// Input side of every qpdf-backed reader: one filesystem (DuckDB's, so URLs and
-// object stores work) and one missing-file message, named for the SQL function
-// the user called. Returns the bytes as BorrowAllBytes does.
-const string &ReadPdfInput(ClientContext &context, const char *fn, const string &path, string &storage);
 
 // Turns an exception from the qpdf sources (see qpdf_ops.hpp) into the duckdb exception
 // that LoadDoc throws for the same problem. Exceptions of duckdb pass through.

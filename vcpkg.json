@@ -20,6 +20,10 @@
       "default-features": false
     },
     {
+      "name": "libpng",
+      "default-features": false
+    },
+    {
       "name": "libxml2",
       "default-features": false
     }
