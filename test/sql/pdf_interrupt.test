@@ -1,0 +1,37 @@
+# name: test/sql/pdf_interrupt.test
+# description: a query that is stopped ends inside the PDF functions and leaves no unfinished file
+# group: [sql]
+
+require pdf
+
+# The time runs out long before OCR of the first page has ended.
+statement ok
+SET max_execution_time = 1;
+
+statement error
+SELECT * FROM pdf_ocr('test/data/two_pages.pdf', '{TEST_DIR}/ocr.pdf', force := true);
+----
+Query exceeded maximum execution time
+
+statement error
+SELECT pdf_merge(list_transform(range(200), lambda i: 'test/data/two_pages.pdf'), '{TEST_DIR}/merged.pdf');
+----
+Query exceeded maximum execution time
+
+statement error
+SELECT * FROM pdf_render('test/data/two_pages.pdf', output_dir := '{TEST_DIR}/pages', dpi := 300);
+----
+Query exceeded maximum execution time
+
+statement error
+SELECT sum(octet_length(png)) FROM pdf_render('test/data/two_pages.pdf', dpi := 300);
+----
+Query exceeded maximum execution time
+
+statement ok
+RESET max_execution_time;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/**');
+----
+0
