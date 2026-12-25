@@ -8,12 +8,14 @@
 // public functions throw after releasing everything.
 //===--------------------------------------------------------------------===//
 #include "vision_ocr.hpp"
+#include "vision_helper.h"
 
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
 #import <Vision/Vision.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <map>
@@ -50,7 +52,8 @@ struct Token {
 
 struct Line {
 	std::string text;
-	double confidence = 0; // 0..1
+	double confidence = 0;            // 0..1
+	double along_x = 1, along_y = 0; // the way it runs, normalized like the boxes
 	std::vector<Token> tokens;
 };
 
@@ -177,6 +180,53 @@ std::string ParseSettings(const Options &opt, Settings &settings) {
 	return std::string();
 }
 
+// The accurate request, performed by the helper process.
+std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation orientation,
+                                   VNRecognizeTextRequest *request, bool detect_language, std::vector<Line> &lines)
+    API_AVAILABLE(macos(10.15)) {
+	NSMutableData *encoded = [NSMutableData data];
+	CGImageDestinationRef destination =
+	    CGImageDestinationCreateWithData((__bridge CFMutableDataRef)encoded, CFSTR("public.tiff"), 1, nullptr);
+	bool written = false;
+	if (destination) {
+		CGImageDestinationAddImage(destination, image, nullptr);
+		written = CGImageDestinationFinalize(destination);
+		CFRelease(destination);
+	}
+	if (!written) {
+		return "recognition failed: could not hand the image to the helper process";
+	}
+	NSMutableDictionary *query = [@{
+		@"correction" : @(request.usesLanguageCorrection),
+		@"height" : @(request.minimumTextHeight),
+		@"orientation" : @(orientation),
+	} mutableCopy];
+	if (request.customWords.count > 0) {
+		query[@"words"] = request.customWords;
+	}
+	if (!detect_language) {
+		query[@"languages"] = request.recognitionLanguages;
+	}
+	std::string error;
+	NSArray<NSDictionary *> *found = RecognizeInVisionHelper(encoded, query, error);
+	if (!found) {
+		return "recognition failed: " + error;
+	}
+	for (NSDictionary *entry in found) {
+		Line line;
+		line.text = FromNSString(entry[@"text"]);
+		line.confidence = [entry[@"confidence"] doubleValue];
+		line.along_x = [entry[@"along"][0] doubleValue];
+		line.along_y = [entry[@"along"][1] doubleValue];
+		for (NSArray *token in entry[@"tokens"]) {
+			line.tokens.push_back({FromNSString(token[0]), CGRectMake([token[1] doubleValue], [token[2] doubleValue],
+			                                                          [token[3] doubleValue], [token[4] doubleValue])});
+		}
+		lines.push_back(std::move(line));
+	}
+	return std::string();
+}
+
 // One recognition pass with the request configured from `opt`. Returns an
 // error message, or an empty string on success.
 std::string RecognizeLines(CGImageRef image, CGImagePropertyOrientation orientation, const Options &opt,
@@ -214,12 +264,25 @@ std::string RecognizeLines(CGImageRef image, CGImagePropertyOrientation orientat
 				}
 				request.recognitionLanguages = languages;
 			}
-			VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image
-			                                                                    orientation:orientation
-			                                                                        options:@{}];
-			NSError *failure = nil;
-			if (![handler performRequests:@[ request ] error:&failure]) {
-				return "recognition failed: " + FromNSString(failure.localizedDescription);
+			// The fast level has no models to compile.
+			bool in_helper = false;
+			if (@available(macOS 27.0, *)) {
+				in_helper = !settings.fast && VisionModelsMissing();
+			}
+			if (!in_helper) {
+				VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image
+				                                                                    orientation:orientation
+				                                                                        options:@{}];
+				NSError *failure = nil;
+				if (![handler performRequests:@[ request ] error:&failure]) {
+					if (settings.fast) {
+						return "recognition failed: " + FromNSString(failure.localizedDescription);
+					}
+					in_helper = true;
+				}
+			}
+			if (in_helper) {
+				return RecognizeLinesInHelper(image, orientation, request, opt.language == "auto", lines);
 			}
 			NSCharacterSet *space = [NSCharacterSet whitespaceAndNewlineCharacterSet];
 			for (VNRecognizedTextObservation *observation in request.results) {
@@ -230,6 +293,8 @@ std::string RecognizeLines(CGImageRef image, CGImagePropertyOrientation orientat
 				Line line;
 				line.text = FromNSString(top.string);
 				line.confidence = top.confidence;
+				line.along_x = observation.topRight.x - observation.topLeft.x;
+				line.along_y = observation.topRight.y - observation.topLeft.y;
 				if (want_tokens) {
 					NSString *s = top.string;
 					const NSUInteger length = s.length;
@@ -321,6 +386,17 @@ void FillText(const std::vector<Line> &lines, TextResult &out) {
 		out.text.push_back('\n');
 	}
 	out.confidence = MeanConfidence(lines);
+}
+
+// Clockwise degrees that set most of the words upright on an image of this size.
+int TurnOfLines(const std::vector<Line> &lines, double width, double height) {
+	size_t words[4] = {0, 0, 0, 0}; // by quarter turns
+	for (auto &line : lines) {
+		const double x = line.along_x * width, y = line.along_y * height; // y goes up
+		const int turns = std::fabs(x) >= std::fabs(y) ? (x >= 0 ? 0 : 2) : (y > 0 ? 1 : 3);
+		words[turns] += line.tokens.size();
+	}
+	return 90 * static_cast<int>(std::max_element(words, words + 4) - words);
 }
 
 // "VNBarcodeSymbologyEAN13" -> "EAN13".
@@ -487,6 +563,7 @@ WordsResult RecognizeVisionWords(const unsigned char *data, int width, int heigh
 	const double dpi = opt.dpi > 0 ? opt.dpi : 300;
 	const double page_w = width * 72.0 / dpi;
 	const double page_h = height * 72.0 / dpi;
+	out.rotation = TurnOfLines(lines, width, height);
 	for (auto &line : lines) {
 		for (auto &token : line.tokens) {
 			if (!HasGlyphs(token.text)) {

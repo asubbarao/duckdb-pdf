@@ -38,12 +38,23 @@ FROM vision JOIN tesseract USING (word);
 ----
 true
 
-# The rows of a table tilted by 3 degrees line up once the page is straightened.
+# The rows of a table that is tilted by 3 degrees or lies on its side line up once the
+# page is straight.
+foreach scan tilted_table_scan sideways_table_scan
+
 query II
 SELECT count(*), bool_and(len(cells) = 4 AND NOT list_contains(cells, ''))
-FROM read_pdf('test/data/tilted_table_scan.pdf', ocr := true, ocr_backend := 'vision', grain := 'table');
+FROM read_pdf('test/data/${scan}.pdf', ocr := true, ocr_backend := 'vision', grain := 'table');
 ----
 8	true
+
+query I
+SELECT cells FROM read_pdf('test/data/${scan}.pdf', ocr := true, ocr_backend := 'vision', grain := 'table')
+ORDER BY row_index LIMIT 1 OFFSET 4;
+----
+[Dawson, Open, 05/19/2025, '27,300.00']
+
+endloop
 
 # Rotated, cropped pages share the frame Tesseract uses. The two engines read
 # the digits differently (Tesseract: SECRET90/65), so match on the word's prefix.
