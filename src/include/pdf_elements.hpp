@@ -59,6 +59,7 @@ struct ElemLine {
 	double size_signal = 0.0; // classification size; font size or OCR box height
 	bool has_font = false;
 	int table = -1; // the table this line stands for: its index in the page's tables
+	bool is_contents_entry = false; // set by the markdown writer
 };
 
 // Character-count-weighted font-size histogram; keys are sizes rounded to

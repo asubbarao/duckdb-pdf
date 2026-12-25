@@ -198,6 +198,50 @@ bool IsTableOfContents(const std::vector<std::vector<string>> &cells) {
 	return steps >= 5 && numbered * 2 > cells.size() && !cells.front()[1].empty();
 }
 
+// Marks the lines of a table of contents without dots: most end in the number of a page, and
+// the numbers go up. A part's title among them may have none.
+void MarkContentsEntries(std::vector<ElemLine> &lines) {
+	for (size_t begin = 0; begin < lines.size();) {
+		size_t numbered = 0, steps = 0, last = begin;
+		int64_t previous = 0;
+		bool roman = true;
+		size_t at = begin;
+		for (; at < lines.size() && at - last <= 2; at++) {
+			auto &line = lines[at];
+			if (line.table >= 0 || (at > begin && line.reading_y0 <= lines[at - 1].reading_y0)) {
+				break;
+			}
+			const auto number = line.words.size() > 1 && HasLetter(line.text) ? PageNumber(line.words.back().text) : 0;
+			if (number <= 0) {
+				if (at == begin) {
+					break;
+				}
+				continue;
+			}
+			const bool is_roman = !isdigit(static_cast<unsigned char>(line.words.back().text[0]));
+			if ((is_roman && !roman) || (is_roman == roman && number < previous)) {
+				break;
+			}
+			steps += number != previous;
+			roman = is_roman;
+			previous = number;
+			numbered++;
+			last = at;
+		}
+		const size_t end = last + 1;
+		if (steps < 5 || numbered * 2 <= end - begin) {
+			begin++;
+			continue;
+		}
+		for (size_t i = begin; i < end; i++) {
+			// An entry that goes on in the next line ends there.
+			lines[i].is_contents_entry = i + 1 == end || PageNumber(lines[i].words.back().text) > 0 ||
+			                             !StartsLowerCase(lines[i + 1].words.front().text);
+		}
+		begin = end;
+	}
+}
+
 string TableToMarkdown(const std::vector<std::vector<string>> &cells) {
 	string out;
 	if (IsTableOfContents(cells)) {
@@ -353,7 +397,8 @@ std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end) 
 			if (line == column) {
 				starts_here = starts_here || TypeChanges(*(line - 1), *line);
 			} else {
-				const bool goes_on = (StartsLowerCase(line->words.front().text) && !StartsWithLetterMarker(*line)) ||
+				const bool goes_on = (line->is_contents_entry && (line - 1)->is_contents_entry) ||
+				                     (StartsLowerCase(line->words.front().text) && !StartsWithLetterMarker(*line)) ||
 				                     SentenceGoesOn(*(line - 1));
 				starts_here =
 				    !goes_on && TrailingLineHyphenBytes((line - 1)->text) == 0 &&
@@ -441,7 +486,8 @@ bool IsHeadingByStyle(LineIterator begin, LineIterator end, double body_size, bo
 	auto words = JoinLines(begin, end);
 	const auto text = PlainText(words);
 	if (end - begin > 2 || Utf8CodepointCount(text) >= STYLED_HEADING_MAX_CHARS || !HasLetter(text) ||
-	    strchr(is_item ? ".,;:" : ".,;", text.back()) != nullptr || HasDottedLeader(text) || IsCaption(words) ||
+	    strchr(is_item ? ".,;:" : ".,;", text.back()) != nullptr || HasDottedLeader(text) ||
+	    begin->is_contents_entry || IsCaption(words) ||
 	    IsListOfNames(text)) {
 		return false;
 	}
@@ -470,7 +516,7 @@ string ParagraphToMarkdown(LineIterator begin, LineIterator end) {
 	// Entries of a table of contents keep their lines, by two spaces at their ends.
 	for (auto line = begin; line != end; ++line) {
 		const bool last = line + 1 == end;
-		if (last || HasDottedLeader(line->text)) {
+		if (last || HasDottedLeader(line->text) || line->is_contents_entry) {
 			out += StyledText(JoinLines(begin, line + 1)) + (last ? "\n" : "  \n");
 			begin = line + 1;
 		}
@@ -705,6 +751,9 @@ string ToMarkdown(std::vector<PdfElementPage> &pages) {
 			}
 		}
 	}
+	for (auto &page : pages) {
+		MarkContentsEntries(page.lines);
+	}
 	const auto elements = ClassifyElements(pages);
 	const RunningLines running_lines(pages, elements);
 	auto page = pages.begin();
@@ -719,7 +768,7 @@ string ToMarkdown(std::vector<PdfElementPage> &pages) {
 		                         HasLetter(element.text) && !HasWideGap(*begin) && !StartsWithShare(element.text) &&
 		                         !IsCaption(JoinLines(begin, page->lines.begin() + element.end_line)));
 		is_heading.push_back(element.element_type == "heading" && may_be_heading.back() &&
-		                     !HasDottedLeader(begin->text));
+		                     !HasDottedLeader(begin->text) && !begin->is_contents_entry);
 	}
 	const HeadingLevels levels(
 	    elements, is_heading,
