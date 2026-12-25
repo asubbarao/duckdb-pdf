@@ -118,12 +118,98 @@ SELECT * FROM pdf_sign('test/data/hello.pdf', 'test/data/hello.pdf',
 ----
 must differ
 
-# Existing signatures cannot survive a full rewrite; reject a second signing.
-statement error
+# ── a file that is signed already keeps its bytes, and so its signature ──
+
+statement ok
 SELECT * FROM pdf_sign('__TEST_DIR__/signed_basic.pdf', '__TEST_DIR__/signed_twice.pdf',
                        'test/data/sign_cert.pem', 'test/data/sign_key.pem', field_name := 'SecondSig');
+
+query III
+SELECT field_name, covers_whole_file, verified
+FROM pdf_objects('__TEST_DIR__/signed_twice.pdf', kind := 'signatures') ORDER BY ALL;
 ----
-already-signed
+SecondSig	true	true
+Signature1	false	true
+
+query I
+SELECT starts_with(hex(twice.content), hex(once.content))
+FROM read_blob('__TEST_DIR__/signed_twice.pdf') AS twice, read_blob('__TEST_DIR__/signed_basic.pdf') AS once;
+----
+true
+
+# Without a name, the first Signature<N> that is free is taken. The text of the document stays.
+query I
+SELECT field_name FROM pdf_sign('__TEST_DIR__/signed_twice.pdf', '__TEST_DIR__/signed_thrice.pdf',
+                                'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+----
+Signature2
+
+query III
+SELECT count(*), count(*) FILTER (verified), count(*) FILTER (covers_whole_file)
+FROM pdf_objects('__TEST_DIR__/signed_thrice.pdf', kind := 'signatures');
+----
+3	3	1
+
+query I
+SELECT pdf_text('__TEST_DIR__/signed_thrice.pdf') = pdf_text('test/data/hello.pdf');
+----
+true
+
+query I
+SELECT count(*) FROM pdf_objects('__TEST_DIR__/signed_thrice.pdf', kind := 'revisions');
+----
+3
+
+# The same for a file with its objects packed in streams, whose table of objects is a stream too.
+statement ok
+SELECT pdf_rewrite('test/data/form.pdf', '__TEST_DIR__/sign_packed.pdf', {mode: 'compress'});
+
+statement ok
+SELECT * FROM pdf_sign('__TEST_DIR__/sign_packed.pdf', '__TEST_DIR__/sign_packed1.pdf', 'test/data/sign_cert.pem',
+                       'test/data/sign_key.pem');
+
+# This one signs an empty field and draws in it.
+statement ok
+SELECT * FROM pdf_sign('__TEST_DIR__/sign_packed1.pdf', '__TEST_DIR__/sign_packed2.pdf', 'test/data/sign_cert.pem',
+                       'test/data/sign_key.pem', field_name := 'signature', signer_name := 'Ada Łuk');
+
+query III
+SELECT field_name, covers_whole_file, verified
+FROM pdf_objects('__TEST_DIR__/sign_packed2.pdf', kind := 'signatures') ORDER BY ALL;
+----
+Signature1	false	true
+signature	true	true
+
+query II
+SELECT contains(content::VARCHAR, '/XRef'), contains(content::VARCHAR, 'trailer')
+FROM read_blob('__TEST_DIR__/sign_packed2.pdf');
+----
+true	false
+
+statement error
+SELECT * FROM pdf_sign('__TEST_DIR__/signed_basic.pdf', '__TEST_DIR__/signed_bad.pdf',
+                       'test/data/sign_cert.pem', 'test/data/sign_key.pem', field_name := 'Signature1');
+----
+Invalid Input Error: pdf_sign: the field 'Signature1' is signed already; choose another field_name
+
+# A signature can forbid all changes, or lock a field.
+statement error
+SELECT * FROM pdf_sign('test/data/certified_final.pdf', '__TEST_DIR__/signed_bad.pdf',
+                       'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+----
+pdf_sign: the signature that certifies this document allows no changes, also no further signatures
+
+statement error
+SELECT * FROM pdf_sign('test/data/certified_lock.pdf', '__TEST_DIR__/signed_bad.pdf',
+                       'test/data/sign_cert.pem', 'test/data/sign_key.pem', field_name := 'Approval');
+----
+pdf_sign: a signature of this document locks the field 'Approval'
+
+query I
+SELECT field_name FROM pdf_sign('test/data/certified_lock.pdf', '__TEST_DIR__/signed_lock.pdf',
+                                'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+----
+Signature1
 
 # An empty signature field of the name is the one that gets signed, and shows who signed.
 statement ok
@@ -157,6 +243,13 @@ SELECT is_encrypted, (SELECT covers_whole_file AND verified
 FROM pdf_info('__TEST_DIR__/signed_locked.pdf', password := 'reader');
 ----
 true	true
+
+# What an update adds would have to be encrypted like the rest, which is not done.
+statement error
+SELECT * FROM pdf_sign('__TEST_DIR__/signed_locked.pdf', '__TEST_DIR__/signed_bad.pdf', 'test/data/sign_cert.pem',
+                       'test/data/sign_key.pem', password := 'reader');
+----
+pdf_sign: a document that is both encrypted and signed cannot be signed again
 
 statement error
 SELECT * FROM pdf_sign('test/data/hello.pdf', '__TEST_DIR__/signed_bad.pdf', 'test/data/sign_cert.pem',

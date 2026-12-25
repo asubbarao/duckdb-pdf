@@ -5,6 +5,7 @@
 #include <vector>
 
 class QPDF;
+class QPDFObjectHandle;
 class QPDFPageObjectHelper;
 class QPDFWriter;
 
@@ -18,6 +19,14 @@ void OpenQpdfFileOnDemand(QPDF &doc, const std::string &path, const std::string 
 
 // The pages of the document at `path`, of which there is at least one: else DocumentError.
 std::vector<QPDFPageObjectHelper> PagesOf(QPDF &doc, const std::string &path);
+
+// The page numbers that a range such as '1-3,7' or 'z-1' selects, in its order. Throws when it is not a range, leads
+// past the last page or selects nothing.
+std::vector<int> PageRange(const std::string &range, int page_count);
+
+// `original` with the given objects of `doc`, the same document changed in memory, appended as an incremental update.
+// Those with a number that is new to the file are added, and others replaced. The bytes before stay as they are.
+std::string AppendUpdate(const std::string &original, QPDF &doc, const std::vector<QPDFObjectHandle> &objects);
 
 // Writes the output of `writer`, and stops when the query is cancelled.
 void WriteOutput(QPDFWriter &writer);

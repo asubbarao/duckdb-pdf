@@ -1,0 +1,76 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R] >> /StructTreeRoot 13 0 R /Names << /Dests << /Names [(café) [3 0 R /Fit]] >> /EmbeddedFiles << /Names [(a) 10 0 R (b) 11 0 R] >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Annots [8 0 R 9 0 R] /Resources << /Font << /F1 5 0 R >> /XObject << /Im#ff 7 0 R >> >> >>
+endobj
+4 0 obj
+<<  /Length 71 >>
+stream
+/P#ff << /MCID 0 >> BDC BT /F1 12 Tf 20 150 Td (Hello wor~ld) Tj ET EMC
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Caf#e9Sans /ToUnicode 6 0 R >>
+endobj
+6 0 obj
+<<  /Length 85 >>
+stream
+1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <7E> <0001> endbfchar
+endstream
+endobj
+7 0 obj
+<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /Odd#ff /Length 1 >>
+stream
+
+endstream
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Ch#ff /T (field) /V /On#ff /Rect [10 10 30 30] /P 3 0 R >>
+endobj
+9 0 obj
+<< /Type /Annot /Subtype /Li#ff /Contents (note) /Rect [40 10 60 30] >>
+endobj
+10 0 obj
+<< /Type /Filespec /F (plain.txt) /UF <feff007200e900730075006d00e900204e2d002e007400780074> /EF << /F 12 0 R >> >>
+endobj
+11 0 obj
+<< /Type /Filespec /F (café xŽ.txt) /EF << /F 12 0 R >> >>
+endobj
+12 0 obj
+<< /Type /EmbeddedFile /Subtype /text#ff /Length 8 >>
+stream
+attached
+endstream
+endobj
+13 0 obj
+<< /Type /StructTreeRoot /K 14 0 R >>
+endobj
+14 0 obj
+<< /Type /StructElem /S /P#ff /P 13 0 R /Pg 3 0 R /K 0 >>
+endobj
+xref
+0 15
+0000000000 65535 f 
+0000000009 00000 n 
+0000000220 00000 n 
+0000000277 00000 n 
+0000000453 00000 n 
+0000000575 00000 n 
+0000000663 00000 n 
+0000000799 00000 n 
+0000000939 00000 n 
+0000001051 00000 n 
+0000001138 00000 n 
+0000001270 00000 n 
+0000001346 00000 n 
+0000001442 00000 n 
+0000001496 00000 n 
+trailer << /Size 15 /Root 1 0 R >>
+startxref
+1570
+%%EOF

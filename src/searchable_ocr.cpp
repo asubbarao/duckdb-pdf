@@ -37,13 +37,13 @@ struct PdfOcrState : public GlobalTableFunctionState {
 	}
 };
 
-static string PdfOcrTempBase(int page, int pass) {
+static string PdfOcrTempBase(const string &directory, int page, int pass) {
 #ifdef _WIN32
 	const char sep = '\\';
 #else
 	const char sep = '/';
 #endif
-	return TempDir() + sep + "pdf_ocr_" + BaseUUID::ToString(UUID::GenerateRandomUUID()) + "_p" + std::to_string(page) +
+	return directory + sep + "pdf_ocr_" + BaseUUID::ToString(UUID::GenerateRandomUUID()) + "_p" + std::to_string(page) +
 	       "_pass" + std::to_string(pass);
 }
 
@@ -70,7 +70,8 @@ struct PdfOcrPage {
 	std::vector<TempFileGuard> temp_files; // the layer is one of them
 };
 
-static void OcrOnePage(const PdfDocument &doc, int page_idx, const PdfOptions &po, bool force, PdfOcrPage &result) {
+static void OcrOnePage(const PdfDocument &doc, int page_idx, const PdfOptions &po, bool force, const string &directory,
+                       PdfOcrPage &result) {
 	PdfPage page;
 	bool had_text_layer = false;
 	bool native_not_usable = false;
@@ -113,7 +114,7 @@ static void OcrOnePage(const PdfDocument &doc, int page_idx, const PdfOptions &p
 	std::vector<std::pair<int32_t, string>> attempt_paths;
 	auto render_layer = [&](int32_t dpi) {
 		pdf_interrupt::Check();
-		const string base = PdfOcrTempBase(row.page, ++attempt);
+		const string base = PdfOcrTempBase(directory, row.page, ++attempt);
 		const string path = base + ".pdf";
 		result.temp_files.emplace_back(path);
 		attempt_paths.emplace_back(dpi, path);
@@ -152,7 +153,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 	PdfCheckAccess(context, input);
 	PdfCheckAccess(context, output);
 	PdfOpsCheckInOut("pdf_ocr", input, output);
-	string storage;
+	FileBytes storage;
 	const auto &bytes = BorrowAllBytes(context, input, storage);
 	PdfOptions every_page; // pages that are not selected are copied, and have a row too
 	every_page.function = "pdf_ocr";
@@ -162,6 +163,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 		throw InvalidInputException("pdf_ocr: the searchable-PDF renderer requires ocr_backend := 'tesseract'");
 	}
 
+	const WorkDirectory directory(context); // outlives the files of `pages`
 	std::vector<PdfOcrPage> pages(static_cast<size_t>(scan.PageCount()));
 	std::atomic<size_t> next {0};
 	RunOnThreads(context, pages.size(), [&]() {
@@ -170,7 +172,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 			if (!doc) {
 				doc = scan.BorrowDocument();
 			}
-			OcrOnePage(doc, static_cast<int>(i), po, force, pages[i]);
+			OcrOnePage(doc, static_cast<int>(i), po, force, directory.Path(), pages[i]);
 		}
 	});
 	std::vector<pdf_qpdf::TextLayer> layers;

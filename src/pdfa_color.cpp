@@ -1,5 +1,6 @@
 // PDF/A rules about colour: every colour must have a meaning that does not depend on the device.
 #include "pdfa_content.hpp"
+#include "qpdf_guard.hpp"
 
 #include <qpdf/Buffer.hh>
 
@@ -29,8 +30,7 @@ static IccHeader ReadIccHeader(QPDFObjectHandle stream) {
 	}
 	std::string bytes;
 	try {
-		const auto data = stream.getStreamData(qpdf_dl_generalized);
-		bytes.assign(reinterpret_cast<const char *>(data->getBuffer()), data->getSize());
+		bytes = pdf_qpdf::StreamData(stream).Bytes();
 	} catch (const std::exception &) {
 		return header; // cannot be decoded
 	}
@@ -92,8 +92,7 @@ static std::string Spelled(QPDFObjectHandle object, int depth = 0) {
 	}
 	std::string spelled;
 	if (object.isStream()) {
-		const auto data = object.getStreamData(qpdf_dl_generalized);
-		spelled.assign(reinterpret_cast<const char *>(data->getBuffer()), data->getSize());
+		spelled = pdf_qpdf::StreamData(object).Bytes();
 		object = object.getDict();
 	}
 	if (object.isArray()) {

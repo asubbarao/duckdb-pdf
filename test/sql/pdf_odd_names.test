@@ -1,0 +1,70 @@
+# name: test/sql/pdf_odd_names.test
+# description: names and strings that are not UTF-8 in the file are valid text in the result
+# group: [sql]
+
+require pdf
+
+# A Unicode name was cut at its first zero byte, and other text strings kept the bytes of their own encoding.
+query II
+SELECT name, decode(data) FROM pdf_objects('test/data/odd_names.pdf', kind := 'attachments') ORDER BY name;
+----
+café “x”.txt	attached
+résumé 中.txt	attached
+
+# One such name made these two kinds fail for the whole file.
+query III
+SELECT field_name, field_type, value FROM pdf_objects('test/data/odd_names.pdf', kind := 'form_fields');
+----
+field	/Chÿ	Onÿ
+
+query II
+SELECT subtype, contents FROM pdf_objects('test/data/odd_names.pdf', kind := 'annotations') ORDER BY ALL;
+----
+Liÿ	note
+Widget	NULL
+
+query II
+SELECT name, colorspace FROM pdf_objects('test/data/odd_names.pdf', kind := 'images');
+----
+Imÿ	Oddÿ
+
+query II
+SELECT name, page FROM pdf_objects('test/data/odd_names.pdf', kind := 'destinations');
+----
+café	1
+
+query II
+SELECT tag, role FROM pdf_objects('test/data/odd_names.pdf', kind := 'structure');
+----
+Pÿ	Pÿ
+
+query I
+SELECT name FROM pdf_objects('test/data/odd_names.pdf', kind := 'fonts');
+----
+CaféSans
+
+query II
+SELECT word, font_name FROM read_pdf_words('test/data/odd_names.pdf', auto_ocr := false) ORDER BY x0 LIMIT 1;
+----
+Hello	CaféSans
+
+query I
+SELECT mime_type FROM pdf_objects('test/data/odd_names.pdf', kind := 'attachments') LIMIT 1;
+----
+textÿ
+
+# XML and HTML cannot hold the control character that one glyph stands for.
+query I
+SELECT contains(word, chr(1)) FROM read_pdf_words('test/data/odd_names.pdf', auto_ocr := false) ORDER BY x0 DESC LIMIT 1;
+----
+true
+
+foreach format xml html
+
+query II
+SELECT contains(text, '>world</'), contains(text, chr(1))
+FROM (SELECT pdf_text('test/data/odd_names.pdf', {format: '{format}'}) AS text);
+----
+true	false
+
+endloop

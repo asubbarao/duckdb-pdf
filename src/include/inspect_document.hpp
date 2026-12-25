@@ -1,4 +1,4 @@
-// pdf_info and the pdf_objects kinds Poppler answers: outline, structure, attachments, pages, fonts, destinations.
+// Shared by pdf_info and the kinds of pdf_objects.
 #pragma once
 
 #include "native_reader.hpp"
@@ -16,13 +16,18 @@ struct PdfInspectBindData : public TableFunctionData {
 	PdfOptions opt; // readers register only the options they honor
 };
 
+// A text string of the document: title, author, the name of an attachment. Poppler reads
+// PDFDocEncoding as Latin-1, where the codes of its quotes, dashes and further letters are
+// control characters.
+string DocumentText(const poppler::ustring &text);
+
 // Shared bind: resolve the file list and parse the named parameters.
 unique_ptr<FunctionData> PdfInspectBindCommon(ClientContext &context, TableFunctionBindInput &input);
 
 // The rows of a function in the qpdf sources, for the READ of PdfRowsReader.
 template <class ROW, std::vector<ROW> (*FUNCTION)(const std::string &bytes, const std::string &password)>
 std::vector<ROW> ReadQpdfRows(ClientContext &context, const string &path, const PdfOptions &opt) {
-	string storage;
+	FileBytes storage;
 	const auto &bytes = BorrowAllBytes(context, path, storage);
 	try {
 		return FUNCTION(bytes, opt.password);

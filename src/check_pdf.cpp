@@ -36,9 +36,6 @@ static unique_ptr<FunctionData> PdfCheckBind(ClientContext &context, TableFuncti
 	result->files = ResolveFiles(context, input);
 	for (auto &kv : input.named_parameters) {
 		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
-		if (kv.second.IsNull()) {
-			throw InvalidInputException("pdf_check: %s must not be NULL", key);
-		}
 		if (key == "password") {
 			result->password = StringValue::Get(kv.second);
 		} else if (key == "standard") {
@@ -51,16 +48,6 @@ static unique_ptr<FunctionData> PdfCheckBind(ClientContext &context, TableFuncti
 	return std::move(result);
 }
 
-// A name or string taken from the file can hold any bytes.
-static string ValidUtf8(string text) {
-	if (!Value::StringIsValid(text)) {
-		for (auto &c : text) {
-			c = static_cast<unsigned char>(c) < 128 ? c : '?';
-		}
-	}
-	return text;
-}
-
 static Value NumberOrNull(int number) {
 	return number == 0 ? Value(LogicalType::INTEGER) : Value::INTEGER(number);
 }
@@ -70,7 +57,7 @@ static void PdfCheckScan(ClientContext &context, TableFunctionInput &data_p, Dat
 	auto &state = data_p.global_state->Cast<PdfQpdfRowsState>();
 	if (!state.executed) {
 		for (auto &path : bind.files) {
-			string storage;
+			FileBytes storage;
 			const auto &bytes = BorrowAllBytes(context, path, storage);
 			pdf_pdfa::Report report;
 			try {

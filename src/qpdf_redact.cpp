@@ -2,8 +2,10 @@
 // (C++17 TU, no duckdb headers).
 #include "content_redactor.hpp"
 #include "pdf_interrupt.hpp"
+#include "qpdf_guard.hpp"
 #include "qpdf_internal.hpp"
 #include "qpdf_ops.hpp"
+#include "qpdf_redact_rest.hpp"
 
 #include <qpdf/Buffer.hh>
 #include <qpdf/Pl_Buffer.hh>
@@ -15,7 +17,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <set>
 #include <stdexcept>
 
 namespace pdf_qpdf {
@@ -63,23 +64,12 @@ std::vector<RedactGeometry> ReadRedactGeometry(const std::string &input, const s
 	return result;
 }
 
-// The original page can carry arbitrary private or metadata keys that retain the
-// sensitive content.
-static void KeepOnly(QPDFObjectHandle page, const std::set<std::string> &keys) {
-	for (const auto &entry : page.getDictAsMap()) {
-		if (keys.count(entry.first) == 0) {
-			page.removeKey(entry.first);
-		}
-	}
-}
-
 std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std::string &output,
                                             const std::vector<RebuiltPage> &pages, const std::string &password) {
 	std::vector<PageFailure> failures;
-	QPDF doc;
-	OpenQpdfFile(doc, input, password);
-	QPDFPageDocumentHelper doc_pages(doc);
-	auto page_helpers = doc_pages.getAllPages();
+	SourceDocument source(input, password);
+	auto &doc = source.doc;
+	auto &page_helpers = source.pages;
 	if (page_helpers.size() != pages.size()) {
 		throw std::runtime_error("internal page-count mismatch (" + std::to_string(page_helpers.size()) +
 		                         " document pages vs " + std::to_string(pages.size()) + " rebuilt pages)");
@@ -90,6 +80,8 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 		WriteOutput(writer);
 		return failures;
 	}
+	// A page that becomes a picture must not take over the box or the rotation of the group it is in.
+	QPDFPageDocumentHelper(doc).pushInheritedAttributesToPage();
 	for (size_t i = 0; i < page_helpers.size(); ++i) {
 		const RebuiltPage &rp = pages[i];
 		if (!rp.redacted) {
@@ -98,8 +90,6 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 		if (rp.method == RedactMethod::TEXT) {
 			try {
 				RedactPageContent(doc, page_helpers[i], rp.strings, rp.bars);
-				KeepOnly(page_helpers[i].getObjectHandle(), {"/Type", "/Parent", "/MediaBox", "/Contents", "/Resources",
-				                                             "/CropBox", "/Rotate", "/UserUnit", "/Group"});
 			} catch (const std::exception &e) {
 				failures.push_back({i, e.what()});
 			}
@@ -130,13 +120,14 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 		resources.replaceKey("/XObject", xobjects);
 
 		// Content: scale the unit image square to the whole page and paint it.
-		std::string content = "q " + Num(rp.media_w) + " 0 0 " + Num(rp.media_h) + " 0 0 cm /Im0 Do Q\n";
+		// Tagged documents mark what has no text to read as an artifact.
+		std::string content =
+		    "/Artifact BMC q " + Num(rp.media_w) + " 0 0 " + Num(rp.media_h) + " 0 0 cm /Im0 Do Q EMC\n";
 		QPDFObjectHandle contents = QPDFObjectHandle::newStream(&doc, content);
 		QPDFObjectHandle contents_ind = doc.makeIndirectObject(contents);
 
 		// Rewrite the page in place: image-only content, fresh MediaBox at the
-		// raster's display size, no rotation (the raster is already upright), and
-		// no annotations (an annotation could re-introduce extractable text).
+		// raster's display size, and no rotation (the raster is already upright).
 		QPDFObjectHandle page = page_helpers[i].getObjectHandle();
 		QPDFObjectHandle media_box = QPDFObjectHandle::newArray();
 		media_box.appendItem(QPDFObjectHandle::newInteger(0));
@@ -146,31 +137,17 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 		page.replaceKey("/Contents", contents_ind);
 		page.replaceKey("/Resources", resources);
 		page.replaceKey("/MediaBox", media_box);
-		KeepOnly(page, {"/Type", "/Parent", "/MediaBox", "/Contents", "/Resources"});
+		KeepOnly(page, {"/Type", "/Parent", "/MediaBox", "/Contents", "/Resources", "/Annots"});
 	}
 	if (!failures.empty()) {
 		return failures;
 	}
-	// Copy pages into a new document catalog. Retaining the original catalog can
-	// keep form field values, attachments, metadata and old redacted objects alive.
-	// Annotations on all pages are removed because widget parent trees can retain
-	// values from redacted pages even when the affected widget is gone.
-	QPDF clean;
-	clean.emptyPDF();
-	QPDFPageDocumentHelper clean_pages(clean);
-	for (auto &page_helper : page_helpers) {
-		auto page = page_helper.getObjectHandle();
-		page.removeKey("/Annots");
-		page.removeKey("/AA");
-		page.removeKey("/Metadata");
-		page.removeKey("/PieceInfo");
-		page.removeKey("/StructParents");
-		page.removeKey("/Thumb");
-		page.removeKey("/B");
-		clean_pages.addPage(page, false);
-	}
-	QPDFWriter writer(clean, output.c_str());
+	RemoveTraces(source, pages);
+	QPDFWriter writer(doc, output.c_str());
 	writer.setNewlineBeforeEndstream(true);
+	writer.setPreserveEncryption(false);
+	// Old object streams would come back as they were grouped, which is of no use here.
+	writer.setObjectStreamMode(source.packs_objects ? qpdf_o_generate : qpdf_o_disable);
 	WriteOutput(writer);
 	return failures;
 }

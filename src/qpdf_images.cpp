@@ -5,7 +5,9 @@
 #include "qpdf_images.hpp"
 #include "pdf_interrupt.hpp"
 #include "png_writer.hpp"
+#include "qpdf_guard.hpp"
 #include "qpdf_internal.hpp"
+#include "qpdf_ops.hpp"
 
 #include <qpdf/Pipeline.hh>
 #include <qpdf/QPDF.hh>
@@ -158,6 +160,14 @@ void ReadData(QPDFObjectHandle stream, bool is_mask, bool want_data, EmbeddedIma
 		return;
 	}
 	stream.pipeStreamData(&sink, &is_decoded, 0, qpdf_dl_all, true, false);
+	if (!is_decoded && sink.size > MAX_UNPACKED - (1 << 20)) {
+		// qpdf stopped at its limit. The picture is there, and only its data cannot be had.
+		if (want_data) {
+			throw DocumentError(DocumentError::Reason::IMAGE_TOO_LARGE, "");
+		}
+		image.format = "raw";
+		return;
+	}
 	if (!is_decoded) {
 		throw std::runtime_error("image stream with an unknown filter");
 	}
@@ -236,6 +246,8 @@ bool ImageReader::Next(EmbeddedImage &image, bool want_data) {
 		try {
 			ReadData(stream, is_mask, want_data, image);
 			return true;
+		} catch (const DocumentError &) {
+			throw;
 		} catch (...) {
 			// Left out, as an image with a filter qpdf does not know. When the query was
 			// cancelled, the check at the start of the loop says so.

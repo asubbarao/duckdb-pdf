@@ -59,15 +59,20 @@ static string PdfFormFieldTypeText(const string &raw_type) {
 }
 
 static void WriteFormField(DataChunk &output, idx_t i, const string &path, const pdf_qpdf::FormField &row) {
-	// A field with no widget annotation on any page keeps page NULL.
-	Value page_val = row.has_page ? Value::INTEGER(row.page) : Value(LogicalType::INTEGER);
-	Value value_val = row.has_value ? Value(row.value) : Value(LogicalType::VARCHAR);
-	output.SetValue(0, i, Value(path));
-	output.SetValue(1, i, page_val);
-	output.SetValue(2, i, Value(row.name));
-	output.SetValue(3, i, Value(PdfFormFieldTypeText(row.type)));
-	output.SetValue(4, i, value_val);
-	output.SetValue(5, i, Value::BOOLEAN(row.is_required));
+	OutString(output.data[0], i, path);
+	if (row.has_page) {
+		OutInt32(output.data[1], i, row.page);
+	} else {
+		OutInt32Null(output.data[1], i);
+	}
+	OutString(output.data[2], i, row.name);
+	OutString(output.data[3], i, PdfFormFieldTypeText(row.type));
+	if (row.has_value) {
+		OutString(output.data[4], i, row.value);
+	} else {
+		OutStringNull(output.data[4], i);
+	}
+	OutBool(output.data[5], i, row.is_required);
 }
 
 // pdf_objects(kind := 'annotations') -> one row per page annotation. uri is populated for
@@ -84,17 +89,23 @@ static unique_ptr<FunctionData> PdfAnnotationsBind(ClientContext &context, Table
 }
 
 static void WriteAnnotation(DataChunk &output, idx_t i, const string &path, const pdf_qpdf::Annotation &row) {
-	Value contents_val = row.has_contents ? Value(row.contents) : Value(LogicalType::VARCHAR);
-	Value uri_val = row.has_uri ? Value(row.uri) : Value(LogicalType::VARCHAR);
-	output.SetValue(0, i, Value(path));
-	output.SetValue(1, i, Value::INTEGER(row.page));
-	output.SetValue(2, i, Value(PdfNameToText(row.subtype)));
-	output.SetValue(3, i, contents_val);
-	output.SetValue(4, i, uri_val);
-	output.SetValue(5, i, Value::DOUBLE(row.rect_x0));
-	output.SetValue(6, i, Value::DOUBLE(row.rect_y0));
-	output.SetValue(7, i, Value::DOUBLE(row.rect_x1));
-	output.SetValue(8, i, Value::DOUBLE(row.rect_y1));
+	OutString(output.data[0], i, path);
+	OutInt32(output.data[1], i, row.page);
+	OutString(output.data[2], i, PdfNameToText(row.subtype));
+	if (row.has_contents) {
+		OutString(output.data[3], i, row.contents);
+	} else {
+		OutStringNull(output.data[3], i);
+	}
+	if (row.has_uri) {
+		OutString(output.data[4], i, row.uri);
+	} else {
+		OutStringNull(output.data[4], i);
+	}
+	OutDouble(output.data[5], i, row.rect_x0);
+	OutDouble(output.data[6], i, row.rect_y0);
+	OutDouble(output.data[7], i, row.rect_x1);
+	OutDouble(output.data[8], i, row.rect_y1);
 }
 
 // pdf_objects(kind := 'images') -> one row per embedded raster image XObject per page.
@@ -110,7 +121,7 @@ static unique_ptr<FunctionData> PdfImagesBind(ClientContext &context, TableFunct
 
 struct PdfImagesState : public GlobalTableFunctionState {
 	vector<column_t> column_ids;
-	string storage;
+	FileBytes storage;
 	unique_ptr<pdf_qpdf::ImageReader> reader;
 	idx_t MaxThreads() const override {
 		return 1;

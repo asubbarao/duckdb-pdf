@@ -1,6 +1,7 @@
 // Getting a PDF into memory: access checks, file lists, bytes and opened documents.
 #pragma once
 
+#include "memory_reservation.hpp"
 #include "page_reader.hpp"
 #include "pdf_common.hpp"
 
@@ -52,9 +53,16 @@ struct ScopedPdfNativeInput {
 	const PdfNativeInput *previous;
 };
 
-void ReadAllBytes(ClientContext &context, const string &path, string &out);
-// The same bytes without a copy where the native reader already holds them; it keeps
+// A file in memory, counted against memory_limit.
+struct FileBytes {
+	string bytes;
+	MemoryReservation memory;
+};
+
+// The bytes of a file, without a copy where the native reader already holds them; it keeps
 // them until its scan ends. Otherwise they are read into `storage`.
+const string &BorrowAllBytes(ClientContext &context, const string &path, FileBytes &storage);
+// The same, not counted against memory_limit.
 const string &BorrowAllBytes(ClientContext &context, const string &path, string &storage);
 
 // Turns an exception from the qpdf sources (see qpdf_ops.hpp) into the duckdb exception

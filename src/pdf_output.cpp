@@ -41,6 +41,50 @@ string TempDir() {
 	return ".";
 }
 
+struct MadeDirectories {
+	std::mutex lock;
+	std::map<string, idx_t> users; // of each directory that was made here
+};
+
+static MadeDirectories &Made() {
+	static MadeDirectories made;
+	return made;
+}
+
+WorkDirectory::WorkDirectory(ClientContext &context)
+    : path(BufferManager::GetBufferManager(context).GetTemporaryDirectory()) {
+	if (path.empty()) {
+		path = TempDir();
+		return;
+	}
+	auto fs = FileSystem::CreateLocal();
+	auto &made = Made();
+	std::lock_guard<std::mutex> guard(made.lock);
+	if (made.users.count(path) == 0 && fs->DirectoryExists(path)) {
+		return;
+	}
+	fs->CreateDirectoriesRecursive(path);
+	made.users[path]++;
+	is_shared = true;
+}
+
+WorkDirectory::~WorkDirectory() {
+	if (!is_shared) {
+		return;
+	}
+	auto &made = Made();
+	std::lock_guard<std::mutex> guard(made.lock);
+	if (--made.users[path] == 0) {
+		made.users.erase(path);
+		// Not that of DuckDB's file system, which removes the files in it too.
+#ifdef _WIN32
+		RemoveDirectoryA(path.c_str());
+#else
+		rmdir(path.c_str());
+#endif
+	}
+}
+
 string PdfOpsParentDir(const string &path) {
 	auto pos = path.find_last_of("/\\");
 	if (pos == string::npos) {
@@ -71,6 +115,12 @@ void PdfOpsCheckOutputStem(const char *fn, const string &stem, const string &pat
 
 void PdfOpsCheckInputExists(const char *fn, const string &path) {
 	auto fs = FileSystem::CreateLocal();
+	if (path.empty()) {
+		throw InvalidInputException("%s: the input path is empty", fn);
+	}
+	if (fs->DirectoryExists(path)) {
+		throw InvalidInputException("%s: input '%s' is a directory, not a file", fn, path);
+	}
 	if (!fs->FileExists(path)) {
 		throw InvalidInputException("%s: input file '%s' does not exist", fn, path);
 	}
@@ -83,6 +133,16 @@ void PdfOpsCheckOutputDir(const char *fn, const string &dir) {
 	auto fs = FileSystem::CreateLocal();
 	if (!fs->DirectoryExists(dir)) {
 		throw InvalidInputException("%s: output directory '%s' does not exist", fn, dir);
+	}
+}
+
+void PdfOpsCheckOutputFile(const char *fn, const string &path) {
+	if (path.empty()) {
+		throw InvalidInputException("%s: the output path is empty", fn);
+	}
+	PdfOpsCheckOutputDir(fn, PdfOpsParentDir(path));
+	if (FileSystem::CreateLocal()->DirectoryExists(path)) {
+		throw InvalidInputException("%s: output '%s' is a directory; add a file name", fn, path);
 	}
 }
 
@@ -115,7 +175,7 @@ bool PdfSameFile(const string &a, const string &b) {
 
 void PdfOpsCheckInOut(const char *fn, const string &input, const string &output) {
 	PdfOpsCheckInputExists(fn, input);
-	PdfOpsCheckOutputDir(fn, PdfOpsParentDir(output));
+	PdfOpsCheckOutputFile(fn, output);
 	if (PdfSameFile(input, output)) {
 		// qpdf reads the source lazily during write; writing over it would corrupt.
 		throw InvalidInputException("%s: output path must differ from input path '%s'", fn, input);

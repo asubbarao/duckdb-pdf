@@ -1,0 +1,294 @@
+diff --git a/poppler/Catalog.cc b/poppler/Catalog.cc
+index 90afcd1..03a81b5 100644
+--- a/poppler/Catalog.cc
++++ b/poppler/Catalog.cc
+@@ -722,9 +722,9 @@ void NameTree::init(XRef *xrefA, Object *tree)
+     }
+ }
+ 
+-void NameTree::parse(const Object *tree, RefRecursionChecker &seen)
++void NameTree::parse(const Object *tree, RefRecursionChecker &seen, int depth)
+ {
+-    if (!tree->isDict()) {
++    if (!tree->isDict() || depth > maxTreeDepth) {
+         return;
+     }
+ 
+@@ -752,7 +752,7 @@ void NameTree::parse(const Object *tree, RefRecursionChecker &seen)
+                 continue;
+             }
+             if (kid.isDict()) {
+-                parse(&kid, seen);
++                parse(&kid, seen, depth + 1);
+             }
+         }
+     }
+diff --git a/poppler/Catalog.h b/poppler/Catalog.h
+index 0b8662b..1b89f66 100644
+--- a/poppler/Catalog.h
++++ b/poppler/Catalog.h
+@@ -97,7 +97,7 @@ private:
+         Object value;
+     };
+ 
+-    void parse(const Object *tree, RefRecursionChecker &seen);
++    void parse(const Object *tree, RefRecursionChecker &seen, int depth = 0);
+ 
+     XRef *xref;
+     std::vector<std::unique_ptr<Entry>> entries;
+diff --git a/poppler/FlateStream.cc b/poppler/FlateStream.cc
+index 8de17df..ccf803c 100644
+--- a/poppler/FlateStream.cc
++++ b/poppler/FlateStream.cc
+@@ -101,6 +101,11 @@ int FlateStream::fill_buffer()
+         if (status == Z_STREAM_END) {
+             return -1;
+         }
++        if (isInterrupted && isInterrupted()) {
++            status = Z_STREAM_END;
++            out_pos = out_buf_len = 0;
++            return -1;
++        }
+ 
+         /* set to the beginning of out_buf */
+         d_stream.avail_out = sizeof(out_buf);
+diff --git a/poppler/FontInfo.cc b/poppler/FontInfo.cc
+index 717f09c..3755bbc 100644
+--- a/poppler/FontInfo.cc
++++ b/poppler/FontInfo.cc
+@@ -91,8 +91,12 @@ std::vector<FontInfo *> FontInfoScanner::scan(int nPages)
+     return result;
+ }
+ 
+-void FontInfoScanner::scanFonts(XRef *xrefA, Dict *resDict, std::vector<FontInfo *> *fontsList)
++void FontInfoScanner::scanFonts(XRef *xrefA, Dict *resDict, std::vector<FontInfo *> *fontsList, int depth)
+ {
++    if (depth > maxTreeDepth) {
++        return;
++    }
++
+     // scan the fonts in this resource dictionary
+     Ref fontDictRef;
+     const Object &fontObj = resDict->lookup("Font", &fontDictRef);
+@@ -136,7 +140,7 @@ void FontInfoScanner::scanFonts(XRef *xrefA, Dict *resDict, std::vector<FontInfo
+                     }
+ 
+                     if (resObj.isDict() && resObj.getDict() != resDict) {
+-                        scanFonts(xrefA, resObj.getDict(), fontsList);
++                        scanFonts(xrefA, resObj.getDict(), fontsList, depth + 1);
+                     }
+                 }
+             }
+diff --git a/poppler/FontInfo.h b/poppler/FontInfo.h
+index ba37a74..e0e6df2 100644
+--- a/poppler/FontInfo.h
++++ b/poppler/FontInfo.h
+@@ -103,7 +103,7 @@ private:
+     std::unordered_set<int> fonts;
+     RefRecursionChecker visitedObjects;
+ 
+-    void scanFonts(XRef *xrefA, Dict *resDict, std::vector<FontInfo *> *fontsList);
++    void scanFonts(XRef *xrefA, Dict *resDict, std::vector<FontInfo *> *fontsList, int depth = 0);
+ };
+ 
+ #endif
+diff --git a/poppler/Form.cc b/poppler/Form.cc
+index a14aae9..17be674 100644
+--- a/poppler/Form.cc
++++ b/poppler/Form.cc
+@@ -1005,7 +1005,7 @@ FormField::FormField(PDFDoc *docA, Object &&aobj, const Ref aref, FormField *par
+                 continue;
+             }
+ 
+-            if (!usedParents->contains(childRef.num)) {
++            if (!usedParents->contains(childRef.num) && usedParents->size() < maxTreeDepth) {
+                 // Field child: it could be a form field or a widget or composed dict
+                 const Object &objParent = childObj.dictLookupNF("Parent");
+                 Object obj3 = childObj.dictLookup("Parent");
+@@ -2653,7 +2653,7 @@ static Object fieldLookup(Dict *field, const char *key, RefRecursionChecker *use
+     const Object &parent = dict->lookupNF("Parent");
+     if (parent.isRef()) {
+         const Ref ref = parent.getRef();
+-        if (usedParents->insert(ref)) {
++        if (usedParents->insert(ref) && usedParents->size() <= maxTreeDepth) {
+             Object obj2 = parent.fetch(dict->getXRef());
+             if (obj2.isDict()) {
+                 return fieldLookup(obj2.getDict(), key, usedParents);
+diff --git a/poppler/Function.cc b/poppler/Function.cc
+index 313b58d..9f217a6 100644
+--- a/poppler/Function.cc
++++ b/poppler/Function.cc
+@@ -698,7 +698,7 @@ StitchingFunction::StitchingFunction(Dict *dict, RefRecursionChecker &usedParent
+     for (i = 0; i < k; ++i) {
+         Ref ref;
+         Object obj2 = obj1.getArray()->get(i, &ref);
+-        if (!usedParents.insert(ref)) {
++        if (!usedParents.insert(ref) || usedParents.size() > maxTreeDepth) {
+             return;
+         }
+         const RefRecursionCheckerRemover remover(usedParents, ref);
+diff --git a/poppler/Gfx.cc b/poppler/Gfx.cc
+index 2436159..b26e7aa 100644
+--- a/poppler/Gfx.cc
++++ b/poppler/Gfx.cc
+@@ -691,6 +691,9 @@ void Gfx::go(DisplayType displayType)
+             }
+ 
+             // check for an abort
++            if (isInterrupted && isInterrupted()) {
++                break;
++            }
+             if (abortCheckCbk) {
+                 if (updateLevel - lastAbortCheck > 10) {
+                     if ((*abortCheckCbk)(abortCheckCbkData)) {
+@@ -853,11 +856,19 @@ Goffset Gfx::getPos()
+ 
+ void Gfx::opSave(Object /*args*/[], int /*numArgs*/)
+ {
++    if (stackHeight >= maxSavedStates) {
++        skippedSaves++;
++        return;
++    }
+     saveState();
+ }
+ 
+ void Gfx::opRestore(Object /*args*/[], int /*numArgs*/)
+ {
++    if (skippedSaves > 0) {
++        skippedSaves--;
++        return;
++    }
+     restoreState();
+ }
+ 
+diff --git a/poppler/Gfx.h b/poppler/Gfx.h
+index d620577..fc8a228 100644
+--- a/poppler/Gfx.h
++++ b/poppler/Gfx.h
+@@ -225,6 +225,9 @@ private:
+ 
+     GfxState *state; // current graphics state
+     int stackHeight; // the height of the current graphics stack
++    // Each saved state takes 700 bytes. Beyond this many, a save and its restore are left out.
++    static constexpr int maxSavedStates = 100000;
++    int skippedSaves = 0;
+     std::vector<int> stateGuards; // a stack of state limits; to guard against unmatched pops
+     bool fontChanged; // set if font or text matrix has changed
+     GfxClipType clip; // do a clip?
+diff --git a/poppler/Object.h b/poppler/Object.h
+index 382fc39..d986d0c 100644
+--- a/poppler/Object.h
++++ b/poppler/Object.h
+@@ -116,6 +116,9 @@ inline bool operator<(const Ref lhs, const Ref rhs) noexcept
+     return lhs.gen < rhs.gen;
+ }
+ 
++// How deep Poppler follows trees in a file. A deeper one would exhaust the stack.
++constexpr int maxTreeDepth = 100;
++
+ struct RefRecursionChecker
+ {
+     RefRecursionChecker() = default;
+@@ -136,6 +139,8 @@ struct RefRecursionChecker
+ 
+     void remove(Ref ref) { alreadySeenRefs.erase(ref.num); }
+ 
++    size_t size() const { return alreadySeenRefs.size(); }
++
+ private:
+     std::set<int> alreadySeenRefs;
+ };
+diff --git a/poppler/Outline.cc b/poppler/Outline.cc
+index e13f682..e506cf6 100644
+--- a/poppler/Outline.cc
++++ b/poppler/Outline.cc
+@@ -464,6 +464,9 @@ std::vector<OutlineItem *> *OutlineItem::readItemList(OutlineItem *parent, const
+         alreadyRead.insert(parentO->getRef());
+         parentO = parentO->parent;
+     }
++    if (alreadyRead.size() > maxTreeDepth) {
++        return items;
++    }
+ 
+     Object tempObj = firstItemRef->copy();
+     while (tempObj.isRef() && (tempObj.getRefNum() >= 0) && (tempObj.getRefNum() < xrefA->getNumObjects()) && alreadyRead.insert(tempObj.getRef())) {
+diff --git a/poppler/PageLabelInfo.cc b/poppler/PageLabelInfo.cc
+index 0eed19b..91e12a0 100644
+--- a/poppler/PageLabelInfo.cc
++++ b/poppler/PageLabelInfo.cc
+@@ -75,8 +75,12 @@ PageLabelInfo::PageLabelInfo(const Dict &tree, int numPages)
+     curr->length = std::max(0, numPages - curr->base);
+ }
+ 
+-void PageLabelInfo::parse(const Dict &tree, RefRecursionChecker &alreadyParsedRefs)
++void PageLabelInfo::parse(const Dict &tree, RefRecursionChecker &alreadyParsedRefs, int depth)
+ {
++    if (depth > maxTreeDepth) {
++        return;
++    }
++
+     // leaf node
+     Object nums = tree.lookup("Nums");
+     if (nums.isArray()) {
+@@ -109,7 +113,7 @@ void PageLabelInfo::parse(const Dict &tree, RefRecursionChecker &alreadyParsedRe
+                 continue;
+             }
+             if (kid.isDict()) {
+-                parse(*kid.getDict(), alreadyParsedRefs);
++                parse(*kid.getDict(), alreadyParsedRefs, depth + 1);
+             }
+         }
+     }
+diff --git a/poppler/PageLabelInfo.h b/poppler/PageLabelInfo.h
+index 68d0d09..2b58cf7 100644
+--- a/poppler/PageLabelInfo.h
++++ b/poppler/PageLabelInfo.h
+@@ -33,7 +33,7 @@ public:
+     bool indexToLabel(int index, GooString *label) const;
+ 
+ private:
+-    void parse(const Dict &tree, RefRecursionChecker &parsedRefs);
++    void parse(const Dict &tree, RefRecursionChecker &parsedRefs, int depth = 0);
+ 
+     struct Interval
+     {
+diff --git a/poppler/Stream.cc b/poppler/Stream.cc
+index ad60c40..e081ddd 100644
+--- a/poppler/Stream.cc
++++ b/poppler/Stream.cc
+@@ -88,6 +88,8 @@
+ #    include "JPXStream.h"
+ #endif
+ 
++bool (*isInterrupted)() = nullptr;
++
+ //------------------------------------------------------------------------
+ // Stream (base class)
+ //------------------------------------------------------------------------
+diff --git a/poppler/Stream.h b/poppler/Stream.h
+index 267d2eb..2331819 100644
+--- a/poppler/Stream.h
++++ b/poppler/Stream.h
+@@ -58,6 +58,11 @@
+ #include "goo/GooCheckedOps.h"
+ 
+ class GooFile;
++// A program can stop the work on a page and the unpacking of streams, which then end early. A small file can hold
++// gigabytes, and poppler-cpp has no other way to stop.
++#define POPPLER_HAS_INTERRUPT 1
++extern POPPLER_PRIVATE_EXPORT bool (*isInterrupted)();
++
+ class BaseStream;
+ class CachedFile;
+ class SplashBitmap;
+@@ -180,6 +185,10 @@ public:
+         }
+         while (continueReading && (readChars = doGetChars(charsToRead, buf.data() + length)) != 0) {
+             length += readChars;
++            if (length > 512 * 1024 * 1024) {
++                error(errSyntaxError, -1, "Stream is too large to read as a whole");
++                return {};
++            }
+             if (readChars == charsToRead) {
+                 if (lookChar() != EOF) {
+                     if (unlikely(checkedAdd(size, sizeIncrement, &size))) {

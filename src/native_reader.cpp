@@ -146,6 +146,8 @@ public:
 		TableFunctionInput decode(decode_bind.get(), local.decode_local.get(), decode_global.get());
 		if (!skipped) {
 			bind.info.decode.function(context, decode, local.chunk);
+			// Poppler ends early when it is stopped, without an error.
+			context.BlockingInterruptCheck();
 		}
 		if (bind.info.decode.projection_pushdown) {
 			output.Reference(local.chunk);

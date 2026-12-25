@@ -1,5 +1,6 @@
 // PDF/A rules about XMP metadata.
 #include "pdfa_internal.hpp"
+#include "qpdf_guard.hpp"
 #include "pdfa_xmp.hpp"
 
 #include <qpdf/Buffer.hh>
@@ -31,8 +32,7 @@ static const char *const TYPE = "http://www.aiim.org/pdfa/ns/type#";
 static const char *const FIELD = "http://www.aiim.org/pdfa/ns/field#";
 
 static std::string StreamBytes(QPDFObjectHandle stream) {
-	const auto data = stream.getStreamData(qpdf_dl_generalized);
-	return std::string(reinterpret_cast<const char *>(data->getBuffer()), data->getSize());
+	return pdf_qpdf::StreamData(stream).Bytes();
 }
 
 static std::string TextOf(const XmpPacket &packet, const char *space, const char *name) {

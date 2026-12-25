@@ -10,25 +10,6 @@
 
 namespace pdf_qpdf {
 
-namespace {
-
-std::vector<QPDFObjectHandle> Annotations(QPDFObjectHandle page) {
-	auto annotations = page.getKey("/Annots");
-	return annotations.isArray() ? annotations.getArrayAsVector() : std::vector<QPDFObjectHandle>();
-}
-
-std::vector<QPDFObjectHandle> Widgets(QPDFObjectHandle page) {
-	std::vector<QPDFObjectHandle> widgets;
-	for (auto &annotation : Annotations(page)) {
-		if (annotation.isIndirect() && annotation.isDictionary() &&
-		    annotation.getKey("/Subtype").isNameAndEquals("/Widget")) {
-			widgets.push_back(annotation);
-		}
-	}
-	return widgets;
-}
-
-// The widget, its field, and the groups above, topmost last.
 std::vector<QPDFObjectHandle> Ancestry(QPDFObjectHandle widget) {
 	std::vector<QPDFObjectHandle> chain;
 	QPDFObjGen::set seen;
@@ -56,6 +37,45 @@ void ForEachField(QPDFObjectHandle field, const std::function<void(QPDFObjectHan
 	}
 }
 
+bool IsSigned(QPDFObjectHandle field) {
+	QPDFObjectHandle type = QPDFObjectHandle::newNull();
+	bool has_value = false;
+	for (auto &node : Ancestry(field)) {
+		type = type.isNull() ? node.getKey("/FT") : type;
+		has_value = has_value || node.getKey("/V").isDictionary();
+	}
+	return has_value && type.isNameAndEquals("/Sig");
+}
+
+bool BecomesStamp(QPDFObjectHandle signature) {
+	if (!signature.getKey("/AP").getKeyIfDict("/N").isStream()) {
+		return false;
+	}
+	for (auto key : {"/FT", "/Ff", "/T", "/TU", "/V", "/SV", "/Lock", "/Parent", "/DA", "/MK"}) {
+		signature.removeKey(key);
+	}
+	signature.replaceKey("/Subtype", QPDFObjectHandle::newName("/Stamp"));
+	return true;
+}
+
+namespace {
+
+std::vector<QPDFObjectHandle> Annotations(QPDFObjectHandle page) {
+	auto annotations = page.getKey("/Annots");
+	return annotations.isArray() ? annotations.getArrayAsVector() : std::vector<QPDFObjectHandle>();
+}
+
+std::vector<QPDFObjectHandle> Widgets(QPDFObjectHandle page) {
+	std::vector<QPDFObjectHandle> widgets;
+	for (auto &annotation : Annotations(page)) {
+		if (annotation.isIndirect() && annotation.isDictionary() &&
+		    annotation.getKey("/Subtype").isNameAndEquals("/Widget")) {
+			widgets.push_back(annotation);
+		}
+	}
+	return widgets;
+}
+
 // Keeps only the children for which `keep` holds.
 void Filter(QPDFObjectHandle field, const std::function<bool(QPDFObjectHandle)> &keep) {
 	auto kids = field.getKey("/Kids");
@@ -71,17 +91,6 @@ void Filter(QPDFObjectHandle field, const std::function<bool(QPDFObjectHandle)> 
 	field.replaceKey("/Kids", kept);
 }
 
-bool IsSigned(QPDFObjectHandle field) {
-	QPDFObjectHandle type = QPDFObjectHandle::newNull();
-	bool has_value = false;
-	for (auto &node : Ancestry(field)) {
-		type = type.isNull() ? node.getKey("/FT") : type;
-		has_value = has_value || node.getKey("/V").isDictionary();
-	}
-	return has_value && type.isNameAndEquals("/Sig");
-}
-
-// The new file is not the one that was signed. What a signature shows on the page stays, as a stamp, without the claim.
 void DropSignatures(const CopiedPages &copied, const QPDFObjGen::set &signatures) {
 	if (signatures.empty()) {
 		return;
@@ -89,14 +98,8 @@ void DropSignatures(const CopiedPages &copied, const QPDFObjGen::set &signatures
 	for (auto page : copied.pages) {
 		auto kept = QPDFObjectHandle::newArray();
 		for (auto &annotation : Annotations(page.copy)) {
-			if (signatures.count(annotation.getObjGen())) {
-				if (!annotation.getKey("/AP").getKeyIfDict("/N").isStream()) {
-					continue;
-				}
-				for (auto key : {"/FT", "/Ff", "/T", "/TU", "/V", "/SV", "/Lock", "/Parent", "/DA", "/MK"}) {
-					annotation.removeKey(key);
-				}
-				annotation.replaceKey("/Subtype", QPDFObjectHandle::newName("/Stamp"));
+			if (signatures.count(annotation.getObjGen()) && !BecomesStamp(annotation)) {
+				continue;
 			}
 			kept.appendItem(annotation);
 		}
@@ -150,7 +153,7 @@ void FormAssembler::Add(const CopiedPages &copied) {
 		for (auto &widget : Widgets(page.original)) {
 			originals.emplace(widget.getObjGen(), widget);
 			auto chain = Ancestry(widget);
-			auto copy = Ancestry(out.copyForeignObject(widget));
+			auto copy = Ancestry(CopyObject(out, copied.source, widget));
 			for (auto &node : copy) {
 				alive.add(node);
 			}
@@ -167,7 +170,7 @@ void FormAssembler::Add(const CopiedPages &copied) {
 		const auto found = copy_of.find(original.getObjGen());
 		if (copied.whole) {
 			// Some fields have no widget, only a value.
-			fields.push_back(out.copyForeignObject(original));
+			fields.push_back(CopyObject(out, copied.source, original));
 		} else if (found != copy_of.end()) {
 			fields.push_back(found->second);
 		}
@@ -294,7 +297,7 @@ void FormAssembler::AddDefaults(const CopiedPages &copied, const std::vector<QPD
 		auto all = form.getKey("/CO");
 		all = all.isArray() ? all : QPDFObjectHandle::newArray();
 		for (auto &original : order.getArrayAsVector()) {
-			auto field = original.isIndirect() ? out.copyForeignObject(original) : original;
+			auto field = original.isIndirect() ? CopyObject(out, copied.source, original) : original;
 			if (field.isIndirect() && listed.count(field.getObjGen())) {
 				all.appendItem(field);
 			}
