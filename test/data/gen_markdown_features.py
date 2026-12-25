@@ -111,6 +111,7 @@ for i in range(24):
     notes += f"BT /R 10 Tf 1 0 0 1 66 {700 - 12 * i} Tm " + justify(ends, 235) + " ET\n"
     starts = "of the hills reaches the wide sea and" if i == 0 else COLUMN_WORDS[2].format("right")
     notes += f"BT /R 10 Tf 1 0 0 1 320 {700 - 12 * i} Tm " + justify(starts, 235) + " ET\n"
+notes += show(170, 40, ("C", "17"))  # a page number under the first column
 notes += show(66, 390, ("R", "1 The gauge at the bridge was moved in spring."), size=8)
 
 # The head of a form, a chapter whose number stands above its title, wide line spacing, and
@@ -126,6 +127,8 @@ report += show(72, 390, ("M", "Steps for reading the gauge:"))
 report += lines(80, 366, "1. Wait until the water is still.", "2. Read the scale.")
 report += show(72, 320, ("M", "Table: Rivers and their lengths"), size=14)
 report += show(72, 290, ("M", "Anna Berg, Karl Lang, Maria Roth, Paul Stein"))
+
+report += show(72, 260, ("B", "85% of the readers agree"), size=20)
 
 contents = show(72, 740, ("B", "Contents"), size=20)
 entries = ["Thanks to the readers", "About the authors", "Introduction", "Part one", "The first gauge"]

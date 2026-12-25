@@ -465,6 +465,12 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 	return lines;
 }
 
+static bool ElemIsProse(const ElemLine &line) {
+	const auto words = std::count_if(line.words.begin(), line.words.end(),
+	                                 [](const ElemWord &word) { return LayoutIsAlphabeticWord(word.text); });
+	return words >= 5 && static_cast<size_t>(words) * 2 > line.words.size();
+}
+
 // The gap between the lines of the page's running text, taken where a line runs to the end
 // of its column, or as far as the next one, and that goes on below. 0 when the page has too few such lines.
 static double ElemRunningTextGap(const std::vector<ElemLine> &lines) {
@@ -476,7 +482,7 @@ static double ElemRunningTextGap(const std::vector<ElemLine> &lines) {
 		// A title or a page number may reach further right than the lines of the text.
 		const bool is_full = prev.column_x1 - prev.reading_x1 < 0.1 * (prev.column_x1 - prev.reading_x0) ||
 		                     std::fabs(cur.reading_x1 - prev.reading_x1) < 2.0 * height;
-		if (prev.table < 0 && cur.table < 0 && prev.words.size() >= 5 && is_full &&
+		if (prev.table < 0 && cur.table < 0 && ElemIsProse(prev) && is_full &&
 		    prev.words.front().rotation == lines.front().words.front().rotation &&
 		    std::fabs(cur.reading_x0 - prev.reading_x0) < height && gap > -0.5 * height && gap < 3.0 * height &&
 		    !ElemIsListMarkerLine(cur.text) && !HasDottedLeader(prev.text)) {

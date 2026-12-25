@@ -53,6 +53,10 @@ bool HasLetterOrDigit(const string &text) {
 	return std::any_of(text.begin(), text.end(), [](unsigned char c) { return isalnum(c) || c >= 0x80; });
 }
 
+bool HasLetter(const string &text) {
+	return std::any_of(text.begin(), text.end(), [](unsigned char c) { return isalpha(c) || c >= 0x80; });
+}
+
 bool StartsLowerCase(const string &text) {
 	utf8proc_int32_t first = 0;
 	utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data()), UnsafeNumericCast<int64_t>(text.size()),
@@ -129,7 +133,9 @@ string StyledText(std::vector<Span> words) {
 	string out;
 	for (auto &span : spans) {
 		string mark;
-		if (span.style.monospaced) {
+		if (span.style.monospaced && spans.size() == 1 && !HasLetter(span.text)) {
+			mark = ""; // a page number
+		} else if (span.style.monospaced) {
 			mark = span.text.find('`') == string::npos ? "`" : "";
 		} else if (span.style.bold || span.style.italic) {
 			mark = span.style.bold && span.style.italic ? "***" : span.style.bold ? "**" : "*";
@@ -361,10 +367,6 @@ std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end) 
 	return starts;
 }
 
-bool HasLetter(const string &text) {
-	return std::any_of(text.begin(), text.end(), [](unsigned char c) { return isalpha(c) || c >= 0x80; });
-}
-
 // "2.1", "IV." or "B." in front of a section's title.
 bool IsSectionNumber(const string &text) {
 	return isupper(static_cast<unsigned char>(text[0])) != 0
@@ -411,6 +413,12 @@ bool IsListOfNames(const string &text) {
 	return std::count(text.begin(), text.end(), ',') >= 3 || text.find("\xE2\x80\xA0") != string::npos || // †
 	       text.find("\xE2\x80\xA1") != string::npos ||                                                   // ‡
 	       text.find("\xE2\x88\x97") != string::npos;                                                     // ∗
+}
+
+// "20% more": a result in large type, as on a poster.
+bool StartsWithShare(const string &text) {
+	const auto end = text.find_first_not_of("0123456789.,~");
+	return end != string::npos && end > 0 && text[end] == '%';
 }
 
 // A line whose parts stand far apart, such as a college on the left and a course on the
@@ -624,11 +632,20 @@ bool StartsWithNoteMark(const ElemLine &line) {
 	                   [&](const char *sign) { return StringUtil::StartsWith(line.text, sign); });
 }
 
-// Moves the footnotes under a column behind the text of all columns. The sentence above
-// them goes on at the top of the next column.
+// Moves the footnotes and the page number under a column behind the text of all columns.
+// The sentence above them goes on at the top of the next column.
 void MoveFootnotes(PdfElementPage &page, double body_size) {
-	auto is_small = [&](const ElemLine &line) {
-		return line.table < 0 && line.has_font && line.font_size < 0.93 * body_size;
+	auto is_smaller = [&](const ElemLine &line, double ratio) {
+		return line.table < 0 && line.has_font && line.font_size < ratio * body_size;
+	};
+	// Whether the notes start with this line: in much smaller type, or a little smaller and
+	// well below the text.
+	auto stands_apart = [](LineIterator line) {
+		return line->reading_y0 - (line - 1)->reading_y1 > 1.5 * (line->reading_y1 - line->reading_y0);
+	};
+	auto starts_notes = [&](LineIterator line) {
+		return StartsWithNoteMark(*line) && line->reading_y0 > 0.4 * page.height &&
+		       (is_smaller(*line, 0.93) || stands_apart(line));
 	};
 	std::vector<ElemLine> text, notes;
 	for (auto column = page.lines.begin(); column != page.lines.end();) {
@@ -638,12 +655,16 @@ void MoveFootnotes(PdfElementPage &page, double body_size) {
 		}
 		auto note = end;
 		if (end != page.lines.end()) {
-			while (note != column && is_small(*(note - 1))) {
-				--note;
+			auto last = end;
+			if (last - 1 != column && PageNumber((last - 1)->text) > 0 && stands_apart(last - 1) &&
+			    (last - 1)->reading_y0 > 0.85 * page.height) {
+				note = --last;
 			}
-			// A column all in small type is something else, such as a list of references.
-			if (note == column || note == end || !StartsWithNoteMark(*note) || note->reading_y0 < 0.4 * page.height) {
-				note = end;
+			while (last - 1 != column && is_smaller(*(last - 1), 0.97)) {
+				--last;
+			}
+			if (last != note && starts_notes(last)) {
+				note = last;
 			}
 		}
 		std::move(column, note, std::back_inserter(text));
@@ -657,7 +678,7 @@ void MoveFootnotes(PdfElementPage &page, double body_size) {
 string ToMarkdown(std::vector<PdfElementPage> &pages) {
 	const double body_size = DocumentBodySize(pages);
 	for (auto &page : pages) {
-		if (!page.is_ocr) {
+		if (!page.is_ocr && !page.lines.empty() && page.lines.front().words.front().rotation == 0) {
 			MoveFootnotes(page, body_size);
 		}
 	}
@@ -694,7 +715,7 @@ string ToMarkdown(std::vector<PdfElementPage> &pages) {
 		}
 		const auto begin = page->lines.begin() + element.first_line;
 		may_be_heading.push_back(!running_lines.Contains(element) && !IsTurned(*page, *begin) &&
-		                         HasLetter(element.text) && !HasWideGap(*begin) &&
+		                         HasLetter(element.text) && !HasWideGap(*begin) && !StartsWithShare(element.text) &&
 		                         !IsCaption(JoinLines(begin, page->lines.begin() + element.end_line)));
 		is_heading.push_back(element.element_type == "heading" && may_be_heading.back() &&
 		                     !HasDottedLeader(begin->text));
@@ -730,7 +751,7 @@ string ToMarkdown(std::vector<PdfElementPage> &pages) {
 			add(TableToMarkdown(page->tables[begin->table].cells), false);
 			continue;
 		}
-		if (!is_heading_by_size && std::all_of(begin, end, IsMonospaced)) {
+		if (!is_heading_by_size && HasLetter(element->text) && std::all_of(begin, end, IsMonospaced)) {
 			// Blank lines divide code into several elements.
 			while (element + 1 != elements.end() && element[1].page_number == element->page_number &&
 			       page->lines[element[1].first_line].table < 0 &&

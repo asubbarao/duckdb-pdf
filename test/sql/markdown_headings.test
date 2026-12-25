@@ -12,7 +12,7 @@ FROM range(1, 4) AS pages(page);
 
 # the number of a chapter joins the title below it; a title may have its number in the type
 # of the body, end in a colon or follow a paragraph without a gap; "Medi" is a bold face.
-# The two ends of a form's head, a caption and a list of names are no headings
+# The two ends of a form's head, a caption, a list of names and a share are no headings
 query I
 SELECT line FROM lines WHERE page = 1 AND line LIKE '#%';
 ----
@@ -27,6 +27,7 @@ SELECT line FROM lines WHERE page = 1 AND (line LIKE 'RIVER%' OR line LIKE '**%'
 RIVER COLLEGE GEO 181
 **Table: Rivers and their lengths**
 **Anna Berg, Karl Lang, Maria Roth, Paul Stein**
+**85% of the readers agree**
 
 # lines set far apart are still one paragraph, for every grain that reads blocks
 query II
@@ -53,6 +54,13 @@ SELECT count(*) FILTER (contains(line, 'until the water of the hills reaches')),
 FROM lines WHERE page = 2;
 ----
 1	1
+
+# a page number in a typewriter font is no code, and comes after the text of all columns
+query I
+SELECT line FROM (SELECT line, row_number() OVER () AS n FROM lines WHERE page = 2 AND line <> '') WHERE n > 2;
+----
+1 The gauge at the bridge was moved in spring.
+17
 
 # contents without dots are lines and no table, whose first entry would be its heading
 query I
