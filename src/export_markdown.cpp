@@ -387,7 +387,6 @@ bool TypeChanges(const ElemLine &line, const ElemLine &next) {
 	                    : !next.words.front().style.bold && !StartsLowerCase(next.words.front().text);
 }
 
-
 // Whether the first line of a block is a numbered title that is a little larger than the text.
 bool IsLargerTitle(const ElemLine &line, double text_size) {
 	return line.words.size() > 1 && IsSectionNumber(line.words.front().text) && text_size > 0.0 &&
@@ -438,7 +437,17 @@ bool IsInCapitals(const ElemLine &line, double body_size) {
 // Where the paragraphs of a block start. The block ends at a gap; many documents have none
 // between paragraphs, but indent the first line or just end the last one early.
 std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end, bool is_item) {
-	if (IsRightToLeft(*begin)) {
+	// Text that runs the other way is another paragraph.
+	const bool right_to_left = IsRightToLeft(*begin);
+	const auto turn =
+	    std::find_if(begin, end, [&](const ElemLine &line) { return IsRightToLeft(line) != right_to_left; });
+	if (turn != end) {
+		auto starts = ParagraphStarts(begin, turn, is_item);
+		const auto others = ParagraphStarts(turn, end, false);
+		starts.insert(starts.end(), others.begin(), others.end());
+		return starts;
+	}
+	if (right_to_left) {
 		std::vector<ElemLine> mirrored;
 		std::transform(begin, end, std::back_inserter(mirrored), Mirrored);
 		for (auto &line : mirrored) {
@@ -481,9 +490,8 @@ std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end, 
 		auto leaves_item = [&](LineIterator line) {
 			const double tolerance = 0.3 * (line->y1 - line->y0);
 			return is_item && !item_ended && column == begin && begin->words.size() > 1 &&
-			       (line->x0 < begin->x0 - tolerance ||
-			        (line - 1 != begin && line->x0 < begin->x0 + tolerance &&
-			         std::fabs((line - 1)->x0 - begin->words[1].x0) < tolerance));
+			       (line->x0 < begin->x0 - tolerance || (line - 1 != begin && line->x0 < begin->x0 + tolerance &&
+			                                             std::fabs((line - 1)->x0 - begin->words[1].x0) < tolerance));
 		};
 		for (auto line = column; line != column_end; ++line) {
 			if (line == begin) {
@@ -508,8 +516,8 @@ std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end, 
 				starts_here = item_ended = true;
 			}
 			if (starts_here) {
-				item_ended = item_ended || (begin->words.size() > 1 &&
-				                            line->x0 < begin->words[1].x0 - 0.3 * (line->y1 - line->y0));
+				item_ended = item_ended ||
+				             (begin->words.size() > 1 && line->x0 < begin->words[1].x0 - 0.3 * (line->y1 - line->y0));
 				starts.push_back(line);
 			}
 		}
@@ -517,7 +525,6 @@ std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end, 
 	}
 	return starts;
 }
-
 
 // "Table 3" or "Fig. 2.1" or "Table:" starts a caption, which is no heading even in bold or
 // larger type.
@@ -567,9 +574,8 @@ bool IsHeadingByStyle(LineIterator begin, LineIterator end, double body_size, bo
 	auto words = JoinLines(begin, end);
 	const auto text = PlainText(words);
 	if (end - begin > 2 || Utf8CodepointCount(text) >= STYLED_HEADING_MAX_CHARS || !HasLetter(text) ||
-	    strchr(is_item ? ".,;:" : ".,;", text.back()) != nullptr || HasDottedLeader(text) ||
-	    begin->is_contents_entry || IsCaption(words) ||
-	    IsListOfNames(text)) {
+	    strchr(is_item ? ".,;:" : ".,;", text.back()) != nullptr || HasDottedLeader(text) || begin->is_contents_entry ||
+	    IsCaption(words) || IsListOfNames(text)) {
 		return false;
 	}
 	if (words.size() > 1 && isdigit(static_cast<unsigned char>(text[0])) && ElemIsListMarkerLine(text)) {
@@ -579,7 +585,8 @@ bool IsHeadingByStyle(LineIterator begin, LineIterator end, double body_size, bo
 	const bool italic = std::all_of(words.begin(), words.end(), [](const Span &word) { return word.style.italic; });
 	const bool numbered = words.size() > 1 && IsSectionNumber(words.front().text);
 	const bool in_capitals = end - begin == 1 && IsInCapitals(*begin, body_size);
-	return bold || (in_capitals && (numbered || words.size() < 6)) || (numbered && end - begin == 1 && (italic || IsLargerTitle(*begin, body_size)));
+	return bold || (in_capitals && (numbered || words.size() < 6)) ||
+	       (numbered && end - begin == 1 && (italic || IsLargerTitle(*begin, body_size)));
 }
 
 // "3. " in front of an element: an item of a list, or the number of a section.
@@ -781,10 +788,9 @@ public:
 			return true;
 		});
 		for_each_outer([&](const PdfElementRow &element) {
-			const bool is_page_number =
-			    PageNumber(element.text) > 0 && element.relative_size < ELEM_HEADING_SIZE_RATIO;
-			const bool around = element.end_line - element.first_line == 1 &&
-			                    (is_page_number || RepeatsNearby(element));
+			const bool is_page_number = PageNumber(element.text) > 0 && element.relative_size < ELEM_HEADING_SIZE_RATIO;
+			const bool around =
+			    element.end_line - element.first_line == 1 && (is_page_number || RepeatsNearby(element));
 			if (around) {
 				around_text.insert(&element);
 			}
@@ -930,19 +936,21 @@ LineIterator EndOfCode(LineIterator begin, LineIterator end) {
 // Whether a paragraph that ends a page goes on in the first one of the next.
 bool GoesOnInNextPage(const ElemLine &last, const ElemLine &next) {
 	const double height = last.y1 - last.y0;
-	if (IsRightToLeft(last) != IsRightToLeft(next) || StartsWithLetterMarker(next) || last.words.front().rotation != 0 ||
-	    std::fabs(last.size_signal - next.size_signal) > 0.03 * last.size_signal ||
+	if (IsRightToLeft(last) != IsRightToLeft(next) || StartsWithLetterMarker(next) ||
+	    last.words.front().rotation != 0 || std::fabs(last.size_signal - next.size_signal) > 0.03 * last.size_signal ||
 	    std::fabs((next.y1 - next.y0) - height) > 0.3 * height) {
 		return false;
 	}
 	if (StartsLowerCase(next.words.front().text)) {
 		return true;
 	}
-	static const char *ends[] = {".", ":", ";", "!", "?", "\"", "\xE2\x80\x9D", "\xE3\x80\x82", "\xEF\xBC\x81", "\xEF\xBC\x9F",
-	                             "\xD8\x9F", ")"}; // ” 。 ！ ？ ؟
-	const bool sentence_ends =
-	    std::any_of(std::begin(ends), std::end(ends), [&](const char *end) { return StringUtil::EndsWith(last.text, end); });
-	const auto first = IsRightToLeft(last) ? Mirrored(last) : last, second = IsRightToLeft(next) ? Mirrored(next) : next;
+	static const char *ends[] = {
+	    ".",        ":", ";", "!", "?", "\"", "\xE2\x80\x9D", "\xE3\x80\x82", "\xEF\xBC\x81", "\xEF\xBC\x9F",
+	    "\xD8\x9F", ")"}; // ” 。 ！ ？ ؟
+	const bool sentence_ends = std::any_of(std::begin(ends), std::end(ends),
+	                                       [&](const char *end) { return StringUtil::EndsWith(last.text, end); });
+	const auto first = IsRightToLeft(last) ? Mirrored(last) : last,
+	           second = IsRightToLeft(next) ? Mirrored(next) : next;
 	return !sentence_ends && !HadRoomFor(first, second, first.column_x0, first.column_x1);
 }
 
@@ -1011,8 +1019,8 @@ private:
 		std::vector<ElemLine> lines; // of a paragraph or an item, which may go on in the next page
 		int heading = -1;            // its index in `headings`
 		bool is_tight = false;       // no blank line between two of these
-		bool is_item = false;    // starts with the marker of a list
-		bool is_in_list = false; // that, or a later paragraph of an item
+		bool is_item = false;        // starts with the marker of a list
+		bool is_in_list = false;     // that, or a later paragraph of an item
 		bool is_around_text = false; // a running head or a page number
 	};
 	Block *LastOfText() {
@@ -1106,8 +1114,8 @@ string ToMarkdown(std::vector<PdfElementPage> &pages) {
 		// Code may start with a line of brackets, but a lone sign in its font is a part of a figure.
 		const bool has_letter =
 		    HasLetter(element->text) ||
-		    (page_goes_on && HasLetter(next->text) && IsMonospaced(*(end - 1)) && next->relative_size < ELEM_HEADING_SIZE_RATIO &&
-		     IsMonospaced(page->lines[next->first_line]));
+		    (page_goes_on && HasLetter(next->text) && IsMonospaced(*(end - 1)) &&
+		     next->relative_size < ELEM_HEADING_SIZE_RATIO && IsMonospaced(page->lines[next->first_line]));
 		LineIterator code = end; // the code at the end of the element starts here
 		if (!is_heading_by_size && !is_heading[index] && has_letter) {
 			// Code may go before a paragraph without a gap, or follow it.
@@ -1161,15 +1169,15 @@ string ToMarkdown(std::vector<PdfElementPage> &pages) {
 			} else {
 				// A paragraph set in from the marker belongs to its item.
 				blocks.AddParagraph(from, to, page->page_number,
-				                    is_list_item && StartOf(*from) - StartOf(*begin) > 0.7 * (begin->y1 - begin->y0));
+				                    is_list_item && IsRightToLeft(*from) == IsRightToLeft(*begin) &&
+				                        StartOf(*from) - StartOf(*begin) > 0.7 * (begin->y1 - begin->y0));
 			}
 		}
 		if (code != end) {
 			add_code();
 		}
 	}
-	return blocks.ToString(
-	    std::any_of(pages.begin(), pages.end(), [](const PdfElementPage &p) { return p.is_ocr; }));
+	return blocks.ToString(std::any_of(pages.begin(), pages.end(), [](const PdfElementPage &p) { return p.is_ocr; }));
 }
 
 } // namespace

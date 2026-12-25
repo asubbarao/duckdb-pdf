@@ -19,6 +19,11 @@ git clone --depth 1 https://github.com/opendataloader-project/opendataloader-ben
     --dataset tabula-java/src/test/resources/technology/tabula/icdar2013-dataset GeoTopo.pdf
 .venv/bin/python bench/text.py GeoTopo.pdf --tools duckdb,pypdfium2,pymupdf,pypdf,pdfplumber,pdftotext \
     --truth GeoTopo.pdf=py-pdf-benchmarks/read/extraction-ground-truth/GeoTopo-book.txt --repeats 20
+# Markdown of 60 printed documents of known structure: headings, lists, code, tables, in columns
+# and in five languages. Even seeds are held back. Needs Chromium
+.venv/bin/pip install "markitdown[pdf]"
+.venv/bin/python bench/make_markdown.py structure --count 60
+.venv/bin/python bench/markdown.py --structure structure --tools duckdb,pymupdf4llm,markitdown
 # 81 documents in 18 kinds of writing and layout, printed here together with their text. Needs
 # Chromium, pdflatex (texlive-latex-extra, texlive-fonts-recommended, lmodern) and the
 # packages fonts-noto-core and fonts-noto-cjk

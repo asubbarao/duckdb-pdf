@@ -1,0 +1,74 @@
+# name: test/sql/markdown_structure.test
+# description: lists, code, headings and paragraphs of a printed web page in the Markdown of pdf_text
+# group: [sql]
+
+require pdf
+
+statement ok
+CREATE TABLE lines AS
+SELECT number, string_split(pdf_text('test/data/markdown_structure.pdf', {format: 'markdown'}), chr(10))[number] AS line
+FROM range(1, 200) AS numbers(number);
+
+# sections of one size are as deep as their numbers say, and a title in capitals or a bold one
+# is a heading right above its paragraph too
+query I
+SELECT line FROM lines WHERE line LIKE '#%' ORDER BY number;
+----
+# Notes on two clocks
+## 1. Before the railway
+### 1.1 The dials
+#### THE PROGRAM
+## 2. After the railway
+## 3. Side by side
+
+# punctuation stands outside the marks
+query I
+SELECT count(*) FROM lines WHERE line LIKE '%. It is **wrong**, but **not slow**.';
+----
+1
+
+# bullets that the page draws, one list in another, and arrows
+query I
+SELECT left(line, 40) FROM lines
+WHERE regexp_matches(line, '^ *- ') AND number < (SELECT number FROM lines WHERE line LIKE '#### %') ORDER BY number;
+----
+- Oil the bearings
+    - Keep the key in the drawer
+    - Lock the door
+- Read both dials
+- Close the shutters
+- The harbour town had two clocks, and t
+
+# code right below a paragraph, from its first bracket to its last
+query I
+SELECT string_agg(line, '|' ORDER BY number) FROM lines
+WHERE number BETWEEN (SELECT number FROM lines WHERE line LIKE 'This prints%')
+                 AND (SELECT max(number) FROM lines WHERE line = '```');
+----
+This prints the town:||```|{|  "tower": "customs house",|  "error": 4|}|```
+
+# a paragraph that goes on in the next page is one, and so are those of the columns
+query I
+SELECT list(length(line) ORDER BY number) FROM lines WHERE line LIKE 'The harbour town%';
+----
+[236, 1211, 201, 201, 403, 201]
+
+# lists and paragraphs that start at the right, and those of a script without spaces, whose
+# font has one width without being a typewriter's
+query I
+SELECT left(line, 14) FROM lines
+WHERE regexp_matches(line, '[\x{600}-\x{6FF}\x{3040}-\x{30FF}\x{4E00}-\x{9FFF}]') ORDER BY number;
+----
+يولد جميع النا
+- يولد جميع ال
+- حرية
+すべての人間は、生れながらに
+1. すべての人間は、生れな
+2. 時計
+
+# a list in the left column does not run into the right one
+query I
+SELECT string_agg(line, '|' ORDER BY number) FROM lines
+WHERE line IN ('- one', '- two', '- three', '- four', '- five');
+----
+- one|- two|- three|- four|- five

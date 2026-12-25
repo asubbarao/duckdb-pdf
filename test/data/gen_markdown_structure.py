@@ -16,7 +16,9 @@ PROSE = (
     "The harbour town had two clocks, and they had never agreed. The one on the customs house ran four "
     "minutes fast, because the first harbour master wanted the clerks at their desks before the tide turned. "
 )
-ARABIC = "يولد جميع الناس أحرارا متساوين في الكرامة والحقوق. وقد وهبوا عقلا وضميرا وعليهم أن يعامل بعضهم بعضا بروح الإخاء."
+ARABIC = (
+    "يولد جميع الناس أحرارا متساوين في الكرامة والحقوق. وقد وهبوا عقلا وضميرا وعليهم أن يعامل بعضهم بعضا بروح الإخاء."
+)
 JAPANESE = "すべての人間は、生れながらにして自由であり、かつ、尊厳と権利とについて平等である。人間は、理性と良心とを授けられており、互いに同胞の精神をもって行動しなければならない。"
 
 HTML = f"""<!DOCTYPE html><meta charset="utf-8">
@@ -36,7 +38,7 @@ pre, code {{ font: 9pt "Liberation Mono", monospace }}
 </style>
 <h1>Notes on two clocks</h1>
 <h2>1. Before the railway</h2>
-<p>{PROSE}It is <b>wrong</b>, <b>slow</b>.</p>
+<p>{PROSE}It is <b>wrong</b>, but <b>not slow</b>.</p>
 <h3>1.1 The dials</h3>
 <ul><li>Oil the bearings<ul><li>Keep the key in the drawer</li><li>Lock the door</li></ul></li><li>Read both dials</li></ul>
 <ul class="arrows"><li>Close the shutters</li><li>{PROSE}</li></ul>
@@ -49,7 +51,7 @@ pre, code {{ font: 9pt "Liberation Mono", monospace }}
 <p>{PROSE * 6}</p>
 <h2>2. After the railway</h2>
 <p>The end.</p>
-<div class="new" dir="rtl" lang="ar"><p>{ARABIC}</p><ul><li>{ARABIC}</li><li>حرية</li></ul></div>
+<div dir="rtl" lang="ar" style="font-family: 'Noto Naskh Arabic'"><p>{ARABIC}</p><ul><li>{ARABIC}</li><li>حرية</li></ul></div>
 <div lang="ja" style="font-family: 'Noto Sans CJK JP', 'Noto Serif CJK JP', sans-serif"><p>{JAPANESE}</p><ol><li>{JAPANESE}</li><li>時計</li></ol></div>
 <div class="new"><h2>3. Side by side</h2><p>{PROSE}</p>
 <div class="columns"><p>{PROSE}</p><ul><li>one</li><li>two</li><li>three</li></ul><p>{PROSE * 2}</p><ul><li>four</li><li>five</li></ul><p>{PROSE}</p></div></div>
@@ -58,7 +60,13 @@ pre, code {{ font: 9pt "Liberation Mono", monospace }}
 with tempfile.TemporaryDirectory() as scratch:
     source = Path(scratch) / "page.html"
     source.write_text(HTML, encoding="utf-8")
-    options = ["--headless", "--no-sandbox", "--disable-gpu", "--no-pdf-header-footer", f"--user-data-dir={scratch}/profile"]
+    options = [
+        "--headless",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--no-pdf-header-footer",
+        f"--user-data-dir={scratch}/profile",
+    ]
     target = HERE / "markdown_structure.pdf"
     chromium = sys.argv[1] if len(sys.argv) > 1 else "chromium"
     subprocess.run([chromium, *options, f"--print-to-pdf={target}", source.as_uri()], check=True, capture_output=True)
