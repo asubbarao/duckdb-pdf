@@ -281,14 +281,20 @@ SELECT * FROM pdf_render(['a.pdf', 'b.pdf'], output_dir := 'previews', format :=
 In-memory rows contain `file, page, page_count, dpi, width, height, png`
 (`png BLOB`), or a final `svg VARCHAR` column for SVG. Page bounds and
 password are supported. Projection skips rendering if only page metadata is
-selected, and rendered rows stream one page at a time.
+selected, and rendered rows stream one page at a time. A page with more pixels than
+fit in 2 GB, four bytes each, is an error: use a lower `dpi` for a poster.
 
-With `output_dir`, rows are `file, page, out_path, width, height, bytes`.
+With `output_dir`, rows are `file, page, out_path, width, height, bytes`. All pages
+are written, on all threads, also when a LIMIT takes only some of the rows.
 Output is written beneath `output_dir/<stem>/pN.png` or `pN.svg`; missing
 directories are created and duplicate input stems are rejected. Export side effects run during execution, so
 EXPLAIN does not write files. Width/height report raster pixels.
 
 ## Document operations
+
+Files read by the table functions and the page pictures of `pdf_render` count against
+`memory_limit`. A cancelled query stops between pages or objects and removes the
+output it was writing; pages that `pdf_split` or `pdf_render` finished before stay.
 
 Writers act on local paths, check external-access permissions and publish each
 output atomically for text and COPY authoring, qpdf document operations, redaction, signing and persisted

@@ -289,7 +289,7 @@ static void CreateOutputDirectory(FileSystem &fs, const string &path) {
 	try {
 		fs.CreateDirectoriesRecursive(path);
 	} catch (const std::exception &e) {
-		throw IOException("pdf_render: could not create directory '%s': %s", path, string(e.what()));
+		throw IOException("pdf_render: could not create directory '%s': %s", path, ErrorData(e).RawMessage());
 	}
 }
 

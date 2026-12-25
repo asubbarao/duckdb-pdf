@@ -1,5 +1,6 @@
 // DuckDB's multi-file scan around one per-file decoder.
 #include "native_reader.hpp"
+#include "memory_reservation.hpp"
 #include "pdf_input.hpp"
 
 namespace duckdb {
@@ -41,6 +42,10 @@ public:
 			auto &fs = FileSystem::GetFileSystem(context);
 			handle = fs.OpenFile(file.path, FileFlags::FILE_FLAGS_READ);
 			file_size = fs.GetFileSize(*handle);
+			if (handle->OnDiskFile()) {
+				// Read-ahead can hold hundreds of files, more than a process may have open.
+				handle.reset();
+			}
 			if (bind.info.new_local) {
 				lanes = PdfScanLanes(context, static_cast<idx_t>(MaxValue<int64_t>(0, file_size)));
 			}
@@ -62,10 +67,17 @@ public:
 	}
 	AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &, LocalTableFunctionState &) override {
 		vector<unique_ptr<AsyncTask>> tasks;
-		auto self = shared_from_this();
+		// The scheduler can destroy a finished task after the query, and even after the database,
+		// which the reader needs to give its memory back. So the task does not own the reader.
+		weak_ptr<BaseFileReader> weak_reader = shared_from_this();
 		const auto charge = io_scheduled.exchange(true) ? 0 : MaxValue<int64_t>(0, file_size);
 		tasks.push_back(make_uniq<CallbackAsyncTask>(
-		    [self, &context]() { self->Cast<PdfNativeFileReader>().LoadInput(context); }, charge));
+		    [weak_reader, &context]() {
+			    if (auto reader = weak_reader.lock()) {
+				    reader->Cast<PdfNativeFileReader>().LoadInput(context);
+			    }
+		    },
+		    charge));
 		return AsyncResult::FromTasks(std::move(tasks), TaskSchedulerType::ASYNC);
 	}
 	bool TryInitializeScan(ClientContext &, GlobalTableFunctionState &, LocalTableFunctionState &local_p) override {
@@ -150,10 +162,15 @@ private:
 			return;
 		}
 		if (!input.error) {
+			// Not an error of the file, so ignore_errors does not skip it.
+			input_memory.Reserve(context, static_cast<idx_t>(MaxValue<int64_t>(0, file_size)));
 			try {
 				if (bind.info.decode.name == "read_pdf" && file_size > NumericLimits<int32_t>::Maximum()) {
 					throw IOException("read_pdf: '%s' is too large (%lld bytes; max ~2 GiB)", input.path,
 					                  (long long)file_size);
+				}
+				if (!handle) {
+					handle = FileSystem::GetFileSystem(context).OpenFile(input.path, FileFlags::FILE_FLAGS_READ);
 				}
 				ReadPdfHandleBytes(context, *handle, input.path, file_size, input.bytes);
 			} catch (...) {
@@ -167,6 +184,7 @@ private:
 	const PdfNativeBindData &bind;
 	unique_ptr<FunctionData> decode_bind;
 	PdfNativeInput input;
+	MemoryReservation input_memory; // for input.bytes
 	unique_ptr<FileHandle> handle;
 	int64_t file_size = 0;
 	std::mutex input_mutex;
