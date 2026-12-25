@@ -83,6 +83,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 		double width = 0;
 		bool had_text_layer = false;
 		bool native_not_usable = false;
+		bool is_blank = false;
 		int native_words = 0;
 		size_t readable_native_words = 0;
 		{
@@ -108,6 +109,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 			native_not_usable = had_text_layer && (TextLayerIsUnreadable(TallyBoxes(native_boxes)) ||
 			                                       NativeLayerIsAStampOverAScan(page, native_boxes));
 			readable_native_words = ReadableWordCount(native_boxes);
+			is_blank = native_boxes.empty() && !page.ShowsMoreThanText();
 		}
 
 		PdfOcrRow row;
@@ -115,7 +117,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 		row.had_text_layer = had_text_layer;
 		row.words = native_words;
 		const bool selected = row.page >= po.first_page && (po.last_page < 0 || row.page <= po.last_page);
-		if (!selected || (had_text_layer && !force && !native_not_usable)) {
+		if (!selected || is_blank || (had_text_layer && !force && !native_not_usable)) {
 			rows.push_back(row);
 			continue;
 		}
