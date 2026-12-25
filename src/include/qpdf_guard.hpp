@@ -8,6 +8,7 @@
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
 
+#include <stdexcept>
 #include <string>
 
 namespace pdf_qpdf {
@@ -19,6 +20,11 @@ constexpr unsigned long long MAX_UNPACKED = 1ULL << 30;
 // The unpacked bytes of a stream that is needed as a whole: page content, a font, a profile. A few
 // kilobytes can unpack to gigabytes, so there is a limit, far above what such streams have.
 // Throws a DocumentError beyond it, and a std::runtime_error when the stream cannot be decoded.
+// A stream whose filters fail or are unknown.
+struct DamagedStream : public std::runtime_error {
+	using std::runtime_error::runtime_error;
+};
+
 class StreamData {
 public:
 	explicit StreamData(QPDFObjectHandle stream);

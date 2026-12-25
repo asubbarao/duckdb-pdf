@@ -1,6 +1,5 @@
 // PDF/A rules that hold for an object wherever it is: streams and their filters, attached files, actions.
 #include "pdfa_internal.hpp"
-#include "qpdf_guard.hpp"
 
 #include <qpdf/Buffer.hh>
 #include <qpdf/QUtil.hh>
@@ -76,8 +75,7 @@ static void CheckAttachment(Checker &checker, QPDFObjectHandle file) {
 	if (checker.part != 2 || checker.embedded) {
 		return;
 	}
-	const pdf_qpdf::StreamData data(stream);
-	const auto &bytes = data.Bytes();
+	const auto bytes = checker.Decode(stream);
 	std::string problem = "not a PDF";
 	if (bytes.compare(0, 5, "%PDF-") == 0) {
 		const auto report = CheckAttachedPdf(bytes);

@@ -4,6 +4,8 @@
 unlisted_form.pdf   fields stand on the page, but the document has no form that lists them
 stale_form.pdf      one widget of a field kept an old value of its own
 cut_off.pdf         ends in the middle of an object: no table of objects, no trailer
+bad_stream.pdf      the content of the second page cannot be unpacked
+long_list.pdf       a page with a list of 10,001 annotations, none of which is one
 """
 import os
 
@@ -59,16 +61,45 @@ save(
     ),
 )
 TEXT = b"BT /F1 12 Tf 20 100 Td (Saved after all) Tj ET"
+PLAIN = b"<< /Length %d >>\nstream\n%s\nendstream" % (len(TEXT), TEXT)
+HELVETICA = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+CONTENT = b"/Contents %d 0 R /Resources << /Font << /F1 5 0 R >> >>"
 save(
     "cut_off.pdf",
     pdf(
         [
             b"<< /Type /Catalog /Pages 2 0 R >>",
             PAGES,
-            PAGE % b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >>",
-            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(TEXT), TEXT),
-            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            PAGE % (CONTENT % 4),
+            PLAIN,
+            HELVETICA,
         ],
         has_end=False,
+    ),
+)
+save(
+    "bad_stream.pdf",
+    pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>",
+            PAGE % (CONTENT % 4),
+            PLAIN,
+            HELVETICA,
+            PAGE % (CONTENT % 7),
+            b"<< /Length 12 /Filter /FlateDecode >>\nstream\nnot deflated\nendstream",
+        ]
+    ),
+)
+save(
+    "long_list.pdf",
+    pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            PAGES,
+            PAGE % (CONTENT % 4 + b" /Annots [%s]" % (b"0 " * 10001)),
+            PLAIN,
+            HELVETICA,
+        ]
     ),
 )

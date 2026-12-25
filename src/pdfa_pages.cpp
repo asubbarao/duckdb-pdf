@@ -90,10 +90,6 @@ private:
 	std::set<QPDFObjGen> seen; // forms, patterns and images already looked at
 };
 
-std::string StreamText(QPDFObjectHandle stream) {
-	return pdf_qpdf::StreamData(stream).Bytes();
-}
-
 QPDFObjectHandle PageChecker::Find(const Scope &scope, const std::string &category,
                                    const std::vector<Token> &operands) {
 	if (operands.empty() || operands.back().kind != Token::Name) {
@@ -160,7 +156,8 @@ void PageChecker::SetPattern(QPDFObjectHandle &space, const Scope &scope, const 
 	auto pattern = Find(scope, "/Pattern", operands);
 	if (pattern.isStream()) {
 		if (seen.insert(pattern.getObjGen()).second) {
-			Run(StreamText(pattern), {pattern.getDict().getKey("/Resources"), scope.resources}, State(), depth + 1);
+			Run(checker.Decode(pattern, page), {pattern.getDict().getKey("/Resources"), scope.resources}, State(),
+			    depth + 1);
 		}
 	} else if (pattern.isDictionary()) {
 		colors.Use(pattern.getKey("/Shading").getKeyIfDict("/ColorSpace"), scope.resources, page, {});
@@ -277,7 +274,8 @@ void PageChecker::ShowText(const std::string &text, const Scope &scope, const St
 		if (first_use) {
 			for (auto &glyph : font.getKey("/CharProcs").getDictAsMap()) {
 				if (glyph.second.isStream()) {
-					Run(StreamText(glyph.second), {font.getKey("/Resources"), scope.resources}, state, depth + 1);
+					Run(checker.Decode(glyph.second, page), {font.getKey("/Resources"), scope.resources}, state,
+					    depth + 1);
 				}
 			}
 		}
@@ -438,7 +436,7 @@ void PageChecker::RunForm(QPDFObjectHandle form, const Scope &outer, const State
 		checker.Broken(NO_REFERENCE, "has Ref", form, page);
 	}
 	auto fallback = outer.resources.isDictionary() ? outer.resources : outer.inherited;
-	Run(StreamText(form), {dict.getKey("/Resources"), fallback}, state, depth + 1);
+	Run(checker.Decode(form, page), {dict.getKey("/Resources"), fallback}, state, depth + 1);
 }
 
 void PageChecker::DrawObject(QPDFObjectHandle object, const Scope &scope, const State &state, int depth) {
@@ -628,7 +626,7 @@ void PageChecker::CheckPage(QPDFPageObjectHelper &helper, int number) {
 	const Scope scope = {object.getKey("/Resources"), helper.getAttribute("/Resources", false)};
 	std::string content;
 	for (auto &stream : helper.getPageContents()) {
-		content += StreamText(stream) + "\n";
+		content += checker.Decode(stream, page) + "\n";
 	}
 	Run(content, scope, State(), 0);
 	auto annotations = object.getKey("/Annots");

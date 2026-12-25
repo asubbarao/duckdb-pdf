@@ -2,6 +2,7 @@
 
 #include "pdfa_internal.hpp"
 #include "pdfa_xmp.hpp"
+#include "qpdf_guard.hpp"
 #include "qpdf_internal.hpp"
 
 #include <qpdf/QPDFExc.hh>
@@ -9,6 +10,8 @@
 #include <stdexcept>
 
 namespace pdf_pdfa {
+
+static const Rule DECODABLE = {"6.1.7", "6.1.7.1", "The content of a stream can be decoded"};
 
 int ObjectId(QPDFObjectHandle object) {
 	return object.isInitialized() && object.isIndirect() ? object.getObjectID() : 0;
@@ -30,6 +33,15 @@ void Checker::Broken(const Rule &rule, const std::string &detail, int object_id,
 	finding.object_id = object_id;
 	finding.detail = detail;
 	findings.push_back(finding);
+}
+
+std::string Checker::Decode(QPDFObjectHandle stream, int page) {
+	try {
+		return pdf_qpdf::StreamData(stream).Bytes();
+	} catch (const pdf_qpdf::DamagedStream &) {
+		Broken(DECODABLE, "damaged, or packed with an unknown filter", stream, page);
+		return "";
+	}
 }
 
 static Report CheckBytes(const std::string &pdf_bytes, const std::string &password, std::string level, bool embedded) {

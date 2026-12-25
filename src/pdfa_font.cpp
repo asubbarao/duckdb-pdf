@@ -1,6 +1,5 @@
 // One font as a PDF/A check needs it: what its dictionary says next to what its embedded program holds.
 #include "pdfa_font.hpp"
-#include "qpdf_guard.hpp"
 
 #include "pdfa_lexer.hpp"
 
@@ -10,10 +9,6 @@
 #include <cstdlib>
 
 namespace pdf_pdfa {
-
-static std::string StreamBytes(QPDFObjectHandle stream) {
-	return pdf_qpdf::StreamData(stream).Bytes();
-}
 
 static std::string NameOf(QPDFObjectHandle object) {
 	return object.isName() ? object.getName().substr(1) : std::string();
@@ -132,7 +127,8 @@ static std::map<unsigned, unsigned> ReadToUnicode(const std::string &text) {
 	return values;
 }
 
-FontChecker::Font::Font(FT_Library library, QPDFObjectHandle dictionary) : dict(dictionary), program(dictionary) {
+FontChecker::Font::Font(Checker &checker, FT_Library library, QPDFObjectHandle dictionary)
+    : dict(dictionary), program(dictionary) {
 	subtype = NameOf(dict.getKey("/Subtype"));
 	composite = subtype == "Type0";
 	if (composite) {
@@ -140,7 +136,7 @@ FontChecker::Font::Font(FT_Library library, QPDFObjectHandle dictionary) : dict(
 		if (descendants.isArray() && descendants.getArrayNItems() > 0) {
 			program = descendants.getArrayItem(0);
 		}
-		ReadCMap();
+		ReadCMap(checker);
 	}
 	name = NameOf(dict.getKey("/BaseFont"));
 	descriptor = program.getKeyIfDict("/FontDescriptor");
@@ -153,7 +149,7 @@ FontChecker::Font::Font(FT_Library library, QPDFObjectHandle dictionary) : dict(
 		}
 	}
 	if (file.isStream()) {
-		bytes = StreamBytes(file);
+		bytes = checker.Decode(file);
 		if (FT_New_Memory_Face(library, reinterpret_cast<const FT_Byte *>(bytes.data()),
 		                       static_cast<FT_Long>(bytes.size()), 0, &face) != 0) {
 			face = nullptr;
@@ -162,11 +158,11 @@ FontChecker::Font::Font(FT_Library library, QPDFObjectHandle dictionary) : dict(
 	auto unicode = dict.getKey("/ToUnicode");
 	has_to_unicode = !unicode.isNull();
 	if (unicode.isStream()) {
-		to_unicode = ReadToUnicode(StreamBytes(unicode));
+		to_unicode = ReadToUnicode(checker.Decode(unicode));
 	}
 	if (composite) {
 		ReadCidWidths();
-		ReadCidGlyphs();
+		ReadCidGlyphs(checker);
 	}
 }
 
@@ -176,7 +172,7 @@ FontChecker::Font::~Font() {
 	}
 }
 
-void FontChecker::Font::ReadCMap() {
+void FontChecker::Font::ReadCMap(Checker &checker) {
 	auto encoding = dict.getKey("/Encoding");
 	if (encoding.isName()) {
 		cmap.name = NameOf(encoding);
@@ -186,10 +182,10 @@ void FontChecker::Font::ReadCMap() {
 		cmap.name = NameOf(encoding.getDict().getKey("/CMapName"));
 		auto base = encoding.getDict().getKey("/UseCMap");
 		if (base.isStream()) {
-			cmap.Read(StreamBytes(base));
+			cmap.Read(checker.Decode(base));
 			cmap.parent.clear();
 		}
-		cmap.Read(StreamBytes(encoding));
+		cmap.Read(checker.Decode(encoding));
 		cmap.incomplete = !base.isStream() && (base.isName() || !cmap.parent.empty());
 	}
 }
@@ -228,10 +224,10 @@ void FontChecker::Font::ReadCidWidths() {
 	}
 }
 
-void FontChecker::Font::ReadCidGlyphs() {
+void FontChecker::Font::ReadCidGlyphs(Checker &checker) {
 	auto map = program.getKeyIfDict("/CIDToGIDMap");
 	if (map.isStream()) {
-		cid_to_gid = StreamBytes(map);
+		cid_to_gid = checker.Decode(map);
 		has_gid_map = true;
 	}
 	if (!face || !FT_IS_CID_KEYED(face)) {

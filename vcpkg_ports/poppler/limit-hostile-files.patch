@@ -212,6 +212,34 @@ index e13f682..e506cf6 100644
  
      Object tempObj = firstItemRef->copy();
      while (tempObj.isRef() && (tempObj.getRefNum() >= 0) && (tempObj.getRefNum() < xrefA->getNumObjects()) && alreadyRead.insert(tempObj.getRef())) {
+diff --git a/poppler/Page.cc b/poppler/Page.cc
+--- a/poppler/Page.cc
++++ b/poppler/Page.cc
+@@ -314,13 +314,13 @@
+ 
+     if (annotsObj.isArray() && annotsObj.arrayGetLength() > 10000) {
+         error(errSyntaxError, -1, "Page annotations object (page {0:d}) is likely malformed. Too big: ({1:d})", num, annotsObj.arrayGetLength());
+-        goto err2;
++        annotsObj.setToNull(); // the page is good without them
+     }
+     if (annotsObj.isRef()) {
+         auto resolvedObj = getAnnotsObject();
+         if (resolvedObj.isArray() && resolvedObj.arrayGetLength() > 10000) {
+             error(errSyntaxError, -1, "Page annotations object (page {0:d}) is likely malformed. Too big: ({1:d})", num, resolvedObj.arrayGetLength());
+-            goto err2;
++            annotsObj.setToNull(); // the page is good without them
+         }
+         if (!resolvedObj.isArray() && !resolvedObj.isNull()) {
+             error(errSyntaxError, -1, "Page annotations object (page {0:d}) is wrong type ({1:s})", num, resolvedObj.getTypeName());
+@@ -351,8 +351,6 @@
+ 
+     return;
+ 
+-err2:
+-    annotsObj.setToNull();
+ err1:
+     contents.setToNull();
+     ok = false;
 diff --git a/poppler/PageLabelInfo.cc b/poppler/PageLabelInfo.cc
 index 0eed19b..91e12a0 100644
 --- a/poppler/PageLabelInfo.cc

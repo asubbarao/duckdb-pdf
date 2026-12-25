@@ -31,13 +31,17 @@ static const char *const PROPERTY = "http://www.aiim.org/pdfa/ns/property#";
 static const char *const TYPE = "http://www.aiim.org/pdfa/ns/type#";
 static const char *const FIELD = "http://www.aiim.org/pdfa/ns/field#";
 
-static std::string StreamBytes(QPDFObjectHandle stream) {
-	return pdf_qpdf::StreamData(stream).Bytes();
-}
-
 static std::string TextOf(const XmpPacket &packet, const char *space, const char *name) {
 	const auto *property = packet.Find(space, name);
 	return property ? property->Value().text : "";
+}
+
+static std::string PacketBytes(QPDFObjectHandle stream) {
+	try {
+		return pdf_qpdf::StreamData(stream).Bytes();
+	} catch (const pdf_qpdf::DamagedStream &) {
+		return ""; // it claims nothing
+	}
 }
 
 std::string ClaimedLevel(QPDF &doc) {
@@ -45,7 +49,7 @@ std::string ClaimedLevel(QPDF &doc) {
 	if (!stream.isStream()) {
 		return "2b";
 	}
-	const auto packet = ParseXmp(StreamBytes(stream));
+	const auto packet = ParseXmp(PacketBytes(stream));
 	const std::string part = TextOf(packet, ID, "part");
 	const std::string conformance = TextOf(packet, ID, "conformance");
 	if (part != "1" && part != "2" && part != "3") {
@@ -305,7 +309,7 @@ void CheckMetadata(Checker &checker) {
 		if (main.getDict().hasKey("/Filter")) {
 			checker.Broken(METADATA_PLAIN, "has Filter", main);
 		}
-		const auto packet = ParseXmp(StreamBytes(main));
+		const auto packet = ParseXmp(checker.Decode(main));
 		CheckPacket(checker, packet, schemas, main);
 		CheckIdentification(checker, packet, main);
 		if (checker.part == 1) {
@@ -316,7 +320,7 @@ void CheckMetadata(Checker &checker) {
 		if (object.isStream() && object.getDict().getKey("/Type").isNameAndEquals("/Metadata") &&
 		    !(main.isStream() && object.getObjGen() == main.getObjGen())) {
 			XmpSchemas own = checker.part == 1 ? XmpSchemas(1) : schemas;
-			CheckPacket(checker, ParseXmp(StreamBytes(object)), own, object);
+			CheckPacket(checker, ParseXmp(checker.Decode(object)), own, object);
 		}
 	}
 }

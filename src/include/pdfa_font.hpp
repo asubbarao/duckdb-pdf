@@ -44,7 +44,7 @@ class FontChecker::Font {
 public:
 	static constexpr long UNKNOWN = -2;
 
-	Font(FT_Library library, QPDFObjectHandle dictionary);
+	Font(Checker &checker, FT_Library library, QPDFObjectHandle dictionary);
 	~Font();
 	Font(const Font &) = delete;
 	Font &operator=(const Font &) = delete;
@@ -81,9 +81,9 @@ public:
 	std::set<unsigned> checked_codes;
 
 private:
-	void ReadCMap();
+	void ReadCMap(Checker &checker);
 	void ReadCidWidths();
-	void ReadCidGlyphs();
+	void ReadCidGlyphs(Checker &checker);
 
 	std::string bytes; // FreeType reads from here for as long as the face lives
 	std::map<long, double> cid_widths;

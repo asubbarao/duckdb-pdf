@@ -60,3 +60,20 @@ query I
 SELECT count(*) FROM read_pdf_words('{TEST_DIR}/flat.pdf', auto_ocr := false) WHERE word = '3';
 ----
 0
+
+# One stream that cannot be unpacked is a finding, and the rest is still checked.
+query III
+SELECT page, object_id, detail FROM pdf_check('test/data/bad_stream.pdf') WHERE requirement LIKE '%can be decoded';
+----
+2	7	damaged, or packed with an unknown filter
+
+query I
+SELECT count(*) > 3 FROM pdf_check('test/data/bad_stream.pdf');
+----
+true
+
+# Poppler takes a page with more than 10,000 annotations for damaged.
+query I
+SELECT text FROM read_pdf('test/data/long_list.pdf', auto_ocr := false);
+----
+Saved after all
