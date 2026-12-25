@@ -2,9 +2,15 @@
 """Text that is not written like English (see test/sql/read_pdf_scripts.test): Hebrew and
 Arabic, Chinese, Japanese and Korean in encodings that a PDF only names, vertical text, and
 the fonts Chromium makes. Then pages whose order is easy to get wrong
-(test/sql/read_pdf_reading_order.test)."""
+(test/sql/read_pdf_reading_order.test), and fonts that say too little about their
+characters. Needs fonttools."""
 
+import zlib
+from io import BytesIO
 from pathlib import Path
+
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.ttGlyphPen import TTGlyphPen
 
 HERE = Path(__file__).resolve().parent
 
@@ -12,7 +18,8 @@ TO_UNICODE = "1 beginbfrange\n<0000><FFFF><0000>\nendbfrange\n"
 
 
 def write(name, pages, fonts, objects=()):
-    """`fonts` maps a name to the body of its dictionary; `objects` are numbered from 10."""
+    """`fonts` maps a name to the body of its dictionary; `objects` are numbered from 10. A
+    page of bytes is compressed already."""
     first = 10 + len(objects)
     bodies = {1: "<</Type/Catalog/Pages 2 0 R>>"}
     kids = " ".join(f"{first + 2 * i} 0 R" for i in range(len(pages)))
@@ -24,7 +31,10 @@ def write(name, pages, fonts, objects=()):
             f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {first + 2 * i + 1} 0 R"
             "/Resources<</Font 3 0 R>>>>"
         )
-        bodies[first + 2 * i + 1] = f"<</Length {len(page)}>>stream\n{page}endstream"
+        if isinstance(page, bytes):
+            bodies[first + 2 * i + 1] = stream(page.decode("latin-1"), "/Filter/FlateDecode")
+        else:
+            bodies[first + 2 * i + 1] = f"<</Length {len(page)}>>stream\n{page}endstream"
     out, offsets = b"%PDF-1.5\n", {}
     for number, body in sorted(bodies.items()):
         offsets[number] = len(out)
@@ -166,4 +176,73 @@ write(
         "U": composite("Identity-H", "Identity", "/ToUnicode 10 0 R", "/DW 500"),
     },
     [f"<</Length {len(TO_UNICODE)}>>stream\n{TO_UNICODE}endstream"],
+)
+
+# Fonts and content that say less than they should, or something wrong. Page by page:
+# 1: a character map that only refers to Adobe's own, 2: one that maps nothing
+incomplete = show("A", 12, 72, 720, bytes.fromhex("034A034B034C"))
+useless = show("E", 12, 72, 720, "人権宣言".encode("utf-16-be"))
+# 3: no map, but a font file that knows its characters. It claims to be more than twice as high as
+# its size, and its name is not UTF-8
+LETTERS = " Helo"
+builder = FontBuilder(1000, isTTF=True)
+glyphs = [".notdef"] + [f"glyph{i}" for i in range(1, len(LETTERS) + 1)]
+builder.setupGlyphOrder(glyphs)
+builder.setupCharacterMap({ord(letter): glyphs[i + 1] for i, letter in enumerate(LETTERS)})
+builder.setupGlyf({glyph: TTGlyphPen(None).glyph() for glyph in glyphs})
+builder.setupHorizontalMetrics({glyph: (500, 0) for glyph in glyphs})
+builder.setupHorizontalHeader(ascent=800, descent=-200)
+builder.setupPost(keepGlyphNames=False)
+builder.font["head"].created = builder.font["head"].modified = 0
+builder.font.recalcTimestamp = False
+file = BytesIO()
+builder.save(file)
+font_file = file.getvalue().decode("latin-1")
+embedded = "".join(f"{LETTERS.index(letter) + 1:04X}" for letter in "Hello")
+embedded = show("F", 10, 72, 720, bytes.fromhex(embedded))
+# 4: Chinese in a font that only its own name, in GBK, tells from a Western one
+gbk = show("S", 12, 72, 720, "中文 ABC".encode("gbk"))
+# 5: a space that the font calls by its number, 3
+numbered = drawn(72, 720, "two\3words")
+# 6: compressed content whose checksum is wrong
+broken = zlib.compress(text(72, 720, "The checksum of this page is wrong.").encode())[:-4] + b"\0\0\0\0"
+# 7: an operator without its operands
+short = text(72, 720, "Before") + "1 Td 2 Tm\n" + text(72, 700, "and after")
+# 8: a glyph that stands for a dot and a space
+dots = drawn(72, 720, "Total") + show("D", 10, 97, 720, b"\0A" * 4) + drawn(137, 720, "42")
+# 9: a Latin word that touches the Arabic one after it, in a font of its own
+mixed = drawn(72, 720, "\u0646\u0645") + show("W", 10, 82, 720, "Python".encode("utf-16-be"))
+mixed += drawn(117, 720, "\u0629\u063a\u0644 \u0627\u0630\u0647")
+# 10: a Thai vowel without a width, moved back over its letter
+thai = drawn(72, 720, "\u0e1e") + drawn(75.8, 720, "\u0e35") + drawn(77, 720, "\u0e19")
+
+
+def stream(data, extra=""):
+    return f"<</Length {len(data)}{extra}>>stream\n{data}\nendstream"
+
+
+write(
+    "incomplete_fonts.pdf",
+    [incomplete, useless, embedded, gbk, numbered, broken, short, dots, mixed, thai],
+    {
+        "R": "/Type/Font/Subtype/Type1/BaseFont/Times-Roman/Encoding/WinAnsiEncoding",
+        "A": composite("Identity-H", "Japan1", "/ToUnicode 11 0 R"),
+        "E": composite("UniJIS-UTF16-H", "Japan1", "/ToUnicode 12 0 R"),
+        "F": "/Type/Font/Subtype/Type0/BaseFont/Sch#F6n/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype"
+        "/CIDFontType2/BaseFont/Sch#F6n/CIDToGIDMap/Identity/DW 500/CIDSystemInfo<</Registry(Adobe)"
+        "/Ordering(Identity)/Supplement 0>>/FontDescriptor 14 0 R>>]",
+        "S": "/Type/Font/Subtype/TrueType/BaseFont/#CB#CE#CC#E5/Encoding/WinAnsiEncoding",
+        "U": composite("Identity-H", "Identity", "/ToUnicode 10 0 R", "/DW 500/W[3637[0]]"),
+        "W": composite("Identity-H", "Identity", "/ToUnicode 10 0 R", "/DW 500").replace("Sample", "Other"),
+        "D": composite("Identity-H", "Identity", "/ToUnicode 13 0 R", "/DW 1000"),
+    },
+    [
+        stream(TO_UNICODE),
+        stream("/Adobe-Japan1-UCS2 usecmap\n"),
+        stream("begincmap\nendcmap\n"),
+        stream("1 beginbfchar\n<0041><002E0020>\nendbfchar\n"),
+        "<</Type/FontDescriptor/FontName/Sch#F6n/Flags 4/Ascent 1900/Descent -500/CapHeight 700/ItalicAngle 0"
+        "/StemV 80/FontBBox[0 -200 1000 800]/FontFile2 15 0 R>>",
+        stream(font_file, f"/Length1 {len(font_file)}"),
+    ],
 )

@@ -51,10 +51,16 @@ count.
 
 | Set | duckdb-pdf | PyMuPDF | pdfplumber | Camelot, lattice | Camelot, stream |
 |---|---:|---:|---:|---:|---:|
-| ICDAR 2013 (67) | 0.978 (0.637 at first) | 0.715 | 0.585 | 0.573 | 0.630 |
-| opendataloader-bench (42) | 0.845 (0.750 before) | 0.725 | 0.515 | 0.465 | 0.492 |
-| Camelot's own test files (16) | 0.965 (0.594 before) | 0.635 | 0.453 | 0.532 | 0.806 |
-| tabula-java's own test files (8) | 0.975 (0.964 before) | 0.966 | 0.832 | 0.854 | 0.833 |
+| ICDAR 2013 (67) | 0.979 (0.637 at first) | 0.715 | 0.585 | 0.573 | 0.630 |
+| opendataloader-bench (42) | 0.852 (0.750 before) | 0.725 | 0.515 | 0.465 | 0.492 |
+| Camelot's own test files (16) | 0.972 (0.594 before) | 0.635 | 0.453 | 0.532 | 0.806 |
+| tabula-java's own test files (8) | 0.971 (0.964 before) | 0.966 | 0.832 | 0.854 | 0.833 |
+| Generated tables, held-back half (195) | 0.963 (0.917 before) | 0.896 | 0.299 | 0.289 | 0.773 |
+| False tables on 55 generated pages without one | 5 (13 before) | 7 | 5 | 2 | 55 |
+
+The generated tables come from `bench/make_tables.py --seeds 10`, in some forty styles. Fixes
+were developed on the odd seeds, where duckdb-pdf scores 0.977. The five false tables are all
+slides whose short texts stand in even columns.
 
 The ICDAR set takes duckdb-pdf 0.3 s, PyMuPDF 96 s, Camelot 16 s (stream) and 82 s
 (lattice), pdfplumber 31 s.
@@ -66,8 +72,8 @@ by its own evaluator; the other rows are the scores it publishes.
 | Engine | Overall | Reading order | Tables | Headings |
 |---|---:|---:|---:|---:|
 | opendataloader, hybrid (machine-learned) | 0.907 | 0.934 | 0.928 | 0.821 |
-| duckdb-pdf | 0.900 (0.844 before) | 0.930 | 0.827 | 0.840 |
-| duckdb-pdf, the 100 documents held back | 0.896 (0.863 before) | 0.929 | 0.778 | 0.837 |
+| duckdb-pdf | 0.906 (0.844 before) | 0.934 | 0.839 | 0.852 |
+| duckdb-pdf, the 100 documents held back | 0.899 (0.863 before) | 0.930 | 0.798 | 0.837 |
 | nutrient (commercial) | 0.885 | 0.925 | 0.708 | 0.819 |
 | docling (machine-learned) | 0.882 | 0.898 | 0.887 | 0.824 |
 | marker (machine-learned) | 0.861 | 0.890 | 0.808 | 0.796 |
@@ -136,6 +142,7 @@ inside formulas and labels in figures.
 | A6 | Read poor scans like good ones | `bench/ocr.py` now spoils each page in 22 ways. On dark paper nothing was read, white print on black or a shadow across the page each lost a fifth of the words, a page tilted by 10 degrees read as empty, and a page scanned upside down took four readings. The paper is now evened out first, the letters show which way up a page is before it is read, and blurred or small print is sharpened or enlarged | done (more words than pytesseract in all 22) |
 | A7 | Read right-to-left, Chinese, Japanese and Korean text in the order it is typed | Hebrew and Arabic came out in the order they are drawn, and Asian text whose encoding a PDF only names came out empty. The encodings are now built in (0.33 MB) | done (Arabic script 0.216 to 1.000, Hebrew 0.204 to 1.000, Japanese 0.482 to 1.000) |
 | A8 | Tell headings from other bold or large text in Markdown | Bold LaTeX titles, numbered titles and titles ending in a colon were missed; captions, author lists and form heads were taken for headings | done (headings 0.668 to 0.840) |
+| A9 | Read text whose font or page is damaged | 956 real PDFs, mostly the test files of pdf.js, pdfplumber, Camelot and Docling, on which pypdfium2 and PyMuPDF agree. We dropped the rest of a page after one bad operator or checksum, and characters whose font has an empty character map, or none beside a font file | done (0.992 to 0.996 of the letters both tools read) |
 | T1 | Read ruling lines the way they are painted | The current reader ignores saved graphics states, form XObjects, the crop box and page rotation, and counts clip paths as lines | done |
 | T2 | One grid per table, not per page | All rules on a page are pooled, so two ruled tables on one page break each other | done |
 | T3 | Keep merged cells whole, and split rows and columns that the page leaves unruled | Common in government tables; costs both precision and recall. A merged cell stands in its first column and the others are empty, as in the Python tools | done |
@@ -143,6 +150,7 @@ inside formulas and labels in figures.
 | T5 | Do not read a bullet list, or a chart beside prose, as a table | The largest sources of false cells in the competition set: a bullet from a symbol font was not known as one, and prose lined up like a last column. Precision 0.944 to 0.959, recall unchanged | done |
 | T6 | Read the lines of a tall ruled cell as rows when the cells beside it show them | A box drawn round many rows was one row when only blank lines part them, or when the bullets of a symbol font are boxed three lines tall. The two documents at fault went from 0.11 and 0.62 to 1.00 and 0.98, F1 from 0.956 to 0.974, and no EU document changed | done |
 | T7 | Read tables that are turned, nested, small, empty or labelled beside their rules | They were missed or cut wrongly on the test files of Camelot, tabula-java and opendataloader-bench | done (see the table of sets above) |
+| T8 | Read cells that wrap or stand close together, and report fewer false tables | Printed tables with known cells showed what the published sets do not: rows with wrapped lines in several columns, names of several lines, columns no wider apart than words. Letterheads, chart axes, formulas and lists of references were read as tables | done (held-back generated tables 0.917 to 0.963) |
 
 ## 4. Smaller and simpler code
 

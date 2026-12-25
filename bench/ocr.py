@@ -180,12 +180,17 @@ TOOLS = {
 }
 
 
+def whole_words(text):
+    """Tools differ in whether they join a word that is hyphenated at the end of a line."""
+    return re.sub(r"(?<=[^\W\d])(?:[-\u00ad\u2010]\s*\n|[\x02\ufffe]\s*)(?=[^\W\d])", "", text)
+
+
 def words(text):
-    return collections.Counter(re.findall(r"\w+", text))
+    return collections.Counter(re.findall(r"\w+", whole_words(text)))
 
 
 def flat(text):
-    return re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"\s+", " ", whole_words(text)).strip()
 
 
 def cpu_seconds():

@@ -1,5 +1,6 @@
 // OCR of one page, and when a page needs it.
 #include "pdf_page_ocr.hpp"
+#include "logical_order.hpp"
 #include "pdf_layout.hpp"
 #include "pdf_options.hpp"
 
@@ -373,8 +374,35 @@ static bool RetryAtDoubleDpi(const PdfOptions &po, const pdf_ocr::Options &opt, 
 	return po.ocr_retry && opt.backend == pdf_ocr::Backend::Tesseract && confidence < 55 && po.ocr_dpi < 400;
 }
 
+// The words Tesseract read, put into lines and columns the way the words of a text page
+// are. Its own text follows the blocks it cut the page into, which splits a table without
+// rules into columns: every description of an invoice first, and the amounts at the end.
+static pdf_ocr::TextResult OcrPageLaidOut(poppler::page *page, const PdfOptions &po, bool best_effort,
+                                          int32_t *dpi_used) {
+	const auto read = OcrPageWords(page, po, best_effort, dpi_used);
+	std::vector<LayoutWord> words;
+	words.reserve(read.words.size());
+	for (auto &word : read.words) {
+		words.push_back(LayoutWordFromOcr(word));
+	}
+	auto size = PageDisplayDimensions(*page);
+	if (read.rotation % 180 != 0) {
+		std::swap(size.first, size.second);
+	}
+	pdf_ocr::TextResult out;
+	out.text = LayoutPageText(words, size.first, size.second);
+	out.confidence = read.confidence;
+	out.backend_used = read.backend_used;
+	return out;
+}
+
 pdf_ocr::TextResult OcrPageResult(poppler::page *page, const PdfOptions &po, bool best_effort, int32_t *dpi_used) {
 	auto opt = MakeOcrOptions(po, best_effort);
+	// Chinese and Japanese have no spaces to tell the columns of a page from its text by.
+	const bool has_spaces = opt.language.rfind("chi", 0) != 0 && opt.language.rfind("jpn", 0) != 0;
+	if (opt.backend == pdf_ocr::Backend::Tesseract && LayoutIsAuto(po.layout) && has_spaces) {
+		return OcrPageLaidOut(page, po, best_effort, dpi_used);
+	}
 	auto [first, dpi] = OcrAtCandidateDpis<pdf_ocr::TextResult>(po, [&](int32_t candidate_dpi) {
 		auto dpi_opt = opt;
 		dpi_opt.dpi = candidate_dpi;
@@ -452,7 +480,47 @@ static string OcrPage(poppler::page *page, const PdfOptions &po, bool best_effor
 	return OcrPageResult(page, po, best_effort).text;
 }
 
-pdf_ocr::WordsResult OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort) {
+// Marks the words of a Hebrew or Arabic page, whose letters OCR gives in typed order, so
+// that its lines are read from the right. Names and phrases in Latin letters among them run
+// to the right; Tesseract lists the words of one in that order.
+static void MarkRightToLeft(std::vector<pdf_ocr::Word> &words) {
+	size_t to_left = 0;
+	std::vector<char> is_latin;
+	is_latin.reserve(words.size());
+	for (auto &word : words) {
+		bool latin = false;
+		for (size_t i = 0; i < word.text.size();) {
+			utf8proc_int32_t character = 0;
+			const auto length = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(word.text.data()) + i,
+			                                     static_cast<utf8proc_ssize_t>(word.text.size() - i), &character);
+			i += static_cast<size_t>(MaxValue<utf8proc_ssize_t>(length, 1));
+			if (length <= 0) {
+				continue;
+			}
+			if (pdf_page::RunsToTheLeft(static_cast<uint32_t>(character))) {
+				word.right_to_left = true;
+			} else if (character < 0x250 && utf8proc_category(character) >= UTF8PROC_CATEGORY_LU &&
+			           utf8proc_category(character) <= UTF8PROC_CATEGORY_LO) {
+				latin = true;
+			}
+		}
+		to_left += word.right_to_left;
+		is_latin.push_back(latin && !word.right_to_left);
+	}
+	if (2 * to_left <= words.size()) {
+		return;
+	}
+	int run = 0;
+	for (size_t i = 0; i < words.size(); i++) {
+		words[i].right_to_left = true;
+		if (is_latin[i]) {
+			run += i == 0 || !is_latin[i - 1];
+			words[i].turned_run = run;
+		}
+	}
+}
+
+pdf_ocr::WordsResult OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort, int32_t *dpi_used) {
 	auto opt = MakeOcrOptions(po, best_effort);
 	std::vector<std::pair<int32_t, double>> raster_heights;
 	auto [first, dpi] = OcrAtCandidateDpis<pdf_ocr::WordsResult>(po, [&](int32_t candidate_dpi) {
@@ -476,8 +544,12 @@ pdf_ocr::WordsResult OcrPageWords(poppler::page *page, const PdfOptions &po, boo
 		pdf_ocr::WordsResult second = OcrBitmapWords(img2, opt2);
 		if (second.confidence > first.confidence) {
 			first = std::move(second);
-			raster_height_points = img2.height() * 72.0 / (dpi * 2);
+			dpi *= 2;
+			raster_height_points = img2.height() * 72.0 / dpi;
 		}
+	}
+	if (dpi_used) {
+		*dpi_used = dpi;
 	}
 	// From the raster, whose y goes up, to the page, whose y goes down.
 	auto flip = [&](double &y0, double &y1) {
@@ -489,6 +561,7 @@ pdf_ocr::WordsResult OcrPageWords(poppler::page *page, const PdfOptions &po, boo
 		flip(word.y0, word.y1);
 		flip(word.upright.y0, word.upright.y1);
 	}
+	MarkRightToLeft(first.words);
 	return std::move(first);
 }
 

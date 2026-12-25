@@ -80,3 +80,32 @@ SELECT word, font_size, round(y1 - y0) FROM read_pdf_words('test/data/type3_flip
 ----
 世界人権宣言	12.0	12.0
 言宣権人界世	12.0	12.0
+
+# fonts and content that say too little about their characters, or something wrong: a map that
+# only refers to Adobe's, an empty one, none beside a font file, a Chinese font known only by its
+# name, a space given by its number, a wrong checksum, an operator without its operands, a glyph
+# that stands for a dot and a space, a Latin word that touches an Arabic one, a Thai vowel moved
+# back over its letter
+query II
+SELECT page, string_agg(word, '|' ORDER BY word_id)
+FROM (SELECT page, word, row_number() OVER () AS word_id
+      FROM read_pdf_words('test/data/incomplete_fonts.pdf', auto_ocr := false))
+GROUP BY page ORDER BY page;
+----
+1	ぁあぃ
+2	人権宣言
+3	Hello
+4	中文|ABC
+5	two|words
+6	The|checksum|of|this|page|is|wrong.
+7	Before|and|after
+8	Total.|.|.|.|42
+9	هذا|لغة|Pythonمن
+10	พีน
+
+# a font's name in Latin-1, and a font more than twice as high as its size
+query IIII
+SELECT font_name, font_size, round(y0), round(y1)
+FROM read_pdf_words('test/data/incomplete_fonts.pdf', auto_ocr := false) WHERE page = 3;
+----
+Schön	10.0	63.0	76.0

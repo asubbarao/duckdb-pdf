@@ -18,10 +18,17 @@ hand-corrected text for the 117-page GeoTopo book in py-pdf/sample-files.
 --corpus takes a folder of <category>/<name>.pdf and .txt, as bench/make_corpus.py makes,
 and prints both the share of characters and the share of words that are right, as a mean
 per category. --detail prints every document.
+
+--agreement takes a folder of any PDFs, where nobody knows the right text. Where pypdfium2 and
+PyMuPDF read the same letters from a file, whatever their order, it prints the share of those
+letters that duckdb-pdf reads too. A low share is a file to look at, not always a mistake: some
+files print text twice or hide it.
 """
 
 import argparse
 import collections
+import concurrent.futures
+import json
 import pathlib
 import re
 import statistics
@@ -29,6 +36,8 @@ import subprocess
 import sys
 import time
 import unicodedata
+
+HERE = pathlib.Path(__file__).resolve().parent
 
 
 def duckdb_run(args, files, sql):
@@ -133,6 +142,77 @@ def print_corpus(results):
     print(f"{'mean':14}" + "".join("   {:.3f} / {:.3f}".format(*mean) for mean in means))
 
 
+def letters(text):
+    """The letters and digits of a text, with ligatures and other forms of a letter as the letter."""
+    return collections.Counter(c for c in unicodedata.normalize("NFKC", text) if c.isalnum())
+
+
+def overlap(a, b):
+    return 2 * sum((a & b).values()) / max(1, sum(a.values()) + sum(b.values()))
+
+
+# Reads the files named on standard input. A file that hangs ends the process after 20 seconds,
+# as one that crashes does at once.
+READER = """
+import json, signal, sys
+import text
+for path in sys.stdin.read().splitlines():
+    signal.alarm(20)
+    try:
+        found = dict(text.letters(text.PYTHON[sys.argv[1]](path)))
+    except Exception:
+        found = None
+    print("\\n=" + json.dumps(found), flush=True)
+"""
+
+
+def read_apart(job):
+    """The letters of each file, or None for a file that the tool fails, crashes or hangs on."""
+    tool, files = job
+    found = []
+    while len(found) < len(files):
+        rest = "\n".join(str(f.resolve()) for f in files[len(found) :])
+        out = subprocess.run([sys.executable, "-c", READER, tool], cwd=HERE, input=rest, capture_output=True, encoding="utf-8", errors="replace")
+        # MuPDF prints its complaints among the answers.
+        found += [json.loads(line[1:]) for line in out.stdout.splitlines() if line.startswith("=")]
+        if len(found) < len(files):
+            found.append(None)
+    return [None if f is None else collections.Counter(f) for f in found]
+
+
+def read_all(args, tool, files):
+    batches = [files[i : i + 25] for i in range(0, len(files), 25)]
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        return [found for batch in pool.map(read_apart, [(tool, b) for b in batches]) for found in batch]
+
+
+def duckdb_letters(args, files):
+    names = ", ".join("'" + str(f).replace("'", "''") + "'" for f in files)
+    sql = f"""SELECT filename, coalesce(string_agg(text, chr(10) ORDER BY page), '') AS text
+        FROM read_pdf([{names}], auto_ocr := false, ignore_errors := true) GROUP BY ALL"""
+    out = subprocess.run([args.duckdb, "-no-agent", "-json"], input=sql, capture_output=True, text=True)
+    if out.returncode or "Error" in out.stderr:
+        sys.exit(out.stderr)
+    return {row["filename"]: letters(row["text"]) for row in json.loads(out.stdout or "[]")}
+
+
+def score_agreement(args, files):
+    """Files whose text nobody typed in: where pypdfium2 and PyMuPDF read the same letters, do we?"""
+    first, second = (read_all(args, tool, files) for tool in ("pypdfium2", "pymupdf"))
+    ours = duckdb_letters(args, files)
+    scores = []
+    for path, a, b in zip(files, first, second):
+        if a and b and sum(a.values()) >= 10 and overlap(a, b) >= 0.97:
+            got = ours.get(str(path), collections.Counter())
+            scores.append((max(overlap(got, a), overlap(got, b)), sum(got.values()), sum(a.values()), path))
+    if args.detail:
+        for score, got, want, path in sorted(scores):
+            if score < 0.99:
+                print(f"{score:.3f} {got:7} letters, theirs {want:7}  {path}")
+    good = sum(s[0] >= 0.99 for s in scores)
+    print(f"duckdb       {statistics.mean(s[0] for s in scores):8.4f} of the letters, {good} of {len(scores)} files the same")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("inputs", nargs="*", type=pathlib.Path)
@@ -142,9 +222,13 @@ def main():
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--truth", action="append", default=[], metavar="PDF=TXT")
     parser.add_argument("--corpus", type=pathlib.Path)
-    parser.add_argument("--detail", action="store_true", help="with --corpus, print every document")
+    parser.add_argument("--agreement", type=pathlib.Path, action="append", default=[], help="folder of any PDFs")
+    parser.add_argument("--jobs", type=int, default=4, help="files read at the same time by --agreement")
+    parser.add_argument("--detail", action="store_true", help="with --corpus, print every document; with --agreement, the ones that differ")
     args = parser.parse_args()
     files = [f for p in args.inputs for f in (sorted(p.rglob("*.pdf")) if p.is_dir() else [p])]
+    if args.agreement:
+        score_agreement(args, [f for folder in args.agreement for f in sorted(folder.rglob("*.pdf"))])
     if args.corpus:
         print_corpus({name: score_corpus(args, name) for name in args.tools.split(",")})
     for name in args.tools.split(","):

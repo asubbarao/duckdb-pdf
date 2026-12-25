@@ -239,6 +239,16 @@ static const char *kElemBulletGlyphs[] = {
     "\xE2\x81\x83", // ⁃ U+2043
     "\xC2\xB7",     // · U+00B7
     "\xE2\x96\xB8", // ▸ U+25B8
+    "\xE2\x96\xB6", // ▶ U+25B6
+    "\xE2\x96\xBA", // ► U+25BA
+    "\xE2\x96\xA0", // ■ U+25A0
+    "\xE2\x96\xA1", // □ U+25A1
+    "\xE2\x97\x86", // ◆ U+25C6
+    "\xE2\x9D\x96", // ❖ U+2756
+    "\xE2\x9C\x93", // ✓ U+2713
+    "\xE2\x9C\x94", // ✔ U+2714
+    "\xE2\x9E\xA2", // ➢ U+27A2
+    "\xE2\x9E\xA4", // ➤ U+27A4
     "\xEF\x82\xB7", // U+F0B7, the bullet of Word's Symbol font
     "\xEF\x82\xA7", // U+F0A7, the square of its Wingdings font
     "\xEF\x83\x98", // U+F0D8, the arrowhead of the same
@@ -436,6 +446,19 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 				line.x1 = MaxValue<double>(line.x1, w.x1);
 				line.y1 = MaxValue<double>(line.y1, w.y1);
 			}
+			if (k == 0 && w.bullet_x1 > w.bullet_x0) {
+				ElemWord bullet(w);
+				bullet.text = "\xE2\x80\xA2";
+				bullet.x0 = bullet.on_page.x0 = w.bullet_x0;
+				bullet.x1 = bullet.on_page.x1 = w.bullet_x1;
+				bullet.style = pdf_page::FontStyle();
+				ElemExtend(line.on_page, bullet.on_page);
+				line.x0 = MinValue<double>(line.x0, bullet.x0);
+				line.x1 = MaxValue<double>(line.x1, bullet.x1);
+				line.text = bullet.text + " ";
+				line.words.push_back(std::move(bullet));
+				w.space_before = true;
+			}
 			if (k > 0 && LayoutSpaceBetween(geom[idxs[k - 1]], geom[idxs[k]])) {
 				line.text += " ";
 				w.space_before = true;
@@ -457,15 +480,19 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 		line.has_font = !line_hist.empty();
 	}
 	// Lines across the columns make up a column of their own, numbered -1.
-	std::map<int32_t, double> column_x1;
+	std::map<int32_t, std::pair<double, double>> columns;
 	for (size_t li = 0; li < lines.size(); li++) {
 		if (lines[li].table < 0) {
-			auto &reached = column_x1.emplace(members[li].band, lines[li].reading_x1).first->second;
-			reached = MaxValue<double>(reached, lines[li].reading_x1);
+			auto &line = lines[li];
+			auto &column =
+			    columns.emplace(members[li].band, std::make_pair(line.reading_x0, line.reading_x1)).first->second;
+			column.first = MinValue<double>(column.first, line.reading_x0);
+			column.second = MaxValue<double>(column.second, line.reading_x1);
 		}
 	}
 	for (size_t li = 0; li < lines.size(); li++) {
-		lines[li].column_x1 = column_x1[members[li].band];
+		lines[li].column_x0 = columns[members[li].band].first;
+		lines[li].column_x1 = columns[members[li].band].second;
 	}
 	return lines;
 }
@@ -766,6 +793,52 @@ static std::vector<PageTable> ElemTakeOutTables(std::vector<ElemWord> &words, co
 	return tables;
 }
 
+// Finds the bullets that the page draws as shapes and not as letters: a dot no larger than
+// one, beside the start of a line and with room on its other side. One alone may be
+// anything, so there must be another right above or below.
+static void ElemFindDrawnBullets(std::vector<ElemWord> &words, const std::vector<pdf_page::Dot> &dots) {
+	std::vector<std::pair<ElemWord *, const pdf_page::Dot *>> bullets;
+	for (auto &dot : dots) {
+		const double middle = 0.5 * (dot.y0 + dot.y1);
+		ElemWord *right = nullptr, *left = nullptr;
+		for (auto &word : words) {
+			if (word.table >= 0 || word.rotation != 0 || word.y0 > middle || word.y1 < middle) {
+				continue;
+			}
+			if (word.x0 >= dot.x1 - 0.5 && (!right || word.x0 < right->x0)) {
+				right = &word;
+			} else if (word.x1 <= dot.x0 + 0.5 && (!left || word.x1 > left->x1)) {
+				left = &word;
+			}
+		}
+		ElemWord *beside = right, *behind = left;
+		if (left && left->right_to_left) {
+			std::swap(beside, behind);
+		}
+		if (!beside) {
+			continue;
+		}
+		auto distance = [&](const ElemWord &word) {
+			return word.x0 >= dot.x1 - 0.5 ? word.x0 - dot.x1 : dot.x0 - word.x1;
+		};
+		const double size = beside->font_size;
+		if (dot.x1 - dot.x0 <= 0.6 * size && distance(*beside) <= 3.0 * size &&
+		    !(behind && distance(*behind) < 1.5 * size) && !ElemIsListMarkerLine(beside->text + " ")) {
+			bullets.emplace_back(beside, &dot);
+		}
+	}
+	for (auto &bullet : bullets) {
+		auto &dot = *bullet.second;
+		if (std::any_of(bullets.begin(), bullets.end(), [&](const std::pair<ElemWord *, const pdf_page::Dot *> &other) {
+			    return other.first != bullet.first && std::fabs(other.second->x0 - dot.x0) < 1.0 &&
+			           std::fabs(other.second->y0 - dot.y0) < 12.0 * bullet.first->font_size;
+		    })) {
+			bullet.first->bullet_x0 = dot.x0;
+			bullet.first->bullet_x1 = dot.x1;
+		}
+	}
+}
+
 PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptions &opt, bool find_tables) {
 	PdfElementPage out;
 	auto dimensions = PageDisplayDimensions(*page);
@@ -787,6 +860,8 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 			box.x1 = b.upright.x1;
 			box.y1 = b.upright.y1;
 			box.space_drawn_after = true; // Tesseract splits words at spaces only
+			box.right_to_left = b.right_to_left;
+			box.turned_run = b.turned_run;
 			ElemWord w(std::move(box));
 			w.on_page = {b.x0, b.y0, b.x1, b.y1};
 			w.size_signal = b.upright.y1 - b.upright.y0;
@@ -807,6 +882,9 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 	}
 	if (find_tables) {
 		out.tables = ElemTakeOutTables(words, page.Rules(), dimensions.first, dimensions.second);
+	}
+	if (!out.is_ocr) {
+		ElemFindDrawnBullets(words, page.Dots());
 	}
 	if (!words.empty()) {
 		out.lines = ElemBuildLines(std::move(words), dimensions.first, dimensions.second);

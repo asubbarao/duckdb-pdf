@@ -19,12 +19,22 @@ git clone --depth 1 https://github.com/opendataloader-project/opendataloader-ben
     --dataset tabula-java/src/test/resources/technology/tabula/icdar2013-dataset GeoTopo.pdf
 .venv/bin/python bench/text.py GeoTopo.pdf --tools duckdb,pypdfium2,pymupdf,pypdf,pdfplumber,pdftotext \
     --truth GeoTopo.pdf=py-pdf-benchmarks/read/extraction-ground-truth/GeoTopo-book.txt --repeats 20
+# Markdown of 60 printed documents of known structure: headings, lists, code, tables, in columns
+# and in five languages. Even seeds are held back. Needs Chromium
+.venv/bin/pip install "markitdown[pdf]"
+.venv/bin/python bench/make_markdown.py structure --count 60
+.venv/bin/python bench/markdown.py --structure structure --tools duckdb,pymupdf4llm,markitdown
 # 81 documents in 18 kinds of writing and layout, printed here together with their text. Needs
 # Chromium, pdflatex (texlive-latex-extra, texlive-fonts-recommended, lmodern) and the
 # packages fonts-noto-core and fonts-noto-cjk
 .venv/bin/pip install reportlab
 .venv/bin/python bench/make_corpus.py corpus
 .venv/bin/python bench/text.py --corpus corpus --tools duckdb,pypdfium2,pymupdf,pypdf,pdfplumber,pdftotext
+# Tables in some forty styles, printed here with their cells, and pages without a table
+.venv/bin/python bench/make_tables.py tables --seeds 10
+.venv/bin/python bench/tables.py --generated tables --half even --tools duckdb,pymupdf,pdfplumber,camelot-lattice,camelot-stream
+# Any folder of PDFs without known text: letters that pypdfium2 and PyMuPDF agree on and we miss
+.venv/bin/python bench/text.py --agreement pdf.js/test/pdfs --agreement pdfplumber/tests/pdfs --detail
 # pytesseract and pytesseract-osd also need the tesseract program. --conditions all reads
 # each page scanned in 22 ways: resolutions, tilts, turned pages, shadow, dark paper, a fax
 .venv/bin/pip install pytesseract rapidocr_onnxruntime
@@ -42,5 +52,6 @@ python bench/pdfa.py veraPDF-corpus --duckdb build/release/duckdb
 
 `GeoTopo.pdf` is in py-pdf/sample-files. None of these files are copied into this
 repository. `--corpus` prints, for each kind, the share of characters and of words that
-survive in order; `--detail` lists the documents. Run on an otherwise idle machine; tables.py takes a few minutes with
+survive in order; `--detail` lists the documents. `--half`
+picks the odd documents, which fixes are developed on, or the even ones, which are held back. Run on an otherwise idle machine; tables.py takes a few minutes with
 every tool and a few seconds with `--tools duckdb`.

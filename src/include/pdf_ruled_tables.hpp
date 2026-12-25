@@ -19,6 +19,8 @@ struct RuledGrid {
 	// For each cell, row by row, the merged cell it belongs to, named by the position of
 	// that cell's first member.
 	std::vector<size_t> merged;
+	// Only every other row is shaded, so the table can begin and end with a white row outside.
+	bool is_shaded_in_turns = false;
 
 	size_t Columns() const {
 		return x.size() - 1;
@@ -28,6 +30,8 @@ struct RuledGrid {
 	}
 	// Add a column boundary inside a column. The cells on its two sides stay one merged cell.
 	void SplitColumn(double position);
+	// Add a row above the first or below the last one, `height` tall.
+	void AddRow(bool above, double height);
 	// Add a column that begins at `left`, before the first. Each of its cells stands alone.
 	void AddFirstColumn(double left);
 	// The band a position falls into, or the number of bands when it is outside.
