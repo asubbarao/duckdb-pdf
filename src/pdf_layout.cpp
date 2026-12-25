@@ -86,6 +86,10 @@ static constexpr double LAYOUT_GUTTER_MIN_CHARS = 3.0;
 static constexpr double LAYOUT_NARROW_GUTTER_MIN_CHARS = 2.0;
 static constexpr double LAYOUT_NARROW_GUTTER_MIN_WORD_GAPS = 2.0;
 
+// Reports in a wide sans serif go down to 1.9 characters. The space behind the letter of a
+// list item is as wide, so such a gutter counts only on a page that has no wider one.
+static constexpr double LAYOUT_NARROWEST_GUTTER_MIN_CHARS = 1.8;
+
 // ...and every column a gutter produces must be at least this fraction of the
 // page wide. This is what separates a column boundary from the regular gaps
 // inside a table: on the DuckDB Friendly SQL calendar the prose/grid gutter is
@@ -235,8 +239,8 @@ static std::vector<std::pair<double, double>> LayoutGutters(const std::vector<La
 // A spanning word blocks only its own y-range rather than the whole page.
 static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const std::vector<LayoutWord> &words,
                                                                          double min_width, double narrow_width,
-                                                                         double page_left, double page_right,
-                                                                         double min_band) {
+                                                                         double narrowest_width, double page_left,
+                                                                         double page_right, double min_band) {
 	struct EdgeCluster {
 		double position;
 		size_t count;
@@ -308,6 +312,7 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 	}
 	const double wide_for_words = LAYOUT_NARROW_GUTTER_MIN_WORD_GAPS * Median(std::move(word_gaps));
 	narrow_width = MinValue(min_width, MaxValue(narrow_width, wide_for_words));
+	narrowest_width = MinValue(min_width, MaxValue(narrowest_width, wide_for_words));
 	struct LineSides {
 		size_t left_words;
 		size_t right_words;
@@ -337,7 +342,7 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 			continue;
 		}
 		for (const auto &right : right_edges) {
-			if (right.position - left.position < narrow_width) {
+			if (right.position - left.position < narrowest_width) {
 				continue;
 			}
 			const double midpoint = 0.5 * (left.position + right.position);
@@ -417,6 +422,12 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 				candidates.push_back(candidate);
 			}
 		}
+	}
+	const auto is_wide = [&](const Candidate &candidate) {
+		return candidate.second - candidate.first >= narrow_width;
+	};
+	if (std::any_of(candidates.begin(), candidates.end(), is_wide)) {
+		candidates.erase(std::remove_if(candidates.begin(), candidates.end(), std::not_fn(is_wide)), candidates.end());
 	}
 	// Three columns of one width have two gutters, neither of which splits the page evenly.
 	std::pair<const Candidate *, const Candidate *> three_columns;
@@ -678,8 +689,9 @@ std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, dou
 	// longest line-spanning runs before concluding that the page is one column.
 	auto gutters = choose_gutters(LayoutGutters(body_words, min_gutter));
 	if (gutters.empty()) {
-		gutters =
-		    choose_gutters(LayoutGuttersByVerticalRun(body_words, min_gutter, narrow_gutter, left, right, min_band));
+		gutters = choose_gutters(LayoutGuttersByVerticalRun(body_words, min_gutter, narrow_gutter,
+		                                                    LAYOUT_NARROWEST_GUTTER_MIN_CHARS * char_width, left, right,
+		                                                    min_band));
 	}
 	if (gutters.empty()) {
 		gutters = LayoutGutterByDrawingOrder(body_words, char_width, left, right);
@@ -703,6 +715,10 @@ std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, dou
 	}
 	return band_of;
 }
+
+// The two parts of a line across a gutter stand no further apart than this fraction of its
+// height, which is a wide word space.
+static constexpr double LAYOUT_SPAN_MAX_GAP_RATIO = 0.35;
 
 std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<int32_t> &bands,
                                    const std::vector<std::pair<double, double>> &gutters,
@@ -893,7 +909,9 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 		for (size_t idx : right_group.members) {
 			right_start = MinValue<double>(right_start, words[idx].x0);
 		}
-		return right_start - left_end <= max_span_gap;
+		// The spaces of a title in display type are wider than those of the body.
+		const double height = MinValue<double>(a.y1 - a.y0, b.y1 - b.y0);
+		return right_start - left_end <= MaxValue<double>(max_span_gap, LAYOUT_SPAN_MAX_GAP_RATIO * height);
 	};
 	for (size_t i = 0; i < fragments.size(); i++) {
 		if (consumed[i]) {
