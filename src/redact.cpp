@@ -1,4 +1,5 @@
 // pdf_redact and pdf_redact_lateral
+#include "page_image.hpp"
 #include "pdf_input.hpp"
 #include "pdf_options.hpp"
 #include "pdf_output.hpp"
@@ -62,11 +63,15 @@ struct PdfRedactState : public GlobalTableFunctionState {
 	}
 };
 
-// Lateral (pure in-out) bind data is schema-only; dpi/password are fixed defaults.
-struct PdfRedactLateralBindData : public TableFunctionData {};
+struct PdfRedactLateralBindData : public TableFunctionData {
+	// The arguments are constants instead of columns. DuckDB then offers the same input row
+	// again until a call returns no rows.
+	bool constant_input = false;
+};
 
 // Per-thread local state for pdf_redact_lateral (NOT global state).
 struct PdfRedactLateralState : public LocalTableFunctionState {
+	bool finished = false;
 	idx_t current_row = 0;
 	bool row_active = false;
 	idx_t emit_idx = 0;
@@ -175,10 +180,10 @@ static unique_ptr<GlobalTableFunctionState> PdfRedactInit(ClientContext &, Table
 
 // Render one page to RGB and paint the given boxes black. `boxes` are in PDF
 // points, origin bottom-left. Fills the RebuiltPage (top-down RGB, media dims).
-static pdf_qpdf::RebuiltPage RenderRedactedPage(poppler::document &doc, int page_idx0, int dpi,
+static pdf_qpdf::RebuiltPage RenderRedactedPage(ClientContext &context, poppler::document &doc, int page_idx0, int dpi,
                                                 const vector<const RedactBox *> &boxes,
                                                 const pdf_qpdf::RedactGeometry &geom) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	// Register base-14 *before* first render; re-run once if poppler still
 	// reports missing fonts (first document open can race globalParams).
 	PreparePopplerForRendering();
@@ -188,15 +193,12 @@ static pdf_qpdf::RebuiltPage RenderRedactedPage(poppler::document &doc, int page
 	if (!page) {
 		throw IOException("pdf_redact: could not read page %d", page_idx0 + 1);
 	}
-	poppler::page_renderer renderer;
-	renderer.set_render_hint(poppler::page_renderer::antialiasing, true);
-	renderer.set_render_hint(poppler::page_renderer::text_antialiasing, true);
-	poppler::image img = renderer.render_page(page.get(), dpi, dpi);
+	auto img = RenderPageImage(context, "pdf_redact", *page, page_idx0 + 1, dpi);
 	if (PopplerMissingDisplayFont()) {
 		// Retry once. Windows also refreshes the base-14 registration.
 		PreparePopplerForRendering();
 		ResetPopplerMissingDisplayFont();
-		img = renderer.render_page(page.get(), dpi, dpi);
+		img = RenderPageImage(context, "pdf_redact", *page, page_idx0 + 1, dpi);
 	}
 	// Fail loudly only if still missing after retry — silent blank redacts are
 	// worse. With bundled binary PFB base-14 this should not fire for
@@ -208,15 +210,11 @@ static pdf_qpdf::RebuiltPage RenderRedactedPage(poppler::document &doc, int page
 		    "registered; this PDF likely uses a non-standard font that is neither embedded nor substitutable. Install "
 		    "fontconfig + a broader font package (e.g. fonts-liberation) or embed fonts in the source PDF and retry.");
 	}
-	if (!img.is_valid()) {
-		throw IOException("pdf_redact: failed to render page %d", page_idx0 + 1);
-	}
 
 	const int W = img.width();
 	const int H = img.height();
 	const int bpr = img.bytes_per_row();
 	const char *data = img.const_data();
-	const poppler::image::format_enum fmt = img.format();
 
 	pdf_qpdf::RebuiltPage out;
 	out.redacted = true;
@@ -229,39 +227,12 @@ static pdf_qpdf::RebuiltPage RenderRedactedPage(poppler::document &doc, int page
 	for (int y = 0; y < H; y++) {
 		const unsigned char *row = reinterpret_cast<const unsigned char *>(data) + static_cast<size_t>(y) * bpr;
 		for (int x = 0; x < W; x++) {
-			unsigned char r = 0, g = 0, b = 0;
-			switch (fmt) {
-			case poppler::image::format_argb32: {
-				uint32_t px;
-				std::memcpy(&px, row + static_cast<size_t>(x) * 4, sizeof(px));
-				r = (px >> 16) & 0xFF;
-				g = (px >> 8) & 0xFF;
-				b = px & 0xFF;
-				break;
-			}
-			case poppler::image::format_rgb24:
-				r = row[x * 3 + 0];
-				g = row[x * 3 + 1];
-				b = row[x * 3 + 2];
-				break;
-			case poppler::image::format_bgr24:
-				b = row[x * 3 + 0];
-				g = row[x * 3 + 1];
-				r = row[x * 3 + 2];
-				break;
-			case poppler::image::format_gray8:
-				r = g = b = row[x];
-				break;
-			case poppler::image::format_mono:
-				r = g = b = (row[x / 8] & (0x80 >> (x % 8))) ? 0xFF : 0x00;
-				break;
-			default:
-				throw IOException("pdf_redact: unsupported render format for page %d", page_idx0 + 1);
-			}
+			uint32_t px;
+			std::memcpy(&px, row + static_cast<size_t>(x) * 4, sizeof(px));
 			size_t o = (static_cast<size_t>(y) * W + x) * 3;
-			out.rgb[o + 0] = static_cast<char>(r);
-			out.rgb[o + 1] = static_cast<char>(g);
-			out.rgb[o + 2] = static_cast<char>(b);
+			out.rgb[o + 0] = static_cast<char>((px >> 16) & 0xFF);
+			out.rgb[o + 1] = static_cast<char>((px >> 8) & 0xFF);
+			out.rgb[o + 2] = static_cast<char>(px & 0xFF);
 		}
 	}
 
@@ -320,7 +291,7 @@ struct PageBoxes {
 
 static std::vector<pdf_page::PageDrawing> DrawingsOf(const string &pdf, const string &password,
                                                      const std::vector<int> &pages) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	return pdf_page::ReadPageDrawings(pdf, password, pages);
 }
 
@@ -376,6 +347,7 @@ static std::vector<int> BrokenTextRedactions(ClientContext &context, const strin
 static void PdfRedactExecuteFile(ClientContext &context, const string &input_path, const string &output_path,
                                  const string &password, int32_t dpi, pdf_qpdf::RedactMethod method,
                                  const vector<RedactBox> &boxes, std::vector<std::vector<Value>> &rows) {
+	InterruptScope interrupt(context);
 	PdfCheckAccess(context, input_path);
 	PdfCheckAccess(context, output_path);
 	PdfOpsCheckInputExists("pdf_redact", input_path);
@@ -426,7 +398,7 @@ static void PdfRedactExecuteFile(ClientContext &context, const string &input_pat
 				}
 				auto plan = plans.find(p);
 				if (plan == plans.end()) {
-					rebuilt[p] = RenderRedactedPage(*doc, p, dpi, page_boxes[p].boxes, geometry[p]);
+					rebuilt[p] = RenderRedactedPage(context, *doc, p, dpi, page_boxes[p].boxes, geometry[p]);
 				} else {
 					rebuilt[p].redacted = true;
 					rebuilt[p].method = pdf_qpdf::RedactMethod::TEXT;
@@ -486,11 +458,13 @@ static void PdfRedactScan(ClientContext &context, TableFunctionInput &data_p, Da
 // with in_out functions — dpi defaults to 200, password to ''.
 // =============================================================================
 
-static unique_ptr<FunctionData> PdfRedactLateralBind(ClientContext &, TableFunctionBindInput &,
+static unique_ptr<FunctionData> PdfRedactLateralBind(ClientContext &, TableFunctionBindInput &input,
                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
 	return_types = {LogicalType::INTEGER, LogicalType::BOOLEAN, LogicalType::INTEGER, LogicalType::VARCHAR};
 	names = {"page", "redacted", "boxes_applied", "method"};
-	return make_uniq<PdfRedactLateralBindData>();
+	auto result = make_uniq<PdfRedactLateralBindData>();
+	result->constant_input = !input.inputs.empty();
+	return std::move(result);
 }
 
 static unique_ptr<LocalTableFunctionState> PdfRedactLateralLocalInit(ExecutionContext &, TableFunctionInitInput &,
@@ -509,7 +483,7 @@ static OperatorResultType PdfRedactLateralInOut(ExecutionContext &context, Table
                                                 DataChunk &output) {
 	auto &state = data_p.local_state->Cast<PdfRedactLateralState>();
 
-	if (input.size() == 0) {
+	if (input.size() == 0 || state.finished) {
 		output.SetChildCardinality(0);
 		return OperatorResultType::FINISHED;
 	}
@@ -592,6 +566,7 @@ static OperatorResultType PdfRedactLateralInOut(ExecutionContext &context, Table
 	// Chunk fully consumed. Reset for the next input chunk. Do NOT return
 	// FINISHED here — that requires an empty output chunk.
 	state.current_row = 0;
+	state.finished = data_p.bind_data->Cast<PdfRedactLateralBindData>().constant_input;
 	return OperatorResultType::NEED_MORE_INPUT;
 }
 

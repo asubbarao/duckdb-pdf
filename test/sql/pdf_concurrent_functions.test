@@ -1,0 +1,60 @@
+# name: test/sql/pdf_concurrent_functions.test
+# description: readers, writers and OCR run at once in one process and do not disturb each other
+# group: [sql]
+
+require pdf
+
+statement ok
+CREATE TABLE expected AS
+SELECT (SELECT md5(string_agg(text, '' ORDER BY page)) FROM read_pdf('test/data/two_pages.pdf')) AS text,
+       (SELECT md5(string_agg(png::VARCHAR, '' ORDER BY page)) FROM pdf_render('test/data/two_pages.pdf', dpi := 60)) AS png,
+       (SELECT count(*) FROM pdf_check('test/data/two_pages.pdf')) AS findings;
+
+concurrentloop i 0 12
+
+query I
+SELECT (SELECT md5(string_agg(text, '' ORDER BY page)) FROM read_pdf('test/data/two_pages.pdf')) = text
+   AND (SELECT md5(string_agg(png::VARCHAR, '' ORDER BY page)) FROM pdf_render('test/data/two_pages.pdf', dpi := 60)) = png
+   AND (SELECT count(*) FROM pdf_check('test/data/two_pages.pdf')) = findings
+FROM expected;
+----
+true
+
+query I
+SELECT ends_with(pdf_merge(['test/data/two_pages.pdf', 'test/data/blank_split.pdf'], '{TEST_DIR}/merged{i}.pdf'), '.pdf');
+----
+true
+
+query I
+SELECT ends_with(pdf_rewrite('{TEST_DIR}/merged{i}.pdf', '{TEST_DIR}/small{i}.pdf', {mode: 'compress'}), '.pdf');
+----
+true
+
+query I
+SELECT count(*) FROM pdf_render('{TEST_DIR}/small{i}.pdf', output_dir := '{TEST_DIR}/render{i}', dpi := 20);
+----
+9
+
+query I
+SELECT count(*) FROM pdf_ocr('test/data/two_pages.pdf', '{TEST_DIR}/ocr{i}.pdf', force := true, ocr_dpi := 100);
+----
+2
+
+# Every connection writes the same file: one of them wins, and the file is whole.
+query I
+SELECT ends_with(pdf_pages('test/data/two_pages.pdf', '{TEST_DIR}/shared.pdf', '2'), '.pdf');
+----
+true
+
+endloop
+
+query I
+SELECT page_count FROM pdf_info('{TEST_DIR}/shared.pdf');
+----
+1
+
+# Nothing is left of the files that were written first and renamed.
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/*') WHERE file NOT SIMILAR TO '.*/(merged|small|ocr)[0-9]+\.pdf|.*/shared\.pdf';
+----
+0

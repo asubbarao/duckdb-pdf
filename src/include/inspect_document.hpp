@@ -1,28 +1,80 @@
 // pdf_info and the pdf_objects kinds Poppler answers: outline, structure, attachments, pages, fonts, destinations.
 #pragma once
 
+#include "native_reader.hpp"
+#include "pdf_input.hpp"
 #include "pdf_common.hpp"
 #include "pdf_options.hpp"
+
+#include <initializer_list>
 
 namespace duckdb {
 namespace pdf {
 
-//===--------------------------------------------------------------------===//
-// Inspection suite: pdf_info and pdf_objects
-//
-// Read-only "folder census" functions. They take the same files argument
-// as read_pdf (single path or glob), run serially per file, and follow the
-// strict-by-default failure contract: corrupt/missing/locked files throw unless
-// the reader supports ignore_errors and the caller opts in. Poppler work stays inside the
-// per-call PopplerMutex critical section.
-//===--------------------------------------------------------------------===//
 struct PdfInspectBindData : public TableFunctionData {
 	vector<string> files;
 	PdfOptions opt; // readers register only the options they honor
 };
 
-// Shared bind: resolve the file list and parse the password named parameter.
+// Shared bind: resolve the file list and parse the named parameters.
 unique_ptr<FunctionData> PdfInspectBindCommon(ClientContext &context, TableFunctionBindInput &input);
+
+// The rows of a function in the qpdf sources, for the READ of PdfRowsReader.
+template <class ROW, std::vector<ROW> (*FUNCTION)(const std::string &bytes, const std::string &password)>
+std::vector<ROW> ReadQpdfRows(ClientContext &context, const string &path, const PdfOptions &opt) {
+	string storage;
+	const auto &bytes = BorrowAllBytes(context, path, storage);
+	try {
+		return FUNCTION(bytes, opt.password);
+	} catch (const std::exception &e) {
+		ThrowPdfError(opt.function, path, e);
+	}
+}
+
+template <class ROW>
+struct PdfFileRows : public GlobalTableFunctionState {
+	std::vector<ROW> rows;
+	idx_t row_idx = 0;
+	idx_t MaxThreads() const override {
+		return 1;
+	}
+};
+
+template <class ROW, std::vector<ROW> (*READ)(ClientContext &, const string &path, const PdfOptions &)>
+unique_ptr<GlobalTableFunctionState> PdfRowsInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto &bind = input.bind_data->Cast<PdfInspectBindData>();
+	auto state = make_uniq<PdfFileRows<ROW>>();
+	state->rows = READ(context, bind.files[0], bind.opt);
+	return std::move(state);
+}
+
+template <class ROW, void (*WRITE)(DataChunk &, idx_t, const string &path, const ROW &)>
+void PdfRowsScan(ClientContext &, TableFunctionInput &data, DataChunk &output) {
+	auto &bind = data.bind_data->Cast<PdfInspectBindData>();
+	auto &state = data.global_state->Cast<PdfFileRows<ROW>>();
+	const idx_t count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, state.rows.size() - state.row_idx);
+	for (idx_t i = 0; i < count; i++) {
+		WRITE(output, i, bind.files[0], state.rows[state.row_idx + i]);
+	}
+	state.row_idx += count;
+	output.SetChildCardinality(count);
+}
+
+// A reader that READs all rows of a file at once and WRITEs them one by one. Every one
+// takes password and ignore_errors; `integers` names further options.
+template <class ROW, std::vector<ROW> (*READ)(ClientContext &, const string &path, const PdfOptions &),
+          void (*WRITE)(DataChunk &, idx_t, const string &path, const ROW &)>
+TableFunction PdfRowsReader(const char *name, table_function_bind_t bind,
+                            std::initializer_list<const char *> integers = {}) {
+	TableFunction reader(Identifier(name), {LogicalType::VARCHAR}, PdfRowsScan<ROW, WRITE>, bind,
+	                     PdfRowsInit<ROW, READ>);
+	AddNamedParameter(reader, "password", LogicalType::VARCHAR);
+	AddNamedParameter(reader, "ignore_errors", LogicalType::BOOLEAN);
+	for (auto option : integers) {
+		AddNamedParameter(reader, option, LogicalType::INTEGER);
+	}
+	return NativePdfReader<PdfInspectBindData>(std::move(reader));
+}
 
 } // namespace pdf
 } // namespace duckdb

@@ -143,8 +143,6 @@ void ParseNamed(const TableFunctionBindInput &input, PdfOptions &o) {
 			o.first_page = IntegerValue::Get(kv.second);
 		} else if (key == "last_page") {
 			o.last_page = IntegerValue::Get(kv.second);
-		} else if (key == "ignore_errors") {
-			o.ignore_errors = BooleanValue::Get(kv.second);
 		} else if (key == "ocr_backend") {
 			o.ocr_backend = StringValue::Get(kv.second);
 		} else if (key == "ocr_plugin") {
@@ -221,8 +219,6 @@ void AddOcrNamedParams(TableFunction &fn) {
 	AddNamedParameter(fn, "auto_ocr", LogicalType::BOOLEAN);
 	AddNamedParameter(fn, "ocr_language", LogicalType::VARCHAR);
 	AddNamedParameter(fn, "ocr_dpi", LogicalType::ANY);
-	AddNamedParameter(fn, "ocr_verify_layer", LogicalType::BOOLEAN);
-	AddNamedParameter(fn, "ocr_layer_agreement", LogicalType::DOUBLE);
 	AddNamedParameter(fn, "ocr_smooth", LogicalType::DOUBLE);
 	AddNamedParameter(fn, "ocr_psm", LogicalType::INTEGER);
 	AddNamedParameter(fn, "ocr_oem", LogicalType::INTEGER);
@@ -238,10 +234,6 @@ void AddOcrNamedParams(TableFunction &fn) {
 	AddNamedParameter(fn, "ocr_endpoint", LogicalType::VARCHAR);
 	AddNamedParameter(fn, "ocr_vars", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
 	AddNamedParameter(fn, "ocr_config", LogicalType::VARCHAR);
-}
-
-void AddCommonNamedParams(TableFunction &fn) {
-	AddOcrNamedParams(fn);
 }
 
 } // namespace pdf

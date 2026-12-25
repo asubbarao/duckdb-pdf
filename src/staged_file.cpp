@@ -4,6 +4,8 @@
 #include "staged_file.hpp"
 
 #include <cstdio>
+#include <fstream>
+#include <cstring>
 #include <random>
 #include <stdexcept>
 #include <vector>
@@ -69,7 +71,8 @@ StagedFile::StagedFile(const std::string &destination_p) : destination(destinati
 		}
 	}
 	if (fd < 0) {
-		throw std::runtime_error("could not create temporary PDF output beside '" + destination + "'");
+		throw std::runtime_error("could not create temporary PDF output beside '" + destination +
+		                         "': " + std::strerror(errno));
 	}
 	close(fd);
 	path = name;
@@ -85,6 +88,7 @@ StagedFile::~StagedFile() {
 void StagedFile::Commit() {
 #ifdef _WIN32
 	if (!MoveFileExA(path.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+		throw std::runtime_error("could not replace PDF output '" + destination + "'");
 #else
 	// Best effort: where this fails, the file has fewer permissions than the old
 	// one, not more.
@@ -92,10 +96,35 @@ void StagedFile::Commit() {
 		(void)chmod(path.c_str(), static_cast<mode_t>(replaced_mode));
 	}
 	if (std::rename(path.c_str(), destination.c_str()) != 0) {
+		throw std::runtime_error("could not replace PDF output '" + destination + "': " + std::strerror(errno));
 #endif
-		throw std::runtime_error("could not replace PDF output '" + destination + "'");
 	}
 	path.clear();
+}
+
+static bool HasSize(const std::string &path, size_t size) {
+	std::ifstream in(path, std::ios::binary | std::ios::ate);
+	return in && static_cast<size_t>(in.tellg()) == size;
+}
+
+bool ExtractFile(const std::string &path, const unsigned char *data, size_t size) {
+	if (HasSize(path, size)) {
+		return true;
+	}
+	try {
+		StagedFile staged(path);
+		std::ofstream out(staged.TempPath(), std::ios::binary | std::ios::trunc);
+		out.write(reinterpret_cast<const char *>(data), static_cast<std::streamsize>(size));
+		out.close();
+		if (!out) {
+			return false;
+		}
+		staged.Commit();
+		return true;
+	} catch (const std::exception &) {
+		// Windows cannot replace a file that another process has just written and opened.
+		return HasSize(path, size);
+	}
 }
 
 } // namespace pdf_files

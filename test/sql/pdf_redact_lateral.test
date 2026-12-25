@@ -101,3 +101,11 @@ SELECT * FROM pdf_redact_lateral(
   [{'page': 1, 'x': 0.0, 'y': 0.0, 'w': 10.0, 'h': 10.0}]);
 ----
 does not exist
+
+# Constant arguments redact once: the function rewrote its output without end.
+query III
+SELECT page, redacted, boxes_applied
+FROM pdf_redact_lateral('test/data/two_pages.pdf', '{TEST_DIR}/constant.pdf', [{page: 2, x: 72, y: 700, w: 100, h: 20}]);
+----
+1	false	0
+2	true	1

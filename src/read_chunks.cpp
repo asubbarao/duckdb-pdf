@@ -240,8 +240,8 @@ using PdfChunksLane = PdfWholeFileLane<PdfChunkRow>;
 static unique_ptr<FunctionData> PdfChunksBind(ClientContext &context, TableFunctionBindInput &input,
                                               vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<PdfChunksBindData>();
-	result->files = ResolveFiles(context, input);
 	ParseNamed(input, result->opt);
+	result->files = ResolveFiles(context, input);
 	PdfCheckOcrPaths(context, result->opt);
 	int32_t chunk_size = CHUNK_DEFAULT_SIZE;
 	int32_t overlap = CHUNK_DEFAULT_OVERLAP;
@@ -307,6 +307,7 @@ void RegisterReadChunks(PdfRegistry &registry) {
 	// read_pdf(grain := 'element') plus its own chunk_size / overlap knobs.
 	TableFunction pdf_chunks("pdf_chunks", {LogicalType::VARCHAR}, PdfChunksScan, PdfChunksBind, PdfChunksInit);
 	AddOcrNamedParams(pdf_chunks);
+	AddNamedParameter(pdf_chunks, "ignore_errors", LogicalType::BOOLEAN);
 	AddNamedParameter(pdf_chunks, "chunk_size", LogicalType::INTEGER);
 	AddNamedParameter(pdf_chunks, "overlap", LogicalType::INTEGER);
 	registry.readers.AddReader("chunk", NativePdfReader<PdfChunksBindData, PdfChunksLane>(pdf_chunks));

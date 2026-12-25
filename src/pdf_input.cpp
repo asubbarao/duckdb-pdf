@@ -35,36 +35,62 @@ std::pair<double, double> PageDisplayDimensions(poppler::page &page) {
 	return {rect.width(), rect.height()};
 }
 
-static void AddMatchingFiles(ClientContext &context, const string &pattern, vector<string> &files) {
+// Adds the files that a path or glob names. Under ignore_errors a name without a file stays
+// in the list and is skipped with the other files that cannot be read.
+static void AddMatchingFiles(ClientContext &context, const string &function, const string &pattern, bool ignore_errors,
+                             vector<string> &files) {
+	if (pattern.empty()) {
+		throw IOException("%s: the path is an empty string", function);
+	}
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto globbed = fs.GlobFiles(pattern, FileGlobOptions::ALLOW_EMPTY);
-	if (globbed.empty()) {
-		files.push_back(pattern);
-	} else {
-		for (auto &f : globbed) {
-			files.push_back(f.path);
-		}
+	// A directory lists its files in any order; sorted, a glob gives the same rows each time.
+	std::sort(globbed.begin(), globbed.end());
+	for (auto &f : globbed) {
+		files.push_back(f.path);
 	}
+	if (!globbed.empty()) {
+		return;
+	}
+	// The name of a file can look like a glob: 'report[1].pdf'.
+	if (ignore_errors || fs.FileExists(pattern)) {
+		files.push_back(pattern);
+		return;
+	}
+	if (fs.DirectoryExists(pattern)) {
+		throw IOException("%s: '%s' is a directory; to read the files in it, use '%s'", function, pattern,
+		                  fs.JoinPath(pattern, "*.pdf"));
+	}
+	if (FileSystem::HasGlob(pattern)) {
+		throw IOException("%s: no files match '%s'", function, pattern);
+	}
+	throw IOException("%s: file '%s' does not exist", function, pattern);
 }
 
 vector<string> ResolveFiles(ClientContext &context, const TableFunctionBindInput &input) {
 	vector<string> files;
 	const auto &argument = input.inputs[0];
+	const auto function = input.table_function.GetName().GetIdentifierName();
+	const bool ignore_errors = IgnoresErrors(input);
 	if (argument.type().id() != LogicalTypeId::LIST) {
-		AddMatchingFiles(context, StringValue::Get(argument), files);
+		AddMatchingFiles(context, function, StringValue::Get(argument), ignore_errors, files);
 		return files;
 	}
-	const auto function = input.table_function.GetName().GetIdentifierName();
 	for (auto &pattern : ListValue::GetChildren(argument)) {
 		if (pattern.IsNull()) {
 			throw InvalidInputException("%s: input list contains a NULL path", function);
 		}
-		AddMatchingFiles(context, StringValue::Get(pattern), files);
+		AddMatchingFiles(context, function, StringValue::Get(pattern), ignore_errors, files);
 	}
 	if (files.empty()) {
 		throw InvalidInputException("%s: input list is empty", function);
 	}
 	return files;
+}
+
+bool IgnoresErrors(const TableFunctionBindInput &input) {
+	auto option = input.named_parameters.find(Identifier("ignore_errors"));
+	return option != input.named_parameters.end() && BooleanValue::Get(option->second);
 }
 
 void CheckNoNullArguments(const TableFunctionBindInput &input) {
@@ -129,16 +155,6 @@ void ReadAllBytes(ClientContext &context, const string &path, string &out) {
 	}
 }
 
-void ReadPdfInput(ClientContext &context, const char *fn, const string &path, string &bytes) {
-	auto &fs = FileSystem::GetFileSystem(context);
-	const bool ready_input =
-	    native_pdf_input && native_pdf_input->context == &context && native_pdf_input->path == path;
-	if (ready_input ? !native_pdf_input->file_exists : !fs.FileExists(path)) {
-		throw InvalidInputException("%s: input file '%s' does not exist", fn, path);
-	}
-	ReadAllBytes(context, path, bytes);
-}
-
 [[noreturn]] static void ThrowUnreadable(const string &function, const string &path) {
 	throw IOException("%s: could not open '%s' (corrupt or not a PDF)", function, path);
 }
@@ -171,7 +187,7 @@ void ThrowPdfError(const string &function, const string &path, const std::except
 }
 
 PdfDocument LoadDoc(const string &function, const string &bytes, const string &password, const string &path) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	// poppler's load_from_raw_data takes an int length; guard against silent
 	// truncation (and the corresponding garbage read) for >2 GiB inputs.
 	if (bytes.size() > (size_t)NumericLimits<int>::Maximum()) {

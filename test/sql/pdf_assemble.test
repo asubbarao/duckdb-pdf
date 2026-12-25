@@ -1,0 +1,239 @@
+# name: test/sql/pdf_assemble.test
+# description: what pdf_merge, pdf_pages and pdf_split keep around the pages: bookmarks, links, labels, fields, tags
+# group: [sql]
+
+require pdf
+
+statement ok
+SELECT pdf_merge(['test/data/linked.pdf', 'test/data/linked.pdf'], '{TEST_DIR}/twice.pdf'),
+       pdf_pages('test/data/linked.pdf', '{TEST_DIR}/middle.pdf', '2-3'),
+       pdf_pages('test/data/linked.pdf', '{TEST_DIR}/repeated.pdf', '2,1,2'),
+       pdf_pages('test/data/linked.pdf', '{TEST_DIR}/first.pdf', '1');
+
+# ── bookmarks ────────────────────────────────────────────────────────────────
+
+query IIII nosort whole_outline
+SELECT ord, depth, title, page FROM pdf_objects('test/data/linked.pdf', kind := 'outline');
+----
+
+query IIII nosort whole_outline
+SELECT ord, depth, title, page FROM pdf_objects('{TEST_DIR}/twice.pdf', kind := 'outline') WHERE ord <= 4;
+----
+
+query III
+SELECT depth, title, page FROM pdf_objects('{TEST_DIR}/twice.pdf', kind := 'outline') WHERE ord > 4;
+----
+1	Part one	5
+2	Section two	6
+2	Section three	7
+1	Part four	8
+
+# A heading whose page is gone leads to the first bookmark that is left below it.
+query III
+SELECT depth, title, page FROM pdf_objects('{TEST_DIR}/middle.pdf', kind := 'outline');
+----
+1	Part one	1
+2	Section two	1
+2	Section three	2
+
+query II
+SELECT title, page FROM pdf_objects('{TEST_DIR}/repeated.pdf', kind := 'outline');
+----
+Part one	2
+Section two	1
+
+# ── page labels ──────────────────────────────────────────────────────────────
+
+query I
+SELECT list(label ORDER BY page) FROM pdf_objects('{TEST_DIR}/twice.pdf', kind := 'pages');
+----
+[i, ii, A-1, A-2, i, ii, A-1, A-2]
+
+query I
+SELECT list(label ORDER BY page) FROM pdf_objects('{TEST_DIR}/repeated.pdf', kind := 'pages');
+----
+[ii, i, ii]
+
+# A document without labels has page numbers.
+statement ok
+SELECT pdf_merge(['test/data/hello.pdf', 'test/data/linked.pdf', 'test/data/hello.pdf'], '{TEST_DIR}/mixed.pdf');
+
+query I
+SELECT list(label ORDER BY page) FROM pdf_objects('{TEST_DIR}/mixed.pdf', kind := 'pages');
+----
+[1, i, ii, A-1, A-2, 6]
+
+query I
+SELECT list(page ORDER BY ord) FROM pdf_objects('{TEST_DIR}/mixed.pdf', kind := 'outline');
+----
+[2, 3, 4, 5]
+
+# ── links ────────────────────────────────────────────────────────────────────
+
+query II
+SELECT page, count(*) FROM pdf_objects('{TEST_DIR}/twice.pdf', kind := 'annotations')
+WHERE subtype = 'Link' GROUP BY page ORDER BY page;
+----
+1	3
+3	1
+5	3
+7	1
+
+# A link to a page that was left out goes with it.
+query II
+SELECT count(*), max(uri) FROM pdf_objects('{TEST_DIR}/first.pdf', kind := 'annotations');
+----
+1	https://example.com
+
+query II
+SELECT name, page FROM pdf_objects('{TEST_DIR}/middle.pdf', kind := 'destinations');
+----
+chapter	2
+
+query II
+SELECT name, page FROM pdf_objects('{TEST_DIR}/twice.pdf', kind := 'destinations');
+----
+chapter	3
+
+# ── form fields ──────────────────────────────────────────────────────────────
+
+# The same name in two documents would be one field with one value.
+query III
+SELECT page, field_name, value FROM pdf_objects('{TEST_DIR}/twice.pdf', kind := 'form_fields') ORDER BY ALL;
+----
+2	note	none
+2	person.name	Ada
+2	plan	basic
+4	person.city	London
+6	note+1	none
+6	person+1.name	Ada
+6	plan+1	basic
+8	person+1.city	London
+
+query III
+SELECT page, field_name, value FROM pdf_objects('{TEST_DIR}/repeated.pdf', kind := 'form_fields') ORDER BY ALL;
+----
+1	note	none
+1	person.name	Ada
+1	plan	basic
+3	note+1	none
+3	person+1.name	Ada
+3	plan+1	basic
+
+statement ok
+SELECT pdf_fill_form('{TEST_DIR}/repeated.pdf', '{TEST_DIR}/repeated_filled.pdf',
+                     MAP {'person.name': 'Grace', 'person+1.name': 'Edith'});
+
+query II
+SELECT page, word FROM read_pdf_words('{TEST_DIR}/repeated_filled.pdf', auto_ocr := false)
+WHERE word IN ('Ada', 'Grace', 'Edith') ORDER BY page;
+----
+1	Grace
+3	Edith
+
+query I
+SELECT count(*) FROM pdf_objects('{TEST_DIR}/first.pdf', kind := 'form_fields');
+----
+0
+
+# ── tags ─────────────────────────────────────────────────────────────────────
+
+query IIIII nosort whole_tags
+SELECT depth, tag, role, page, mcids FROM pdf_objects('test/data/linked.pdf', kind := 'structure');
+----
+
+query IIIII nosort whole_tags
+SELECT depth, tag, role, page, mcids FROM pdf_objects('{TEST_DIR}/twice.pdf', kind := 'structure') WHERE ord <= 8;
+----
+
+# The empty first cell stays, else the second would move into its column.
+query IIII
+SELECT depth, tag, page, mcids FROM pdf_objects('{TEST_DIR}/middle.pdf', kind := 'structure');
+----
+0	Document	NULL	[]
+1	Table	NULL	[]
+2	TR	NULL	[]
+3	TD	NULL	[]
+3	TD	1	[0, 1]
+1	Body	2	[0]
+
+# ── the document as a whole ──────────────────────────────────────────────────
+
+query I
+SELECT list(name ORDER BY name) FROM pdf_objects('{TEST_DIR}/twice.pdf', kind := 'attachments');
+----
+[data.csv, data.csv]
+
+query IIIII
+SELECT title, author, pdf_version, page_mode, page_count FROM pdf_info('{TEST_DIR}/middle.pdf');
+----
+Linked	Ada	1.6	use_outlines	2
+
+# A layer that is switched off stays off.
+query I
+SELECT bool_or(contains(text, 'Hidden')) FROM read_pdf(['test/data/linked.pdf', '{TEST_DIR}/twice.pdf', '{TEST_DIR}/first.pdf']);
+----
+false
+
+query II
+SELECT page, contains(pdf_text(file, {format: 'json'}), '/OCProperties') FROM pdf_split('test/data/linked.pdf', '{TEST_DIR}');
+----
+1	true
+2	true
+3	true
+4	true
+
+# A part has the picture of its own page only: 60,000 bytes that no other page shows.
+query I
+SELECT list(size > 50000 ORDER BY filename) FROM read_blob('{TEST_DIR}/linked_p*.pdf');
+----
+[false, false, false, false]
+
+query II
+SELECT parse_filename(file), width FROM pdf_objects('{TEST_DIR}/linked_p*.pdf', kind := 'images');
+----
+linked_p4.pdf	200
+
+query II
+SELECT parse_filename(file), field_name FROM pdf_objects('{TEST_DIR}/linked_p*.pdf', kind := 'form_fields') ORDER BY ALL;
+----
+linked_p2.pdf	note
+linked_p2.pdf	person.name
+linked_p2.pdf	plan
+linked_p4.pdf	person.city
+linked_p4.pdf	plan
+
+# An attachment belongs to the document, not to one of its parts.
+query I
+SELECT count(*) FROM pdf_objects('{TEST_DIR}/linked_p*.pdf', kind := 'attachments');
+----
+0
+
+# ── signed and encrypted sources ─────────────────────────────────────────────
+
+# The new file is not the one that was signed, so it does not claim to be.
+statement ok
+SELECT pdf_merge(['test/data/signed.pdf', 'test/data/linked.pdf'], '{TEST_DIR}/was_signed.pdf');
+
+query I
+SELECT count(*) FROM pdf_objects('{TEST_DIR}/was_signed.pdf', kind := 'signatures');
+----
+0
+
+query I
+SELECT count(*) FROM pdf_objects('{TEST_DIR}/was_signed.pdf', kind := 'form_fields');
+----
+4
+
+statement ok
+SELECT pdf_rewrite('test/data/linked.pdf', '{TEST_DIR}/linked_locked.pdf', {mode: 'encrypt', password: 'pw'});
+
+statement ok
+SELECT pdf_pages('{TEST_DIR}/linked_locked.pdf', '{TEST_DIR}/locked_middle.pdf', '2-3', {password: 'pw'});
+
+query III
+SELECT depth, title, page FROM pdf_objects('{TEST_DIR}/locked_middle.pdf', kind := 'outline', password := 'pw');
+----
+1	Part one	1
+2	Section two	1
+2	Section three	2

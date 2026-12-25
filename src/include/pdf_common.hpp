@@ -48,6 +48,7 @@
 // qpdf_ops.hpp for the ODR story. Only the plain-std-types interface is
 // visible here; NO qpdf header may be included in this file.
 #include "qpdf_ops.hpp"
+#include "pdf_interrupt.hpp"
 
 // tesseract + leptonica — OCR for scanned / image-only PDFs. Isolated into
 // ocr_ops.cpp (mirrors the qpdf TU isolation): this file never includes
@@ -105,11 +106,10 @@ poppler::page::text_layout_enum LayoutFromString(const string &s, bool parse_tab
 // multi-doc parse/extract ran unlocked). On macOS/Linux, workers own their
 // documents and PopplerDocGuard allows concurrent page access.
 //
-// Document OPEN (LoadDoc) stays globally locked on every platform: it initializes
-// globalParams and registers bundled fonts. Rasterization can run unlocked on
-// macOS/Linux when each worker owns its document; Windows keeps the guard because
-// concurrent multi-document Poppler use crashed in CI. The mutex is recursive so
-// Windows helpers can safely call other guarded helpers (DocToSvg → render).
+// Opening is no exception: Poppler counts the users of its global parameters under a
+// lock of its own, and the bundled fonts are registered once, before LoadDoc returns
+// its first document. The mutex is recursive so that Windows helpers can safely call
+// other guarded helpers (render, then encode).
 //
 // Windows MaxThreads may be >1: workers own private documents; PopplerDocGuard
 // and LoadDoc keep Poppler calls serialized. Do NOT drop the Windows guard
@@ -127,6 +127,13 @@ struct PopplerDocGuard {
 	PopplerDocGuard() {
 	} // user-provided ctor: a declared-but-"unused" guard never warns
 #endif
+};
+
+// Makes pdf_interrupt::Check on this thread stop when the query of `context` is cancelled.
+struct InterruptScope : public pdf_interrupt::Scope {
+	explicit InterruptScope(ClientContext &context)
+	    : pdf_interrupt::Scope([&context]() { context.BlockingInterruptCheck(); }) {
+	}
 };
 
 string UStringToUtf8(const poppler::ustring &u);
@@ -170,6 +177,9 @@ void OutDateOrNull(Vector &v, idx_t row, time_t t);
 string TrimPdfPageText(string s);
 
 double Median(std::vector<double> v);
+
+// 'a', 'b', 'c' for a message that lists what an argument can be.
+string QuotedList(const vector<string> &items);
 
 } // namespace pdf
 } // namespace duckdb

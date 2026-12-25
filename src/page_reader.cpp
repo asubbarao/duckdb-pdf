@@ -7,6 +7,7 @@
 #include "glyph_names.hpp"
 #include "logical_order.hpp"
 #include "page_drawing.hpp"
+#include "pdf_interrupt.hpp"
 
 #include "Object.h"
 #include "PDFDoc.h"
@@ -638,6 +639,16 @@ bool PageReader::ShowsMoreThanText(int page_index) {
 	return !doc.isOk() || pdf_page::ShowsMoreThanText(doc, page_index);
 }
 
+// Poppler asks this while it works through a page. An exception must not pass through it.
+static bool IsInterrupted(void *) {
+	try {
+		pdf_interrupt::Check();
+		return false;
+	} catch (...) {
+		return true;
+	}
+}
+
 std::vector<Word> PageReader::Words(int page_index) {
 	std::vector<Word> words;
 	auto &doc = Open().doc;
@@ -650,7 +661,8 @@ std::vector<Word> PageReader::Words(int page_index) {
 	// extra rotation.
 	WordOutput output;
 	doc.displayPageSlice(&output, page_index + 1, 72, 72, /*rotate=*/0, /*useMediaBox=*/false, /*crop=*/false,
-	                     /*printing=*/false, -1, -1, -1, -1);
+	                     /*printing=*/false, -1, -1, -1, -1, IsInterrupted);
+	pdf_interrupt::Check(); // the page is not complete then
 	state->rules = output.TakeRules();
 	state->rules_page = page_index;
 	auto list = output.makeWordList();

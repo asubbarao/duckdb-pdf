@@ -13,11 +13,6 @@ namespace pdf {
 // and outputs are local filesystem paths, kept exactly as given — no
 // normalization, no VFS. Overwrite semantics match COPY TO (existing output
 // is replaced); a missing output DIRECTORY is an error, never created.
-//
-// Locking: every whole qpdf operation runs under one dedicated global lock
-// (QpdfMutex, inside qpdf_ops.cpp). This is deliberately NOT PopplerMutex:
-// qpdf and poppler share no state, so the two libraries may run concurrently
-// with each other, just not with themselves.
 //===--------------------------------------------------------------------===//
 
 string PdfMergeImpl(const vector<string> &inputs, const string &output, const string &password) {

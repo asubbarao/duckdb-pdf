@@ -1,5 +1,5 @@
 # name: test/sql/write_pdf.test
-# description: write_pdf native libharu writer — in-process (no LibreOffice), roundtrips with pdf_to_text/read_pdf
+# description: write_pdf native writer — in-process (no LibreOffice), roundtrips with pdf_to_text/read_pdf
 # group: [sql]
 
 require pdf
@@ -27,12 +27,12 @@ true
 # ── simple write + roundtrip (2-arg form) via pdf_to_text and read_pdf ────
 
 query I
-SELECT ends_with(write_pdf('Hello from native libharu write_pdf.' || chr(10) || 'Second line here. This paragraph continues with enough text to exercise wrapping at 10pt Helvetica on Letter with 0.75 inch margins.', '__TEST_DIR__/wp_basic.pdf'), '.pdf');
+SELECT ends_with(write_pdf('Hello from native qpdf write_pdf.' || chr(10) || 'Second line here. This paragraph continues with enough text to exercise wrapping at 10pt Helvetica on Letter with 0.75 inch margins.', '__TEST_DIR__/wp_basic.pdf'), '.pdf');
 ----
 true
 
 query I
-SELECT contains(pdf_text('__TEST_DIR__/wp_basic.pdf'), 'Hello from native libharu');
+SELECT contains(pdf_text('__TEST_DIR__/wp_basic.pdf'), 'Hello from native qpdf');
 ----
 true
 
@@ -42,7 +42,7 @@ SELECT contains(pdf_text('__TEST_DIR__/wp_basic.pdf'), 'Second line here');
 true
 
 query I
-SELECT page_count >= 1 AND contains(text, 'libharu') FROM read_pdf('__TEST_DIR__/wp_basic.pdf');
+SELECT page_count >= 1 AND contains(text, 'native qpdf') FROM read_pdf('__TEST_DIR__/wp_basic.pdf');
 ----
 true
 

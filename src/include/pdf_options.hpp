@@ -38,12 +38,6 @@ struct PdfOptions {
 	string password;
 	int32_t first_page = 1;
 	int32_t last_page = -1; // -1 => through end
-	// Folder-scan fault isolation: when a glob matches many files, skip the ones
-	// that cannot be opened (corrupt / not-a-PDF / encrypted-without-password /
-	// truncated) instead of aborting the whole query on the first bad file.
-	// Default false preserves the strict "one bad file throws" contract. Skipped
-	// files are recoverable in SQL: glob(pattern) EXCEPT SELECT DISTINCT filename.
-	bool ignore_errors = false;
 	// OCR backend: "tesseract" (linked default) or "external" (plugin C ABI or
 	// SQL pdf_render → llm pipeline). See ocr_ops.hpp.
 	string ocr_backend = "tesseract";
@@ -66,9 +60,8 @@ void ParseNamed(const TableFunctionBindInput &input, PdfOptions &o);
 // omits one leaves it out of input.named_parameters, as before.
 void AddNamedParameter(TableFunction &fn, const char *name, const LogicalType &type);
 
+// The options that every reader with OCR takes, with password and the page range.
 void AddOcrNamedParams(TableFunction &fn);
-
-void AddCommonNamedParams(TableFunction &fn);
 
 } // namespace pdf
 } // namespace duckdb

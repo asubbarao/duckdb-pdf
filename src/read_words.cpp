@@ -26,8 +26,8 @@ struct ReadPdfWordsBindData : public TableFunctionData {
 static unique_ptr<FunctionData> ReadPdfWordsBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<ReadPdfWordsBindData>();
-	result->files = ResolveFiles(context, input);
 	ParseNamed(input, result->opt);
+	result->files = ResolveFiles(context, input);
 	PdfCheckOcrPaths(context, result->opt);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::DOUBLE,
 	                LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::VARCHAR,
@@ -248,7 +248,8 @@ void RegisterReadWords(PdfRegistry &registry) {
 	TableFunction read_pdf_words("read_pdf_words", {LogicalType::VARCHAR}, ReadPdfWordsDecode, ReadPdfWordsBind,
 	                             ReadPdfWordsInit);
 	read_pdf_words.projection_pushdown = true;
-	AddCommonNamedParams(read_pdf_words);
+	AddOcrNamedParams(read_pdf_words);
+	AddNamedParameter(read_pdf_words, "ignore_errors", LogicalType::BOOLEAN);
 	registry.RegisterReader(NativePdfReader<ReadPdfWordsBindData, ReadPdfWordsLane>(read_pdf_words));
 }
 

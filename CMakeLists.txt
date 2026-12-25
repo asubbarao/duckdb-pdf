@@ -23,32 +23,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # is unreliable there.
 include_directories(src/include)
 
-# libharu (HPDF) for native in-process write_pdf (no LibreOffice). Use find_path
-# (NOT pkg_check_modules) — brew libharu ships no .pc file. A single
-# find_path(HPDF_INCLUDE_DIR hpdf.h) works for BOTH branches: * vcpkg/CI
-# (static): vcpkg toolchain + include layout makes find_path locate it; also the
-# GLOB *.a later will auto-include libhpdf.a (and its libpng.a etc). * local
-# POSIX (brew): we seed common paths (homebrew on arm64/x86, macports, etc). The
-# include_directories below ensures headers are found for the compile of
-# write_pdf.cpp.
-find_path(
-  HPDF_INCLUDE_DIR
-  NAMES hpdf.h
-  PATHS ${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include
-        /opt/homebrew/opt/libharu/include /usr/local/opt/libharu/include
-        /opt/local/include /usr/local/include /usr/include
-  PATH_SUFFIXES include)
-if(HPDF_INCLUDE_DIR)
-  include_directories(${HPDF_INCLUDE_DIR})
-  message(STATUS "pdf: libharu headers at ${HPDF_INCLUDE_DIR}")
-else()
-  # last resort — compiler may still find it via defaults or prior -I
-  find_path(HPDF_INCLUDE_DIR NAMES hpdf.h)
-  if(HPDF_INCLUDE_DIR)
-    include_directories(${HPDF_INCLUDE_DIR})
-  endif()
-endif()
-
 # the other sources — DuckDB + poppler-cpp (no tesseract/leptonica/qpdf
 # headers). ocr_ops.cpp       — tesseract + leptonica only (no
 # duckdb/poppler/qpdf). qpdf_ops.cpp      — qpdf only, forced C++17 (see below).
@@ -122,6 +96,10 @@ set(EXTENSION_SOURCES
     src/pdf_input.cpp
     src/pdf_output.cpp
     src/staged_file.cpp
+    src/pdf_interrupt.cpp
+    src/png_writer.cpp
+    src/page_tasks.cpp
+    src/page_image.cpp
     src/pdf_options.cpp
     src/pdf_layout.cpp
     src/pdf_ruled_tables.cpp
@@ -143,8 +121,9 @@ set(EXTENSION_SOURCES
     src/render_pages.cpp
     src/ocr_image.cpp
     src/to_pdf.cpp
-    src/haru_document.cpp
+    src/text_font.cpp
     src/write_pdf.cpp
+    src/write_pdf_document.cpp
     src/write_pdf_table.cpp
     src/copy_pdf.cpp
     src/document_ops.cpp
@@ -154,8 +133,16 @@ set(EXTENSION_SOURCES
     src/scalar_families.cpp
     src/ocr_ops.cpp
     src/ocr_renderer.cpp
+    src/qpdf_assemble.cpp
+    src/qpdf_assemble_forms.cpp
+    src/qpdf_assemble_tags.cpp
     src/qpdf_ops.cpp
     src/qpdf_forms.cpp
+    src/qpdf_images.cpp
+    src/qpdf_page_writer.cpp
+    src/qpdf_signatures.cpp
+    src/qpdf_stamp.cpp
+    src/qpdf_text.cpp
     src/poppler_private_ops.cpp
     src/glyph_names.cpp
     src/logical_order.cpp
@@ -246,9 +233,17 @@ set(_PDF_CXX17 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++17,-std=c++17>")
 set(_PDF_CXX14 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++14,-std=c++14>")
 set(_PDF_CXX20 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++20,-std=c++20>")
 set_source_files_properties(
+  src/qpdf_assemble.cpp
+  src/qpdf_assemble_forms.cpp
+  src/qpdf_assemble_tags.cpp
   src/qpdf_ops.cpp
   src/qpdf_forms.cpp
+  src/qpdf_images.cpp
+  src/qpdf_page_writer.cpp
   src/qpdf_redact.cpp
+  src/qpdf_signatures.cpp
+  src/qpdf_stamp.cpp
+  src/qpdf_text.cpp
   src/content_redactor.cpp
   src/pdfa_check.cpp
   src/pdfa_color.cpp
@@ -484,22 +479,6 @@ if(NOT WIN32)
       PkgConfig::OPENSSL
       ZLIB::ZLIB
       ${CMAKE_DL_LIBS})
-
-    # libharu for write_pdf (local brew path). Dynamic dylib; find explicitly
-    # (no pkg-config). Transitive (libpng, zlib) are satisfied by the dylib
-    # itself at runtime.
-    find_library(
-      HPDF_LIBRARY
-      NAMES hpdf libhpdf HPDF
-      PATHS /opt/homebrew/opt/libharu/lib /usr/local/opt/libharu/lib
-            /opt/local/lib /usr/local/lib /usr/lib)
-    if(NOT HPDF_LIBRARY)
-      message(
-        FATAL_ERROR
-          "pdf: libharu (libhpdf.dylib) not found. Run: brew install libharu")
-    endif()
-    target_link_libraries(${EXTENSION_NAME} ${HPDF_LIBRARY})
-    target_link_libraries(${LOADABLE_EXTENSION_NAME} ${HPDF_LIBRARY})
   endif()
 else()
   # ---- Windows path: vcpkg CONFIG packages + find_path/find_library ----
@@ -609,21 +588,25 @@ else()
   target_link_libraries(${LOADABLE_EXTENSION_NAME} ${WIN_PDF_LIBS})
 endif()
 
-# FreeType and libxml2 for pdf_check. The static builds have both already, below
-# poppler and tesseract, and link them with every other archive.
+# FreeType and libxml2 for pdf_check, libpng for pdf_render. The static builds
+# have them already, below poppler and tesseract, and link them with every other
+# archive.
 find_path(PDF_LIBXML2_INCLUDE_DIR libxml/parser.h PATH_SUFFIXES libxml2
                                                                 REQUIRED)
 find_path(PDF_FREETYPE_INCLUDE_DIR ft2build.h PATH_SUFFIXES freetype2 REQUIRED)
-include_directories(${PDF_LIBXML2_INCLUDE_DIR} ${PDF_FREETYPE_INCLUDE_DIR})
+find_path(PDF_PNG_INCLUDE_DIR png.h PATH_SUFFIXES libpng16 REQUIRED)
+include_directories(${PDF_LIBXML2_INCLUDE_DIR} ${PDF_FREETYPE_INCLUDE_DIR}
+                    ${PDF_PNG_INCLUDE_DIR})
 if(VCPKG_TOOLCHAIN OR WIN32)
   add_compile_definitions(LIBXML_STATIC)
 else()
   find_library(PDF_LIBXML2_LIBRARY xml2 REQUIRED)
   find_library(PDF_FREETYPE_LIBRARY freetype REQUIRED)
+  find_library(PDF_PNG_LIBRARY png REQUIRED)
   target_link_libraries(${EXTENSION_NAME} ${PDF_LIBXML2_LIBRARY}
-                        ${PDF_FREETYPE_LIBRARY})
+                        ${PDF_FREETYPE_LIBRARY} ${PDF_PNG_LIBRARY})
   target_link_libraries(${LOADABLE_EXTENSION_NAME} ${PDF_LIBXML2_LIBRARY}
-                        ${PDF_FREETYPE_LIBRARY})
+                        ${PDF_FREETYPE_LIBRARY} ${PDF_PNG_LIBRARY})
 endif()
 
 install(
