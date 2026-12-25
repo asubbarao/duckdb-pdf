@@ -72,8 +72,8 @@ by its own evaluator; the other rows are the scores it publishes.
 | Engine | Overall | Reading order | Tables | Headings |
 |---|---:|---:|---:|---:|
 | opendataloader, hybrid (machine-learned) | 0.907 | 0.934 | 0.928 | 0.821 |
-| duckdb-pdf | 0.900 (0.844 before) | 0.930 | 0.827 | 0.840 |
-| duckdb-pdf, the 100 documents held back | 0.896 (0.863 before) | 0.929 | 0.778 | 0.837 |
+| duckdb-pdf | 0.906 (0.844 before) | 0.934 | 0.839 | 0.852 |
+| duckdb-pdf, the 100 documents held back | 0.899 (0.863 before) | 0.930 | 0.798 | 0.837 |
 | nutrient (commercial) | 0.885 | 0.925 | 0.708 | 0.819 |
 | docling (machine-learned) | 0.882 | 0.898 | 0.887 | 0.824 |
 | marker (machine-learned) | 0.861 | 0.890 | 0.808 | 0.796 |
@@ -90,7 +90,7 @@ tuned against. The 0.006 to pypdfium2 on GeoTopo is mostly signs that we read co
 the reference text does not: it has `6=` for ≠ and `7→` for ↦. The rest is mostly spacing
 inside formulas and labels in figures.
 
-t never merged
+## 1. Fixes that were finished but never merged
 
 | ID | Item | Status |
 |---|---|---|
