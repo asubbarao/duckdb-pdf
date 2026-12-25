@@ -728,7 +728,6 @@ public:
 		for (auto &element : elements) {
 			by_page[element.page_number].push_back(&element);
 		}
-		std::map<string, std::set<int>> wordings; // the pages that have it
 		auto for_each_outer = [&](const std::function<bool(const PdfElementRow &)> &function) {
 			for (auto &page : by_page) {
 				auto &rows = page.second;
@@ -767,7 +766,10 @@ public:
 			return text != texts.end() && text->second >= 3;
 		}
 		auto height = heights.find(Height(element));
-		return height != heights.end() && height->second >= min_pages;
+		// The first line of a page is always at the same height, so the words count as well.
+		auto wording = wordings.find(Wording(element));
+		return height != heights.end() && height->second >= min_pages &&
+		       (PageNumber(element.text) > 0 || (wording != wordings.end() && wording->second.size() >= 2));
 	}
 
 private:
@@ -780,6 +782,7 @@ private:
 		             [](unsigned char c) { return !isdigit(c); });
 		return words;
 	}
+	std::map<string, std::set<int>> wordings; // the pages that have it at their edge
 	std::set<const PdfElementRow *> around_text;
 	std::map<int64_t, size_t> heights; // how many pages have such a line there
 	std::map<string, size_t> texts;    // ...and with this text
