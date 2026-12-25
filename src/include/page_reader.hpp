@@ -60,6 +60,15 @@ struct Rule {
 	}
 };
 
+// A small disc or square the page paints, about as wide as high. Browsers and drawing
+// programs draw the bullets of a list this way, not as letters.
+struct Dot {
+	double x0 = 0.0;
+	double y0 = 0.0;
+	double x1 = 0.0;
+	double y1 = 0.0;
+};
+
 // Opens the document at the first call. One thread at a time may use a
 // reader. It borrows `bytes`, which must outlive it, and needs a poppler::document to
 // be open: that is what sets up Poppler's globals.
@@ -73,6 +82,7 @@ public:
 	std::vector<Word> Words(int page_index);
 	// The page's rules come from the same pass as its words, so ask for the words first.
 	const std::vector<Rule> &Rules(int page_index);
+	const std::vector<Dot> &Dots(int page_index);
 	// Whether the page shows anything besides text that can be read from it, such as a scan.
 	bool ShowsMoreThanText(int page_index);
 	// Whether the document names its pages (a /PageLabels entry in its catalog).
