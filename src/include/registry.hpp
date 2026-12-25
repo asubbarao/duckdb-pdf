@@ -73,6 +73,7 @@ void RegisterReadLines(PdfRegistry &registry);
 void RegisterReadElements(PdfRegistry &registry);
 void RegisterReadChunks(PdfRegistry &registry);
 void RegisterReadTables(PdfRegistry &registry);
+void RegisterPdfInfo(PdfRegistry &registry);
 void RegisterInspectDocument(PdfRegistry &registry);
 void RegisterInspectObjects(PdfRegistry &registry);
 void RegisterInspectRevisions(PdfRegistry &registry);

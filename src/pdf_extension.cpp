@@ -20,6 +20,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	pdf::RegisterReadElements(registry);
 	pdf::RegisterReadChunks(registry);
 	pdf::RegisterReadTables(registry);
+	pdf::RegisterPdfInfo(registry);
 	pdf::RegisterInspectDocument(registry);
 	pdf::RegisterInspectObjects(registry);
 	pdf::RegisterInspectRevisions(registry);

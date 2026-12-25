@@ -1,4 +1,4 @@
-// pdf_info and the pdf_objects kinds Poppler answers: outline, structure, attachments, pages, fonts, destinations.
+// Shared by pdf_info and the kinds of pdf_objects.
 #pragma once
 
 #include "native_reader.hpp"
@@ -15,6 +15,11 @@ struct PdfInspectBindData : public TableFunctionData {
 	vector<string> files;
 	PdfOptions opt; // readers register only the options they honor
 };
+
+// A text string of the document: title, author, the name of an attachment. Poppler reads
+// PDFDocEncoding as Latin-1, where the codes of its quotes, dashes and further letters are
+// control characters.
+string DocumentText(const poppler::ustring &text);
 
 // Shared bind: resolve the file list and parse the named parameters.
 unique_ptr<FunctionData> PdfInspectBindCommon(ClientContext &context, TableFunctionBindInput &input);
