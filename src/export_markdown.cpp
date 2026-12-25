@@ -769,7 +769,7 @@ public:
 			const bool is_page_number =
 			    PageNumber(element.text) > 0 && element.relative_size < ELEM_HEADING_SIZE_RATIO;
 			const bool around = element.end_line - element.first_line == 1 &&
-			                    (is_page_number || wordings[Wording(element)].size() >= 2);
+			                    (is_page_number || RepeatsNearby(element));
 			if (around) {
 				around_text.insert(&element);
 			}
@@ -788,14 +788,24 @@ public:
 		}
 		auto height = heights.find(Height(element));
 		// The first line of a page is always at the same height, so the words count as well.
-		auto wording = wordings.find(Wording(element));
 		return height != heights.end() && height->second >= min_pages &&
-		       (PageNumber(element.text) > 0 || (wording != wordings.end() && wording->second.size() >= 2));
+		       (PageNumber(element.text) > 0 || RepeatsNearby(element));
 	}
 
 private:
 	static int64_t Height(const PdfElementRow &element) {
 		return std::llround(element.y0 / 2.0);
+	}
+	// Whether the words are there on the next page as well, or on the next left or right one. A
+	// heading such as "Exercises" may come first on two pages too, but chapters apart.
+	bool RepeatsNearby(const PdfElementRow &element) const {
+		auto found = wordings.find(Wording(element));
+		if (found == wordings.end()) {
+			return false;
+		}
+		const auto &on = found->second;
+		const int page = element.page_number;
+		return on.count(page - 2) + on.count(page - 1) + on.count(page + 1) + on.count(page + 2) > 0;
 	}
 	static string Wording(const PdfElementRow &element) {
 		string words = std::to_string(Height(element)) + " ";

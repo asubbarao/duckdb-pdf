@@ -420,14 +420,19 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 		}
 		left_edges.push_back({reach, LAYOUT_MIN_GUTTER_EDGE_SUPPORT, start});
 	}
+	bool has_plain_gutter = false;
 	for (const auto &left : left_edges) {
+		const bool by_longest_line = left.only_before > 0.0;
+		if (by_longest_line && has_plain_gutter) {
+			break; // these come last, for a page without a column that ends at one place
+		}
 		if (left.count < LAYOUT_MIN_GUTTER_EDGE_SUPPORT ||
 		    words_left_of(left.position + edge_tol) < LAYOUT_MIN_GUTTER_SIDE_WORDS) {
 			continue;
 		}
 		for (const auto &right : right_edges) {
 			if (right.position - left.position < narrowest_width ||
-			    (left.only_before > 0.0 && left.only_before != right.position)) {
+			    (by_longest_line && left.only_before != right.position)) {
 				continue;
 			}
 			const double midpoint = 0.5 * (left.position + right.position);
@@ -527,7 +532,8 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 			    crossing_ratio <= LAYOUT_GUTTER_MAX_CROSSING_WORD_RATIO && right.position - left.position >= min_width;
 			candidate.stands_alone =
 			    is_plain || (candidate.parts_prose && (one_by_one || LayoutEvenWidths({left_width, right_width})));
-			if (candidate.parts_prose || (candidate.stands_alone && !only_prose)) {
+			has_plain_gutter = has_plain_gutter || (candidate.stands_alone && !by_longest_line);
+			if (candidate.parts_prose || (candidate.stands_alone && !only_prose && !by_longest_line)) {
 				candidates.push_back(candidate);
 			}
 		}
