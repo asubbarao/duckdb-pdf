@@ -1,0 +1,64 @@
+# name: test/sql/read_pdf_ocr_poor_scans.test
+# description: badly lit, dark, inverted, steeply tilted, sideways and blurred scans read like clean ones
+# group: [sql]
+
+require pdf
+
+# The same six lines, scanned in six bad ways: tilted by 10 degrees, darker towards one
+# side, on dark paper, white on black, on its side, and in small print out of focus.
+query II
+SELECT parse_filename(filename, true),
+       list_filter(['Notice of renewal for the property policy',
+                    'The insurer agrees to renew this policy for a period of twelve months.',
+                    'Claims must be reported within thirty days of the date of the loss.',
+                    'The deductible for wind and hail damage is two percent of the value.',
+                    'Payment by cheque should be sent to the address printed below.',
+                    'Buildings that stand empty for longer than sixty days are not covered.'],
+                   lambda line: NOT contains(text, line))
+FROM read_pdf(['test/data/scan_dark_paper.pdf', 'test/data/scan_negative.pdf', 'test/data/scan_shadow.pdf',
+               'test/data/scan_sideways.pdf', 'test/data/scan_small_blurred.pdf', 'test/data/scan_steep_tilt.pdf'])
+ORDER BY ALL;
+----
+scan_dark_paper	[]
+scan_negative	[]
+scan_shadow	[]
+scan_sideways	[]
+scan_small_blurred	[]
+scan_steep_tilt	[]
+
+# A word box marks the word on the page as it was scanned, whatever was done to read it:
+# small print is enlarged, and must not move.
+query I
+SELECT x0 BETWEEN 38 AND 42 AND y0 BETWEEN 54 AND 58 AND x1 < 60 AND y1 BETWEEN 59 AND 63
+FROM read_pdf_words('test/data/scan_small_blurred.pdf') WHERE word = 'Notice';
+----
+true
+
+# On its side, a word at the top left stands at the bottom left.
+query I
+SELECT x0 < 70 AND y0 > page_height - 100 AND y1 - y0 > x1 - x0
+FROM read_pdf_words('test/data/scan_sideways.pdf') WHERE word = 'Notice';
+----
+true
+
+# A picture is turned upright too, except where boxes in the picture are asked for.
+query I
+SELECT contains(ocr_image(pdf_render('test/data/scan_sideways.pdf', 1, {format: 'png', dpi: 300})),
+                'Claims must be reported within thirty days');
+----
+true
+
+query I
+SELECT max(x) <= 960 AND max(y) <= 625
+FROM (SELECT unnest(regexp_extract_all(tsv, '\t(\d+)\t\d+\t\d+\t\d+\t[\d.]+\t\w', 1))::INT AS x,
+             unnest(regexp_extract_all(tsv, '\t(\d+)\t\d+\t\d+\t[\d.]+\t\w', 1))::INT AS y
+      FROM (SELECT ocr_image(pdf_render('test/data/scan_small_blurred.pdf', 1, {format: 'png', dpi: 150}),
+                             {format: 'tsv', dpi: 150}) AS tsv));
+----
+true
+
+# A language that is not installed is an error, not an empty page.
+statement error
+SELECT text FROM read_pdf('test/data/scan_sideways.pdf', ocr_language := 'eng+no_such');
+----
+apt-get install tesseract-ocr-no-such

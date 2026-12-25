@@ -51,7 +51,8 @@ struct ElemLine {
 	double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
 	pdf_ocr::Box on_page;
 	double reading_y0 = 0.0, reading_y1 = 0.0; // extent down the page as the text is read
-	double column_x1 = 0.0;                    // how far right the lines of its column reach
+	double reading_x0 = 0.0, reading_x1 = 0.0; // ...and across it
+	double column_x1 = 0.0;                    // how far across the lines of its column reach
 	std::vector<ElemWord> words;
 	string text;
 	double font_size = 0.0;   // dominant (modal by char count); 0 => unknown
@@ -83,6 +84,9 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 inline void ReadElementPages(ClientContext &context, PdfElementScan &scan, const PdfOptions &opt) {
 	scan.ReadPages(context, [&](const PdfPage &page, int page_idx) { return ReadElementPage(page, page_idx, opt); });
 }
+
+// The font size of most characters of the pages (rule 3); 0 when none has a font.
+double DocumentBodySize(const std::vector<PdfElementPage> &pages);
 
 // Segments and classifies the lines of all requested pages. The body size (rule 3) and
 // running headers need the whole document, which is why this is a second step.

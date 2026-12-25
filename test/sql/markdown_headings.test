@@ -1,0 +1,82 @@
+# name: test/sql/markdown_headings.test
+# description: headings, captions, notes and contents in the Markdown of pdf_text
+# group: [sql]
+
+require pdf
+
+statement ok
+CREATE TABLE lines AS
+SELECT page, unnest(string_split(pdf_text('test/data/markdown_headings.pdf',
+       {format: 'markdown', first_page: page, last_page: page}), chr(10))) AS line
+FROM range(1, 4) AS pages(page);
+
+# the number of a chapter joins the title below it; a title may have its number in the type
+# of the body, end in a colon or follow a paragraph without a gap; "Medi" is a bold face.
+# The two ends of a form's head, a caption, a list of names and a share are no headings
+query I
+SELECT line FROM lines WHERE page = 1 AND line LIKE '#%';
+----
+# 4 Basis of the count
+## 5. The dynamics
+## Speed of the water
+## Steps for reading the gauge:
+
+query I
+SELECT line FROM lines WHERE page = 1 AND (line LIKE 'RIVER%' OR line LIKE '**%');
+----
+RIVER COLLEGE GEO 181
+**Table: Rivers and their lengths**
+**Anna Berg, Karl Lang, Maria Roth, Paul Stein**
+**85% of the readers agree**
+
+# lines set far apart are still one paragraph, for every grain that reads blocks
+query II
+SELECT count(*), max(length(line)) FROM lines WHERE page = 1 AND line LIKE 'The gauge at the old bridge%';
+----
+1	567
+
+query I
+SELECT count(*) FROM read_pdf('test/data/markdown_headings.pdf', grain := 'element')
+WHERE page_number = 1 AND text LIKE 'The gauge at the old bridge%autumn.';
+----
+1
+
+# a title in large type across two columns stays whole; the sentence at the end of the
+# first column goes on in the second, and the note between them comes after it
+query I
+SELECT line FROM lines WHERE page = 2 AND line LIKE '#%';
+----
+# Rivers of the Northern and Southern Hills
+
+query II
+SELECT count(*) FILTER (contains(line, 'until the water of the hills reaches')),
+       count(*) FILTER (line = '1 The gauge at the bridge was moved in spring.')
+FROM lines WHERE page = 2;
+----
+1	1
+
+# a page number in a typewriter font is no code, and comes after the text of all columns
+query I
+SELECT line FROM (SELECT line, row_number() OVER () AS n FROM lines WHERE page = 2 AND line <> '') WHERE n > 2;
+----
+1 The gauge at the bridge was moved in spring.
+17
+
+# contents without dots are lines and no table, whose first entry would be its heading
+query I
+SELECT rtrim(line) FROM lines WHERE page = 3 AND line <> '';
+----
+# Contents
+Thanks to the readers v
+About the authors vi
+Introduction 1
+Part one 3
+The first gauge 5
+The second gauge 9
+The last one 12
+
+# ligatures come out as the letters they stand for
+query I
+SELECT contains(pdf_text('test/data/ligature.pdf', {format: 'markdown'}), 'Profiling');
+----
+true

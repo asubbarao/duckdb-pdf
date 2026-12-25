@@ -28,6 +28,8 @@ struct RuledGrid {
 	}
 	// Add a column boundary inside a column. The cells on its two sides stay one merged cell.
 	void SplitColumn(double position);
+	// Add a column that begins at `left`, before the first. Each of its cells stands alone.
+	void AddFirstColumn(double left);
 	// The band a position falls into, or the number of bands when it is outside.
 	static size_t Band(const std::vector<double> &boundaries, double position);
 };
@@ -42,7 +44,8 @@ struct RuleStack {
 
 std::vector<RuleStack> FindRuleStacks(const std::vector<pdf_page::Rule> &rules);
 
-// The grids on a page with at least two rows and columns, from top to bottom.
+// The grids on a page with at least two rows and columns, or one column of three rows, from
+// top to bottom.
 std::vector<RuledGrid> FindRuledGrids(const std::vector<pdf_page::Rule> &rules);
 
 } // namespace pdf

@@ -133,6 +133,28 @@ static void WordsLoadPage(const ReadPdfWordsScan &g, const PdfOptions &opt, Read
 	std::tie(lane.page_width, lane.page_height) = PageDisplayDimensions(*lane.page);
 	lane.page_label = g.needs_label ? PdfPageLabel(g, lane.page) : string();
 	lane.page_is_ocr = LoadWordsForPage(lane.page, opt, lane.boxes, lane.ocr);
+	// A page lists its words from left to right, which is backwards for Hebrew and Arabic and
+	// across the columns of vertical Chinese and Japanese.
+	if (std::any_of(lane.boxes.begin(), lane.boxes.end(), [](const pdf_page::Word &word) {
+		    return word.right_to_left || (word.rotation == 1 && !LayoutLinesNeedSpace(word.text, word.text));
+	    })) {
+		const auto lines = LayoutLines(LayoutWordsFromBoxes(lane.boxes), lane.page_width, lane.page_height);
+		std::vector<bool> moved(lane.boxes.size(), false);
+		std::vector<pdf_page::Word> as_read;
+		as_read.reserve(lane.boxes.size());
+		for (const auto &line : lines) {
+			for (const size_t word : line.words) {
+				as_read.push_back(lane.boxes[word]);
+				moved[word] = true;
+			}
+		}
+		for (size_t i = 0; i < moved.size(); i++) { // blank boxes, which are on no line
+			if (!moved[i]) {
+				as_read.push_back(lane.boxes[i]);
+			}
+		}
+		lane.boxes = std::move(as_read);
+	}
 	if (g.needs_grouping) {
 		auto grouping = lane.page_is_ocr ? GroupWordsOcr(lane.ocr, lane.page_width, lane.page_height)
 		                                 : GroupWordsNative(lane.boxes, lane.page_width, lane.page_height);

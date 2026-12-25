@@ -355,6 +355,212 @@ void ClearPaper(Pix *grey, Pix *ink, int dpi) {
 	pixDestroy(&letters);
 }
 
+// The shade of the paper, and which way the ink differs from it, measured in tiles so
+// that a shadow across the page does not matter.
+struct PaperShade {
+	Pix *map = nullptr;     // one 8-bit pixel per tile
+	bool light_ink = false; // white print on black
+	bool uneven = false;    // the light falls off across the page
+	int typical = 255;
+
+	PaperShade() = default;
+	PaperShade(const PaperShade &) = delete;
+	PaperShade &operator=(const PaperShade &) = delete;
+	~PaperShade() {
+		pixDestroy(&map);
+	}
+};
+
+static constexpr int TILE = 64;             // pixels; wider than the strokes of a headline
+static constexpr int INK_CONTRAST = 24;     // less is noise in the paper
+static constexpr int DIM_PAPER = 200;       // darker paper is brightened
+static constexpr int BRIGHT_PAPER = 235;    // to this shade
+static constexpr double DARK_SIDE = 0.8;    // of the brightest paper: such a tile lies in a shadow, or in a picture
+static constexpr double PICTURE_EDGE = 0.7; // from one tile to the next: no shadow falls off so fast
+
+static int HistogramRank(const int (&counts)[256], int total, double rank) {
+	int below = 0;
+	for (int value = 0; value < 256; value++) {
+		below += counts[value];
+		if (below > rank * total) {
+			return value;
+		}
+	}
+	return 255;
+}
+
+void MeasurePaper(Pix *grey, PaperShade &paper) {
+	const int w = pixGetWidth(grey), h = pixGetHeight(grey), wpl = pixGetWpl(grey);
+	const int columns = (w + TILE - 1) / TILE, rows = (h + TILE - 1) / TILE;
+	const l_uint32 *data = pixGetData(grey);
+	struct Tile {
+		int dark_side, light_side; // the shade of the paper if the ink is light, or dark
+	};
+	std::vector<Tile> tiles;
+	tiles.reserve(static_cast<size_t>(columns) * rows);
+	double darker = 0.0, lighter = 0.0;
+	for (int row = 0; row < rows; row++) {
+		for (int column = 0; column < columns; column++) {
+			int counts[256] = {0};
+			int total = 0;
+			for (int y = row * TILE; y < std::min(h, (row + 1) * TILE); y += 2) {
+				const l_uint32 *line = data + static_cast<size_t>(y) * wpl;
+				for (int x = column * TILE; x < std::min(w, (column + 1) * TILE); x += 2) {
+					counts[GET_DATA_BYTE(line, x)]++;
+					total++;
+				}
+			}
+			const int middle = HistogramRank(counts, total, 0.5);
+			for (int value = 0; value < 256; value++) {
+				if (value < middle - INK_CONTRAST) {
+					darker += double(counts[value]) * (middle - value);
+				} else if (value > middle + INK_CONTRAST) {
+					lighter += double(counts[value]) * (value - middle);
+				}
+			}
+			tiles.push_back(Tile {HistogramRank(counts, total, 0.3), HistogramRank(counts, total, 0.7)});
+		}
+	}
+	paper.map = pixCreate(columns, rows, 8);
+	if (!paper.map) {
+		return;
+	}
+	// Black print on white has black pixels far from the shade around them, and no white ones.
+	int shades[256] = {0};
+	for (auto &tile : tiles) {
+		shades[tile.light_side]++;
+	}
+	paper.light_ink = lighter > 2.0 * darker && HistogramRank(shades, static_cast<int>(tiles.size()), 0.5) < 128;
+	std::fill(shades, shades + 256, 0);
+	std::vector<int> shade;
+	shade.reserve(tiles.size());
+	for (auto &tile : tiles) {
+		shade.push_back(paper.light_ink ? 255 - tile.dark_side : tile.light_side);
+		shades[shade.back()]++;
+	}
+	paper.typical = HistogramRank(shades, static_cast<int>(tiles.size()), 0.5);
+	const int brightest = HistogramRank(shades, static_cast<int>(tiles.size()), 0.9);
+	// From the bright paper, go on to every tile that is not much darker than the one
+	// before. That covers a shadow, however dark it gets, and stops at the edge of a dark
+	// picture or a coloured box, which keeps its own contrast.
+	std::vector<char> is_paper(tiles.size(), 0);
+	std::vector<int> reached;
+	for (int index = 0; index < static_cast<int>(tiles.size()); index++) {
+		if (shade[index] >= DARK_SIDE * brightest) {
+			is_paper[index] = 1;
+			reached.push_back(index);
+		}
+	}
+	const size_t bright = reached.size();
+	for (size_t next = 0; next < reached.size(); next++) {
+		const int from = reached[next], row = from / columns, column = from % columns;
+		for (int to : {column > 0 ? from - 1 : -1, column + 1 < columns ? from + 1 : -1, row > 0 ? from - columns : -1,
+		               row + 1 < rows ? from + columns : -1}) {
+			if (to >= 0 && !is_paper[to] && shade[to] > PICTURE_EDGE * shade[from]) {
+				is_paper[to] = 1;
+				reached.push_back(to);
+			}
+		}
+	}
+	paper.uneven = (reached.size() - bright) * 20 > tiles.size();
+	for (int index = 0; index < static_cast<int>(tiles.size()); index++) {
+		const int value = is_paper[index] ? std::max(1, shade[index]) : 0; // 0 is a hole
+		pixSetPixel(paper.map, index % columns, index / columns, static_cast<l_uint32>(value));
+	}
+	if (paper.uneven && pixFillMapHoles(paper.map, columns, rows, L_FILL_BLACK) != 0) {
+		paper.uneven = false;
+	}
+}
+
+// Black print on bright, evenly lit paper, whatever the scan was: later steps and
+// Tesseract itself use one threshold for the page, or for a large part of it.
+Pix *EvenPaper(Pix *grey) {
+	PaperShade paper;
+	MeasurePaper(grey, paper);
+	if (!paper.map) {
+		return grey;
+	}
+	if (paper.light_ink) {
+		pixInvert(grey, grey);
+	}
+	Pix *even = nullptr;
+	if (paper.uneven) {
+		Pix *gain = pixGetInvBackgroundMap(paper.map, BRIGHT_PAPER, 1, 1);
+		even = gain ? pixApplyInvBackgroundGrayMap(grey, gain, TILE, TILE) : nullptr;
+		pixDestroy(&gain);
+	} else if (paper.typical < DIM_PAPER) {
+		even = pixGammaTRC(nullptr, grey, 1.0f, 0, std::max(1, paper.typical * 255 / BRIGHT_PAPER));
+	}
+	if (even) {
+		pixDestroy(&grey);
+		return even;
+	}
+	return grey;
+}
+
+static constexpr l_float32 SURE_TILT = 5.0f;
+static constexpr l_float32 MIN_TILT_CONFIDENCE = 1.5f;
+
+// The middle height of the marks on the page, in pixels: most are letters without an
+// ascender, so it is a little over their x-height. 0 when there are too few to tell.
+int LetterHeight(Pix *ink) {
+	Boxa *marks = pixConnCompBB(ink, 8);
+	std::vector<int> heights;
+	for (int i = 0; i < boxaGetCount(marks); i++) {
+		l_int32 w = 0, h = 0;
+		if (boxaGetBoxGeometry(marks, i, nullptr, nullptr, &w, &h) == 0 && h >= 5 && h <= 100 && w <= 200) {
+			heights.push_back(h);
+		}
+	}
+	boxaDestroy(&marks);
+	if (heights.size() < 50) {
+		return 0;
+	}
+	std::nth_element(heights.begin(), heights.begin() + heights.size() / 2, heights.end());
+	return heights[heights.size() / 2];
+}
+
+static constexpr int SMALL_LETTER = 19; // pixels: 7-point type at 300 dpi
+static constexpr float ENLARGE = 4.0f / 3.0f;
+
+// How many grey pixels a stroke has from ink to paper, on average: under 2 on a sharp
+// scan at 200 dpi or more, 2 to 3 at 100 dpi, and more out of focus.
+static constexpr double BLURRED_EDGE = 2.0;
+
+double EdgeWidth(Pix *grey) {
+	const int w = pixGetWidth(grey), h = pixGetHeight(grey), wpl = pixGetWpl(grey);
+	const l_uint32 *data = pixGetData(grey);
+	int counts[256] = {0};
+	int total = 0;
+	for (int y = 0; y < h; y += 2) {
+		for (int x = 0; x < w; x += 2) {
+			counts[GET_DATA_BYTE(data + static_cast<size_t>(y) * wpl, x)]++;
+			total++;
+		}
+	}
+	const int paper = HistogramRank(counts, total, 0.5);
+	int dark = 0;
+	for (int value = 0; value < paper * 6 / 10; value++) {
+		dark += counts[value];
+	}
+	if (dark == 0) {
+		return 0.0;
+	}
+	const int ink = HistogramRank(counts, dark, 0.2);
+	const int low = ink + (paper - ink) / 4, middle = ink + (paper - ink) / 2, high = paper - (paper - ink) / 4;
+	double between = 0.0, edges = 0.0;
+	for (int y = 1; y < h; y += 2) {
+		const l_uint32 *line = data + static_cast<size_t>(y) * wpl, *above = line - wpl;
+		for (int x = 1; x < w; x++) {
+			const int value = GET_DATA_BYTE(line, x);
+			between += value > low && value < high;
+			edges += (value <= middle) != (static_cast<int>(GET_DATA_BYTE(line, x - 1)) <= middle);
+			edges += (value <= middle) != (static_cast<int>(GET_DATA_BYTE(above, x)) <= middle);
+		}
+	}
+	return edges > 0 ? between / edges : 0.0;
+}
+
 // Clockwise degrees that straighten a slightly tilted grey scan, or 0 when it is
 // straight or no lines of text show which way it leans.
 double FindTilt(Pix *grey) {
@@ -363,23 +569,68 @@ double FindTilt(Pix *grey) {
 	Pix *ink = soft ? pixThresholdToBinary(soft, 130) : nullptr;
 	pixDestroy(&soft);
 	l_float32 angle = 0.0f;
-	l_float32 conf = 0.0f;
-	const bool found = ink && pixFindSkewSweepAndSearch(ink, &angle, &conf, 4, 2, 7.0f, 1.0f, 0.01f) == 0 &&
-	                   conf > 0.0f && fabsf(angle) > 0.3f;
+	l_float32 conf = 0.0f; // how much sharper the lines are at the best angle than at the worst
+	bool found = ink && pixFindSkewSweepAndSearch(ink, &angle, &conf, 4, 2, 7.0f, 1.0f, 0.01f) == 0;
+	if (ink && (!found || conf < SURE_TILT || fabsf(angle) > 5.0f)) {
+		// A steeper tilt has no clear best angle in reach. A page of few lines has none anywhere.
+		l_float32 far_angle = 0.0f, far_conf = 0.0f;
+		if (pixFindSkewSweepAndSearch(ink, &far_angle, &far_conf, 4, 2, 20.0f, 1.0f, 0.01f) == 0 &&
+		    far_conf > std::max(conf, SURE_TILT)) {
+			found = true;
+			angle = far_angle;
+			conf = far_conf;
+		}
+	}
+	found = found && conf > MIN_TILT_CONFIDENCE && fabsf(angle) > 0.3f;
 	pixDestroy(&ink);
 	return found ? angle : 0.0;
 }
 
 constexpr double RADIANS = 3.14159265358979323846 / 180.0;
 
+// Which way up a page stands, by the letters that reach above the line (b, d, h) and
+// below it (g, p, y): there are about three times as many of the first.
+struct Standing {
+	int turn = 0;       // clockwise degrees that set the page upright
+	bool known = false; // false when too few such letters agree, as on a page of figures
+	double tilt = 0.0;  // clockwise degrees that then straighten it
+	double scale = 1.0; // the page was then made this much larger
+};
+
+// Turns the page upright if its letters show which way that is.
+void SetUpright(Pix *&grey, Standing &standing) {
+	// Leptonica's score is the distance from chance in standard deviations. It asks for
+	// 8, and one direction must be clearly the better one. Text has 15 to 60.
+	static constexpr float SURE = 8.0f, CLEARLY = 2.5f;
+	Pix *ink = pixThresholdToBinary(grey, 150);
+	l_float32 up = 0.0f, left = 0.0f;
+	if (ink && pixOrientDetect(ink, &up, &left, 0, 0) == 0) {
+		int turn = -1;
+		if (std::fabs(up) > std::max(SURE, CLEARLY * std::fabs(left))) {
+			turn = up > 0 ? 0 : 180;
+		} else if (std::fabs(left) > std::max(SURE, CLEARLY * std::fabs(up))) {
+			turn = left > 0 ? 90 : 270;
+		}
+		Pix *turned = turn > 0 ? pixRotateOrth(grey, turn / 90) : nullptr;
+		if (turned) {
+			pixDestroy(&grey);
+			grey = turned;
+			standing.turn = turn;
+		}
+		standing.known = turn == 0 || turned;
+	}
+	pixDestroy(&ink);
+}
+
 // Conservative OCR preprocessing pipeline. Every leptonica call is null-guarded;
 // on any failure we return the best Pix produced so far (or nullptr).
-//   1. grayscale
-//   2. deskew (if |angle| > 0.3°), on a canvas large enough to keep the corners;
-//      `straightened` receives the clockwise degrees
+//   1. grayscale, as black print on bright and evenly lit paper (see EvenPaper)
+//   2. turn a page that was scanned sideways or upside down, and deskew (if |angle| >
+//      0.3°) on a canvas large enough to keep the corners; `standing` receives both
 //   3. optional halftone smoothing
 //   4. clear the paper between the letters (see ClearPaper)
-Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, bool deskew = true, double *straightened = nullptr) {
+//   5. sharpen a blurred page, and enlarge small print
+Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, Standing &standing, bool deskew, bool turn, bool enlarge) {
 	if (!pixs) {
 		return nullptr;
 	}
@@ -402,14 +653,20 @@ Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, bool deskew = true, 
 		return nullptr;
 	}
 
+	pixg = EvenPaper(pixg);
+	if (turn) {
+		SetUpright(pixg, standing);
+	}
 	const double tilt = deskew ? FindTilt(pixg) : 0.0;
 	if (tilt != 0.0) {
-		Pix *pixr = pixRotate(pixg, static_cast<l_float32>(tilt * RADIANS), L_ROTATE_AREA_MAP, L_BRING_IN_WHITE, w, h);
+		Pix *pixr = pixRotate(pixg, static_cast<l_float32>(tilt * RADIANS), L_ROTATE_AREA_MAP, L_BRING_IN_WHITE,
+		                      pixGetWidth(pixg), pixGetHeight(pixg));
 		if (pixr) {
 			pixDestroy(&pixg);
 			pixg = pixr;
-			if (straightened) {
-				*straightened = tilt;
+			standing.tilt = tilt;
+			if (turn && !standing.known) {
+				SetUpright(pixg, standing); // the letters are easier to tell now
 			}
 		}
 	}
@@ -436,7 +693,22 @@ Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, bool deskew = true, 
 		return pixg;
 	}
 	ClearPaper(pixg, pixb, dpi);
+	const int height = LetterHeight(pixb);
 	pixDestroy(&pixb);
+	if (EdgeWidth(pixg) > BLURRED_EDGE) {
+		if (Pix *sharp = pixUnsharpMaskingGray(pixg, 5, 1.0f)) {
+			pixDestroy(&pixg);
+			pixg = sharp;
+		}
+	}
+	if (enlarge && height > 0 && height < SMALL_LETTER) {
+		if (Pix *larger = pixScaleGrayLI(pixg, ENLARGE, ENLARGE)) {
+			pixDestroy(&pixg);
+			pixg = larger;
+			dpi = static_cast<int>(std::lround(dpi * ENLARGE));
+			standing.scale = ENLARGE;
+		}
+	}
 	pixSetResolution(pixg, dpi, dpi);
 	return pixg;
 }
@@ -524,10 +796,24 @@ static std::string MissingModelMessage(const Options &opt) {
 		msg += " English (eng) is bundled in this extension; this usually means tessdata_dir pointed "
 		       "at a broken path, or the temp extract of the bundled model failed.";
 	} else {
+		// Of several languages, the ones to install; Debian writes chi_sim as chi-sim.
+		std::string packages, files;
+		const std::string languages = opt.language + "+";
+		for (size_t start = 0; start < languages.size();) {
+			const size_t end = languages.find('+', start);
+			const std::string model = languages.substr(start, end - start);
+			start = end + 1;
+			if (model.empty() || model[0] == '~' || model == "eng") {
+				continue;
+			}
+			packages += " tesseract-ocr-" + model;
+			files += (files.empty() ? "" : " and ") + model + ".traineddata";
+		}
+		std::replace(packages.begin(), packages.end(), '_', '-');
 		msg += " Install a language model — macOS: `brew install tesseract-lang`; Debian/Ubuntu: "
-		       "`apt-get install tesseract-ocr-" +
-		       opt.language + "`; Windows: the UB Mannheim installer; or download " + opt.language +
-		       ".traineddata from https://github.com/tesseract-ocr/tessdata_fast.";
+		       "`apt-get install" +
+		       packages + "`; Windows: the UB Mannheim installer; or download " + files +
+		       " from https://github.com/tesseract-ocr/tessdata_fast.";
 	}
 	msg += " Resolution order: tessdata_dir → TESSDATA_PREFIX → standard install paths → "
 	       "bundled eng (when available).";
@@ -645,13 +931,35 @@ struct ScopedTessVariables {
 	std::vector<std::pair<std::string, std::string>> restore;
 };
 
+// Whether the languages asked for are written in Latin letters, whose ascenders and
+// descenders SetUpright counts. Russian has more letters like p and y than like b and d,
+// and would be turned upside down.
+bool LettersShowStanding(const Options &opt) {
+	static const char *const LATIN[] = {"afr", "bos", "cat", "ces", "cym", "dan", "deu",   "eng",         "epo", "est",
+	                                    "eus", "fin", "fra", "gle", "glg", "hrv", "hun",   "ind",         "isl", "ita",
+	                                    "lat", "lav", "lit", "msa", "nld", "nor", "pol",   "por",         "ron", "slk",
+	                                    "slv", "spa", "sqi", "swa", "swe", "tur", "Latin", "script/Latin"};
+	const std::string languages = opt.language + "+";
+	for (size_t start = 0; start < languages.size();) {
+		const size_t end = languages.find('+', start);
+		const std::string model = languages.substr(start, end - start);
+		if (std::none_of(std::begin(LATIN), std::end(LATIN), [&](const char *latin) { return model == latin; })) {
+			return false;
+		}
+		start = end + 1;
+	}
+	return true;
+}
+
 bool EnsureTesseract(const Options &opt) {
 	// Resolve + verify the model file BEFORE any TessBaseAPI::Init call.
 	// Init with a missing/wrong path is what prints "Failed loading language"
 	// and "Please make sure TESSDATA_PREFIX…" to stderr — fix at source.
 	std::string datadir = ResolveTessdataDir(opt.language, opt.tessdata_dir);
 	if (datadir.empty() || !ModelExistsIn(datadir, opt.language)) {
-		if (opt.best_effort) {
+		// English comes with the extension, so a page is only ever left unread for a
+		// language that was asked for by name. Empty text would hide that.
+		if (opt.best_effort && (opt.language == "eng" || !opt.tessdata_dir.empty())) {
 			return false;
 		}
 		throw std::runtime_error(MissingModelMessage(opt));
@@ -677,6 +985,12 @@ bool EnsureTesseract(const Options &opt) {
 			}
 			throw std::runtime_error(MissingModelMessage(opt));
 		}
+		static std::once_flag quiet;
+		std::call_once(quiet, [&] {
+			// Notes such as "Detected 160 diacritics" are for people who tune Tesseract.
+			eng.api.SetVariable("debug_file", "/dev/null");
+			setMsgSeverity(L_SEVERITY_NONE);
+		});
 		eng.ready = true;
 		eng.language = opt.language;
 		eng.oem = opt.oem;
@@ -702,6 +1016,14 @@ bool EnsureTesseract(const Options &opt) {
 // upright scans and digital pages cost nothing extra.
 static constexpr int ORIENTATION_RETRY_BELOW_CONFIDENCE = 60;
 static constexpr int ORIENTATION_MIN_GAIN = 15;
+
+// A page whose letters showed which way up it is gets a second look only when it reads
+// like one that is not: a poor scan is not worth three more readings.
+static constexpr int ORIENTATION_DOUBT_BELOW_CONFIDENCE = 40;
+
+bool ReadsBadly(const Standing &standing, int confidence) {
+	return confidence < (standing.known ? ORIENTATION_DOUBT_BELOW_CONFIDENCE : ORIENTATION_RETRY_BELOW_CONFIDENCE);
+}
 
 // pixRotateOrth turns clockwise. Map a box measured on the image turned by
 // `degrees` back to the original width x height image.
@@ -763,10 +1085,18 @@ struct ReadFrame {
 	double tilt = 0.0;
 	int turn = 0;
 	int lean = 0;
+	double scale = 1.0; // the image Tesseract read was then made this much larger
+
+	void Unscale(int &left, int &top, int &right, int &bottom) const {
+		for (int *edge : {&left, &top, &right, &bottom}) {
+			*edge = static_cast<int>(std::lround(*edge / scale));
+		}
+	}
 
 	// A box Tesseract measured, on the page as it was scanned. That of a tilted word
 	// is the upright box around it.
 	Box OnPage(int left, int top, int right, int bottom) const {
+		Unscale(left, top, right, bottom);
 		UnturnBox(turn, straight_width, straight_height, left, top, right, bottom);
 		if (tilt == 0.0) {
 			return Box {double(left), double(top), double(right), double(bottom)};
@@ -782,6 +1112,7 @@ struct ReadFrame {
 
 	// The same box on the upright page, without the margin the larger canvas added.
 	Box Upright(int left, int top, int right, int bottom) const {
+		Unscale(left, top, right, bottom);
 		const bool sideways = (turn + lean) % 180 != 0;
 		// Turning forwards is undoing the rest of a full turn.
 		UnturnBox((360 - lean) % 360, sideways ? straight_height : straight_width,
@@ -844,9 +1175,6 @@ void TurnWords(std::vector<Word> &words, int turn, double width, double height) 
 // page was re-read (confidence below the bar) the API holds a fresh image with
 // no results, so the caller recognizes again either way.
 int RereadAtOtherQuarterTurns(tesseract::TessBaseAPI &api, Pix *&processed, int confidence) {
-	if (!processed || confidence >= ORIENTATION_RETRY_BELOW_CONFIDENCE) {
-		return 0;
-	}
 	Pix *best = nullptr;
 	int best_quads = 0;
 	// A turn must read clearly better and also read well on its own: a page of
@@ -883,13 +1211,13 @@ int RereadAtOtherQuarterTurns(tesseract::TessBaseAPI &api, Pix *&processed, int 
 
 void SetOcrImage(tesseract::TessBaseAPI &api, const unsigned char *data, int width, int height, int bytes_per_row,
                  ImageFormat format, int dpi, bool preprocess, double smooth, Pix *&base, Pix *&processed,
-                 bool deskew = true, double *straightened = nullptr) {
+                 Standing &standing, bool letters_show_standing, bool deskew = true) {
 	if (smooth < 0.0 || smooth > 50.0) {
 		throw std::runtime_error(
 		    "ocr_smooth must be between 0 and 50 (tenths of a pixel at 300 DPI; maximum 5 pixels)");
 	}
 	base = preprocess ? BufferToPix(data, width, height, bytes_per_row, format) : nullptr;
-	processed = base ? PreprocessPixForOcr(base, dpi, smooth, deskew, straightened) : nullptr;
+	processed = base ? PreprocessPixForOcr(base, dpi, smooth, standing, deskew, letters_show_standing, true) : nullptr;
 	Pix *use = processed ? processed : base;
 	if (use) {
 		api.SetImage(use);
@@ -946,12 +1274,14 @@ TextResult RecognizeTesseractText(const unsigned char *data, int width, int heig
 
 	Pix *base = nullptr;
 	Pix *processed = nullptr;
-	SetOcrImage(api, data, width, height, bytes_per_row, format, opt.dpi, opt.preprocess, opt.smooth, base, processed);
+	Standing standing;
+	SetOcrImage(api, data, width, height, bytes_per_row, format, opt.dpi, opt.preprocess, opt.smooth, base, processed,
+	            standing, LettersShowStanding(opt));
 
 	// read_pdf page path always wants plain text; format on Options is for
 	// RecognizeImageBlob / ocr_image TVF. Keep text-only here for stability.
 	FillTextFromApi(api, "text", out);
-	if (out.confidence < ORIENTATION_RETRY_BELOW_CONFIDENCE && processed) {
+	if (ReadsBadly(standing, out.confidence) && processed) {
 		RereadAtOtherQuarterTurns(api, processed, out.confidence);
 		FillTextFromApi(api, "text", out);
 	}
@@ -980,12 +1310,19 @@ WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int he
 	Pix *base = nullptr;
 	Pix *processed = nullptr;
 	ReadFrame frame;
+	Standing standing;
 	SetOcrImage(api, data, width, height, bytes_per_row, format, opt.dpi, opt.preprocess, opt.smooth, base, processed,
-	            true, &frame.tilt);
+	            standing, LettersShowStanding(opt));
 	frame.width = width;
 	frame.height = height;
-	frame.straight_width = processed ? pixGetWidth(processed) : width;
-	frame.straight_height = processed ? pixGetHeight(processed) : height;
+	frame.tilt = standing.tilt;
+	frame.turn = standing.turn;
+	frame.scale = standing.scale;
+	frame.straight_width = processed ? static_cast<int>(std::lround(pixGetWidth(processed) / frame.scale)) : width;
+	frame.straight_height = processed ? static_cast<int>(std::lround(pixGetHeight(processed) / frame.scale)) : height;
+	if (standing.turn % 180 != 0) {
+		std::swap(frame.straight_width, frame.straight_height);
+	}
 
 	int rec = api.Recognize(0);
 	if (rec != 0) {
@@ -994,8 +1331,9 @@ WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int he
 		return out;
 	}
 	out.confidence = api.MeanTextConf();
-	if (out.confidence < ORIENTATION_RETRY_BELOW_CONFIDENCE && processed) {
-		frame.turn = RereadAtOtherQuarterTurns(api, processed, out.confidence);
+	if (ReadsBadly(standing, out.confidence) && processed) {
+		frame.turn += RereadAtOtherQuarterTurns(api, processed, out.confidence);
+		frame.turn %= 360;
 		if (api.Recognize(0) != 0) {
 			api.Clear();
 			DestroyPixPair(processed, base);
@@ -1167,11 +1505,13 @@ PdfResult RenderSearchablePdf(const unsigned char *data, int width, int height, 
 	scoped_vars.Apply(opt);
 	Pix *base = nullptr;
 	Pix *processed = nullptr;
+	Standing standing;
 	SetOcrImage(api, data, width, height, bytes_per_row, format, opt.dpi, opt.preprocess, opt.smooth, base, processed,
-	            false);
+	            standing, LettersShowStanding(opt), false);
+	out.rotation = standing.turn;
 	bool rendered = api.Recognize(0) == 0;
-	if (rendered && api.MeanTextConf() < ORIENTATION_RETRY_BELOW_CONFIDENCE && processed) {
-		out.rotation = RereadAtOtherQuarterTurns(api, processed, api.MeanTextConf());
+	if (rendered && ReadsBadly(standing, api.MeanTextConf()) && processed) {
+		out.rotation = (standing.turn + RereadAtOtherQuarterTurns(api, processed, api.MeanTextConf())) % 360;
 		rendered = api.Recognize(0) == 0;
 	}
 	rendered = rendered && RenderTesseractPdf(api, output_base, datadir);
@@ -1259,16 +1599,24 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 		}
 	}
 
+	// Callers (ocr_image) validate format; empty / default → text.
+	const std::string fmt = NormalizeOutputFormat(opt.format.empty() ? "text" : opt.format);
+	// The boxes in hocr and tsv belong to the picture as it was given, so it is not turned
+	// and keeps its size.
+	const bool only_text = fmt == "text";
 	Pix *processed = nullptr;
+	Standing standing;
 	if (opt.preprocess) {
-		processed = PreprocessPixForOcr(pix, dpi, opt.smooth);
+		processed =
+		    PreprocessPixForOcr(pix, dpi, opt.smooth, standing, true, only_text && LettersShowStanding(opt), only_text);
 	}
 	Pix *use = processed ? processed : pix;
 	api.SetImage(use);
-
-	// Callers (ocr_image) validate format; empty / default → text.
-	const std::string fmt = NormalizeOutputFormat(opt.format.empty() ? "text" : opt.format);
 	FillTextFromApi(api, fmt, out);
+	if (only_text && ReadsBadly(standing, out.confidence) && processed) {
+		RereadAtOtherQuarterTurns(api, processed, out.confidence);
+		FillTextFromApi(api, fmt, out);
+	}
 	api.Clear();
 	DestroyPixPair(processed, pix);
 	return out;
