@@ -139,6 +139,7 @@ set(EXTENSION_SOURCES
     src/qpdf_assemble_forms.cpp
     src/qpdf_assemble_tags.cpp
     src/qpdf_ops.cpp
+    src/qpdf_form_draw.cpp
     src/qpdf_forms.cpp
     src/qpdf_images.cpp
     src/qpdf_inspect.cpp
@@ -240,6 +241,7 @@ set_source_files_properties(
   src/qpdf_assemble_forms.cpp
   src/qpdf_assemble_tags.cpp
   src/qpdf_ops.cpp
+  src/qpdf_form_draw.cpp
   src/qpdf_forms.cpp
   src/qpdf_images.cpp
   src/qpdf_inspect.cpp
