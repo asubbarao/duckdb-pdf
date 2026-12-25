@@ -72,20 +72,14 @@ void PdfOpsCheckInputExists(const char *fn, const string &path);
 
 void PdfOpsCheckOutputDir(const char *fn, const string &dir);
 
-// pdf_merge(inputs LIST(VARCHAR), output VARCHAR) -> VARCHAR (the output path).
-// Concatenates the inputs' pages in list order. Build the list in SQL — the
-// glob recipe is: SELECT list(DISTINCT filename ORDER BY filename) FROM
-// pdf_info('dir/*.pdf').
 // Compare file identity, not just spelling: qpdf reads input lazily.
 bool PdfSameFile(const string &a, const string &b);
 
 // Shared preamble for the single-input scalar ops.
 void PdfOpsCheckInOut(const char *fn, const string &input, const string &output);
 
-// pdf_rewrite(mode: 'compress') -> VARCHAR (the output path).
-// Structural optimization only: object streams, stream recompression, and
-// linearization ("fast web view"). Image data is carried over as-is — this
-// does NOT downsample or re-encode images.
+// Checks the paths, lets `write` fill a temporary file and moves that to `output`, which it
+// returns. `name` is the function the user called, for errors.
 template <class WRITE>
 string PdfStagedOperation(const char *name, const string &input, const string &output, WRITE write) {
 	PdfOpsCheckInOut(name, input, output);

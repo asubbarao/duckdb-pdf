@@ -459,9 +459,9 @@ static void PdfFamilyPages(DataChunk &args, ExpressionState &state, Vector &resu
 			}
 			if (!opt.Has("rotate"))
 				throw InvalidInputException("pdf_pages: without a range of pages, option 'rotate' is required");
-			result.SetValue(row,
-			                Value(PdfRotateImpl(StringValue::Get(input), StringValue::Get(output), opt.Int("rotate", 0),
-			                                    opt.Text("rotate_pages", "all"), opt.Text("password"))));
+			result.SetValue(
+			    row, Value(PdfRotateImpl(StringValue::Get(input), StringValue::Get(output), nullptr,
+			                             opt.Int("rotate", 0), opt.Text("rotate_pages", "all"), opt.Text("password"))));
 			continue;
 		}
 		PdfFamilyOptions opt =
@@ -477,22 +477,8 @@ static void PdfFamilyPages(DataChunk &args, ExpressionState &state, Vector &resu
 			result.SetValue(row, Value(PdfPagesImpl(in, out, range, opt.Text("password"))));
 			continue;
 		}
-		auto degrees = opt.Int("rotate", 0);
-		if (degrees % 90 != 0)
-			throw InvalidInputException("pdf_pages: rotate must be a multiple of 90");
-		PdfOpsCheckInOut("pdf_pages", in, out);
-		try {
-			AtomicPdfOutput intermediate(out), staged(out);
-			const auto password = opt.Text("password");
-			pdf_qpdf::Pages(in, intermediate.TempPath(), range, password);
-			auto pages = opt.Text("rotate_pages", "all");
-			pdf_qpdf::Rotate(intermediate.TempPath(), staged.TempPath(), degrees, StringUtil::Lower(pages) == "all",
-			                 pages, password);
-			staged.Commit();
-		} catch (const std::exception &e) {
-			ThrowPdfError("pdf_pages", in, e);
-		}
-		result.SetValue(row, Value(out));
+		result.SetValue(row, Value(PdfRotateImpl(in, out, &range, opt.Int("rotate", 0), opt.Text("rotate_pages", "all"),
+		                                         opt.Text("password"))));
 	}
 }
 
