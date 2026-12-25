@@ -1,0 +1,155 @@
+diff --git a/src/lib/openjp2/dwt.c b/src/lib/openjp2/dwt.c
+--- a/src/lib/openjp2/dwt.c
++++ b/src/lib/openjp2/dwt.c
+@@ -2333,6 +2333,10 @@
+ 
+         if (num_threads <= 1 || rh <= 1) {
+             for (j = 0; j < rh; ++j) {
++                if (opj_decoding_stopped()) {
++                    opj_aligned_free(h.mem);
++                    return OPJ_FALSE;
++                }
+                 opj_idwt53_h(&h, &tiledp[(OPJ_SIZE_T)j * w]);
+             }
+         } else {
+@@ -2385,6 +2389,10 @@
+         if (num_threads <= 1 || rw <= 1) {
+             for (j = 0; j + PARALLEL_COLS_53 <= rw;
+                     j += PARALLEL_COLS_53) {
++                if (opj_decoding_stopped()) {
++                    opj_aligned_free(h.mem);
++                    return OPJ_FALSE;
++                }
+                 opj_idwt53_v(&v, &tiledp[j], (OPJ_SIZE_T)w, PARALLEL_COLS_53);
+             }
+             if (j < rw) {
+@@ -3573,6 +3581,10 @@
+         if (num_threads <= 1 || rh < 2 * NB_ELTS_V8) {
+             for (j = 0; j + (NB_ELTS_V8 - 1) < rh; j += NB_ELTS_V8) {
+                 OPJ_UINT32 k;
++                if (opj_decoding_stopped()) {
++                    opj_aligned_free(h.wavelet);
++                    return OPJ_FALSE;
++                }
+                 opj_v8dwt_interleave_h(&h, aj, w, NB_ELTS_V8);
+                 opj_v8dwt_decode(&h);
+ 
+@@ -3659,6 +3671,10 @@
+             for (j = rw; j > (NB_ELTS_V8 - 1); j -= NB_ELTS_V8) {
+                 OPJ_UINT32 k;
+ 
++                if (opj_decoding_stopped()) {
++                    opj_aligned_free(h.wavelet);
++                    return OPJ_FALSE;
++                }
+                 opj_v8dwt_interleave_v(&v, aj, w, NB_ELTS_V8);
+                 opj_v8dwt_decode(&v);
+ 
+diff --git a/src/lib/openjp2/j2k.c b/src/lib/openjp2/j2k.c
+--- a/src/lib/openjp2/j2k.c
++++ b/src/lib/openjp2/j2k.c
+@@ -4660,8 +4660,11 @@
+             l_current_part;
+ 
+         if (!p_j2k->m_specific_param.m_decoder.m_tlm.m_is_invalid &&
+-                l_num_parts >
+-                p_j2k->cstr_index->tile_index[p_j2k->m_current_tile_number].nb_tps) {
++                (l_num_parts >
++                 p_j2k->cstr_index->tile_index[p_j2k->m_current_tile_number].nb_tps ||
++                 /* The number of parts may be left out, so the part itself counts too */
++                 l_current_part >=
++                 p_j2k->cstr_index->tile_index[p_j2k->m_current_tile_number].nb_tps)) {
+             opj_event_msg(p_manager, EVT_WARNING,
+                           "SOT marker for tile %u declares more tile-parts than found in TLM marker.",
+                           p_j2k->m_current_tile_number);
+@@ -12070,6 +12073,10 @@
+     }
+ 
+     for (;;) {
++        if (opj_decoding_stopped()) {
++            return OPJ_FALSE;
++        }
++
+         if (p_j2k->m_cp.tw == 1 && p_j2k->m_cp.th == 1 &&
+                 p_j2k->m_cp.tcps[0].m_data != NULL) {
+             l_current_tile_no = 0;
+diff --git a/src/lib/openjp2/openjpeg.c b/src/lib/openjp2/openjpeg.c
+--- a/src/lib/openjp2/openjpeg.c
++++ b/src/lib/openjp2/openjpeg.c
+@@ -1142,3 +1142,15 @@
+     /* printf("opj_image_data_free %p\n", ptr); */
+     opj_aligned_free(ptr);
+ }
++
++static opj_stop_callback opj_stop = NULL;
++
++void OPJ_CALLCONV opj_set_stop_callback(opj_stop_callback callback)
++{
++    opj_stop = callback;
++}
++
++OPJ_BOOL opj_decoding_stopped(void)
++{
++    return opj_stop != NULL && opj_stop();
++}
+diff --git a/src/lib/openjp2/openjpeg.h b/src/lib/openjp2/openjpeg.h
+--- a/src/lib/openjp2/openjpeg.h
++++ b/src/lib/openjp2/openjpeg.h
+@@ -1105,6 +1105,13 @@
+ /* Get the version of the openjpeg library*/
+ OPJ_API const char * OPJ_CALLCONV opj_version(void);
+ 
++/** Lets the caller stop a decoding that runs too long: the callback is asked
++ * between code blocks and lines, and opj_decode() fails once it returns true.
++ * It applies to every codec of the process. NULL removes it. */
++#define OPJ_HAS_STOP_CALLBACK 1
++typedef OPJ_BOOL(* opj_stop_callback)(void);
++OPJ_API void OPJ_CALLCONV opj_set_stop_callback(opj_stop_callback callback);
++
+ /*
+ ==========================================================
+    image functions definitions
+diff --git a/src/lib/openjp2/opj_includes.h b/src/lib/openjp2/opj_includes.h
+--- a/src/lib/openjp2/opj_includes.h
++++ b/src/lib/openjp2/opj_includes.h
+@@ -223,6 +223,10 @@
+ #include "opj_clock.h"
+ #include "opj_malloc.h"
+ #include "event.h"
++
++/** Whether the caller asked to stop decoding, see opj_set_stop_callback() */
++OPJ_BOOL opj_decoding_stopped(void);
++
+ #include "function_list.h"
+ #include "bio.h"
+ #include "cio.h"
+diff --git a/src/lib/openjp2/t1.c b/src/lib/openjp2/t1.c
+--- a/src/lib/openjp2/t1.c
++++ b/src/lib/openjp2/t1.c
+@@ -1662,6 +1662,10 @@
+                           -
+                           tilec->resolutions[tilec->minimum_num_resolutions - 1].x0);
+ 
++    if (opj_decoding_stopped()) {
++        *(job->pret) = OPJ_FALSE;
++    }
++
+     if (!*(job->pret)) {
+         opj_free(job);
+         return;
+diff --git a/src/lib/openjp2/t2.c b/src/lib/openjp2/t2.c
+--- a/src/lib/openjp2/t2.c
++++ b/src/lib/openjp2/t2.c
+@@ -457,6 +457,12 @@
+ 
+         while (opj_pi_next(l_current_pi)) {
+             OPJ_BOOL skip_packet = OPJ_FALSE;
++
++            if (opj_decoding_stopped()) {
++                opj_pi_destroy(l_pi, l_nb_pocs);
++                opj_free(first_pass_failed);
++                return OPJ_FALSE;
++            }
+             JAS_FPRINTF(stderr,
+                         "packet offset=00000166 prg=%d cmptno=%02d rlvlno=%02d prcno=%03d lyrno=%02d\n\n",
+                         l_current_pi->poc.prg1, l_current_pi->compno, l_current_pi->resno,

@@ -117,7 +117,9 @@ inside formulas and labels in figures.
 | F20 | `pdf_check` reports a stream that cannot be decoded and goes on, instead of failing for the whole file | done |
 | F21 | A page with more than 10,000 annotations keeps its text (Poppler gave up the page) | done |
 | F22 | Recognition of a single page can be cancelled while it runs, not only between pages | done |
-| F23 | A page whose content is packed as a picture (JBIG2) with giant dimensions keeps a thread busy for over a minute, for example pdf.js `bomb_giant.pdf` | next |
+| F23 | A page whose content is packed as a picture (JBIG2) with giant dimensions no longer keeps a thread busy: pdf.js `bomb_giant.pdf` took 80 s, now 0.05 s. A time limit also stops the drawing of every picture | done |
+| F24 | A JPEG 2000 picture with more parts than its table names wrote past the end of a buffer in OpenJPEG 2.5.4 (found with pdf.js `bug_jpx.pdf`). Fixed in our port, then 100,000 damaged pictures tried without a finding | done |
+| F25 | Patterns with steps far smaller than their tile end (pdf.js `tiling-pattern-tiny-steps.pdf`: over 2 minutes, now 1 s), and a time limit stops them and the decoding of JPEG 2000 pictures. One that claims a giant size with next to no data is refused | done |
 | F17 | Flattening 20,000 fields on one page takes 2.2 s instead of over 30 s and can be cancelled | done |
 
 ## 2. Speed

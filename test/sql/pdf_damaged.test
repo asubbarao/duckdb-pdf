@@ -77,3 +77,28 @@ query I
 SELECT text FROM read_pdf('test/data/long_list.pdf', auto_ocr := false);
 ----
 Saved after all
+
+# A picture is no content of a page: it is skipped, and the text around it is read. Unpacking it takes over ten seconds.
+statement ok
+SET max_execution_time = 5000;
+
+query II
+SELECT page, regexp_replace(text, '\s+', ' ', 'g')
+FROM read_pdf('test/data/giant_picture.pdf', last_page := 1, auto_ocr := false);
+----
+1	Saved after all
+
+# This picture has more parts than its own table says, which used to write past the end of a buffer.
+query I
+SELECT count(*) FROM pdf_render('test/data/parts_picture.pdf', dpi := 50);
+----
+1
+
+# The steps between the tiles are far smaller than the tiles: drawing each would take days.
+query I
+SELECT count(*) FROM pdf_render('test/data/tiny_steps.pdf', dpi := 50);
+----
+1
+
+statement ok
+RESET max_execution_time;
