@@ -97,6 +97,7 @@ set(EXTENSION_SOURCES
     src/pdf_output.cpp
     src/staged_file.cpp
     src/pdf_interrupt.cpp
+    src/pdf_memory.cpp
     src/png_writer.cpp
     src/page_tasks.cpp
     src/page_image.cpp
@@ -140,6 +141,7 @@ set(EXTENSION_SOURCES
     src/qpdf_assemble_tags.cpp
     src/qpdf_ops.cpp
     src/qpdf_form_draw.cpp
+    src/qpdf_guard.cpp
     src/qpdf_forms.cpp
     src/qpdf_images.cpp
     src/qpdf_incremental.cpp
@@ -244,6 +246,7 @@ set_source_files_properties(
   src/qpdf_assemble_tags.cpp
   src/qpdf_ops.cpp
   src/qpdf_form_draw.cpp
+  src/qpdf_guard.cpp
   src/qpdf_forms.cpp
   src/qpdf_images.cpp
   src/qpdf_incremental.cpp

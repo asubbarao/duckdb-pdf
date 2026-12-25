@@ -7,7 +7,7 @@ vcpkg_download_distfile(ARCHIVE
     SKIP_SHA512
 )
 file(SHA256 "${ARCHIVE}" ARCHIVE_SHA256)
-if(NOT ARCHIVE_SHA256 STREQUAL "c504a9066dbdfebe377ad53cec641fd971ee96c4e1e8ca74e6c9c03d46d817ae")
+if(NOT ARCHIVE_SHA256 STREQUAL "1cb944a4b88847f5fb6551683bc799db59f04990f5d8be07aba2acbf38601089")
     file(REMOVE "${ARCHIVE}")
     message(FATAL_ERROR "poppler-${POPPLER_VERSION}.tar.xz is not the published release: SHA256 ${ARCHIVE_SHA256}")
 endif()
@@ -16,6 +16,7 @@ vcpkg_extract_source_archive(SOURCE_PATH
     PATCHES
         export-unofficial-poppler.patch
         private-namespace.patch
+        limit-hostile-files.patch
 )
 
 set(POPPLER_PC_REQUIRES "freetype2 libjpeg libopenjp2 libpng libtiff-4 poppler-vcpkg-iconv")

@@ -115,7 +115,7 @@ static string ExtractPdfaId(const string &xmp, const string &key) {
 }
 
 struct PdfInfoState : public GlobalTableFunctionState {
-	string storage;
+	FileBytes storage;
 	const string *bytes = nullptr;
 	PdfDocument doc;
 	bool done = false;

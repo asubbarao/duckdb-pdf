@@ -153,7 +153,7 @@ void FormAssembler::Add(const CopiedPages &copied) {
 		for (auto &widget : Widgets(page.original)) {
 			originals.emplace(widget.getObjGen(), widget);
 			auto chain = Ancestry(widget);
-			auto copy = Ancestry(out.copyForeignObject(widget));
+			auto copy = Ancestry(CopyObject(out, copied.source, widget));
 			for (auto &node : copy) {
 				alive.add(node);
 			}
@@ -170,7 +170,7 @@ void FormAssembler::Add(const CopiedPages &copied) {
 		const auto found = copy_of.find(original.getObjGen());
 		if (copied.whole) {
 			// Some fields have no widget, only a value.
-			fields.push_back(out.copyForeignObject(original));
+			fields.push_back(CopyObject(out, copied.source, original));
 		} else if (found != copy_of.end()) {
 			fields.push_back(found->second);
 		}
@@ -297,7 +297,7 @@ void FormAssembler::AddDefaults(const CopiedPages &copied, const std::vector<QPD
 		auto all = form.getKey("/CO");
 		all = all.isArray() ? all : QPDFObjectHandle::newArray();
 		for (auto &original : order.getArrayAsVector()) {
-			auto field = original.isIndirect() ? out.copyForeignObject(original) : original;
+			auto field = original.isIndirect() ? CopyObject(out, copied.source, original) : original;
 			if (field.isIndirect() && listed.count(field.getObjGen())) {
 				all.appendItem(field);
 			}

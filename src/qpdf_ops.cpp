@@ -5,9 +5,12 @@
 // so none of them takes a lock.
 #include "qpdf_ops.hpp"
 #include "pdf_interrupt.hpp"
+#include "qpdf_guard.hpp"
 #include "qpdf_internal.hpp"
 #include "qpdf_text.hpp"
 
+#include <qpdf/Buffer.hh>
+#include <qpdf/BufferInputSource.hh>
 #include <qpdf/ClosedFileInputSource.hh>
 #include <qpdf/Constants.h>
 #include <qpdf/FileInputSource.hh>
@@ -21,6 +24,11 @@
 #include <qpdf/QPDFWriter.hh>
 #include <qpdf/QUtil.hh>
 
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
+
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <memory>
@@ -43,47 +51,81 @@ void DiscardQpdfMessages() {
 	logger->setError(logger->discard());
 }
 
+// How far the stack has grown, for the difference of two calls.
+static uintptr_t StackPosition() {
+#ifdef _MSC_VER
+	return reinterpret_cast<uintptr_t>(_AddressOfReturnAddress());
+#else
+	return reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+#endif
+}
+
+// A source that stops being read when the query is cancelled. qpdf reads objects when it needs them, so that ends any
+// long step. It also stops qpdf from exhausting the stack while it opens a document: for a damaged one it walks the
+// page tree by recursion then, before CheckPageTree can look at it.
+template <class SOURCE>
+class GuardedSource : public SOURCE {
+public:
+	using SOURCE::SOURCE;
+	size_t read(char *buffer, size_t length) override {
+		pdf_interrupt::Check();
+		if (stack_start != 0) {
+			const auto position = StackPosition();
+			const auto used = position < stack_start ? stack_start - position : position - stack_start;
+			if (used > MAX_STACK) {
+				is_too_deep = true;
+				throw DocumentError(DocumentError::Reason::TOO_DEEP, this->getName());
+			}
+		}
+		return SOURCE::read(buffer, length);
+	}
+
+	uintptr_t stack_start = 0; // while the document is opened
+	bool is_too_deep = false;
+
+private:
+	static constexpr uintptr_t MAX_STACK = 256 * 1024;
+};
+
+// `path` is empty for a document in memory.
+template <class SOURCE>
+static void OpenQpdfSource(QPDF &doc, const std::shared_ptr<GuardedSource<SOURCE>> &source, const std::string &path,
+                           const std::string &password) {
+	source->stack_start = StackPosition();
+	try {
+		doc.processInputSource(source, password.empty() ? nullptr : password.c_str());
+	} catch (const QPDFExc &e) {
+		if (!source->is_too_deep) {
+			throw OpenError(e, path);
+		}
+	}
+	source->stack_start = 0;
+	if (source->is_too_deep) {
+		// qpdf may have taken it for damage and gone on.
+		throw DocumentError(DocumentError::Reason::TOO_DEEP, path);
+	}
+	CheckPageTree(doc, path);
+}
+
 // Every read-only entry point opens from a byte buffer rather than a path, so
 // the caller reads the file through DuckDB's filesystem and an https:// or
 // s3:// document is as readable as a local one. Writers still take paths: qpdf streams the source lazily into
 // the output file it owns.
 void OpenQpdfBytes(QPDF &doc, const std::string &pdf_bytes, const std::string &password) {
-	try {
-		doc.processMemoryFile("document", pdf_bytes.data(), pdf_bytes.size(),
-		                      password.empty() ? nullptr : password.c_str());
-	} catch (const QPDFExc &e) {
-		throw OpenError(e, "");
-	}
-}
-
-// A file that stops being read when the query is cancelled. qpdf reads objects when it
-// needs them, so that ends any long step.
-template <class SOURCE>
-class InterruptibleFile : public SOURCE {
-public:
-	using SOURCE::SOURCE;
-	size_t read(char *buffer, size_t length) override {
-		pdf_interrupt::Check();
-		return SOURCE::read(buffer, length);
-	}
-};
-
-static void OpenQpdfSource(QPDF &doc, const std::shared_ptr<InputSource> &source, const std::string &password) {
-	try {
-		doc.processInputSource(source, password.empty() ? nullptr : password.c_str());
-	} catch (const QPDFExc &e) {
-		throw OpenError(e, source->getName());
-	}
+	auto *data = reinterpret_cast<unsigned char *>(const_cast<char *>(pdf_bytes.data())); // only read
+	auto source = std::make_shared<GuardedSource<BufferInputSource>>(
+	    "document", new Buffer(data, pdf_bytes.size()), true /* owns the Buffer, which does not own data */);
+	OpenQpdfSource(doc, source, "", password);
 }
 
 void OpenQpdfFile(QPDF &doc, const std::string &path, const std::string &password) {
-	OpenQpdfSource(doc, std::make_shared<InterruptibleFile<FileInputSource>>(path.c_str()), password);
+	OpenQpdfSource(doc, std::make_shared<GuardedSource<FileInputSource>>(path.c_str()), path, password);
 }
 
 void OpenQpdfFileOnDemand(QPDF &doc, const std::string &path, const std::string &password) {
-	auto file = std::make_shared<InterruptibleFile<ClosedFileInputSource>>(path.c_str());
+	auto file = std::make_shared<GuardedSource<ClosedFileInputSource>>(path.c_str());
 	file->stayOpen(true);
-	OpenQpdfSource(doc, file, password);
+	OpenQpdfSource(doc, file, path, password);
 	file->stayOpen(false);
 }
 

@@ -149,8 +149,13 @@ SET VARIABLE papers = (SELECT list(file) FROM glob('docs/*.pdf') WHERE NOT conta
 SELECT filename, page, text FROM read_pdf(getvariable('papers'));
 ```
 
-- **Memory.** Files that the table functions read and the pictures of `pdf_render` count against
-  `memory_limit`. Many files, and the pages of one file, are read on all threads.
+- **Memory.** The files that functions read, the pictures of `pdf_render`, and page content that is unpacked
+  to change or check it count against `memory_limit`. Many files, and the pages of one file, are read on all
+  threads. `pdf_ocr` keeps its temporary files in DuckDB's `temp_directory`.
+- **Hostile files.** A few kilobytes can unpack to gigabytes, and objects can be nested without end. Page
+  content, a font or a profile that unpacks to more than 512 MB is an error where a function needs it, and so are
+  objects nested more than 1,000 levels deep where a function copies them. The size of a file, its pictures and
+  its number of pages have no such limit.
 
 Options are named arguments (`grain := 'line'`) in functions used in `FROM`, and fields of
 a STRUCT (`{format: 'html'}`) in functions used in `SELECT`. An unknown option, or one that

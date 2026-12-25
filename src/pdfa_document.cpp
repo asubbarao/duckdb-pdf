@@ -31,18 +31,26 @@ static const Rule APPEARANCE_NORMAL = {"6.5.3", "6.3.3", "An appearance dictiona
 static const Rule APPEARANCE_KIND = {"6.5.3", "6.3.3",
                                      "The normal appearance is a stream, or a dictionary of streams for a button"};
 
-static void CheckFields(Checker &checker, QPDFObjectHandle fields, std::set<QPDFObjGen> &seen) {
-	if (!fields.isArray()) {
-		return;
-	}
-	for (auto &field : fields.getArrayAsVector()) {
-		if (!field.isDictionary() || (field.isIndirect() && !seen.insert(field.getObjGen()).second)) {
+static void CheckFields(Checker &checker, QPDFObjectHandle fields) {
+	std::set<QPDFObjGen> seen;
+	std::vector<QPDFObjectHandle> pending = {fields};
+	while (!pending.empty()) {
+		auto list = pending.back();
+		pending.pop_back();
+		if (!list.isArray()) {
 			continue;
 		}
-		if (field.hasKey("/AA")) {
-			checker.Broken(NO_EXTRA_ACTIONS_FIELD, "has AA", field);
+		std::vector<QPDFObjectHandle> below;
+		for (auto &field : list.getArrayAsVector()) {
+			if (!field.isDictionary() || (field.isIndirect() && !seen.insert(field.getObjGen()).second)) {
+				continue;
+			}
+			if (field.hasKey("/AA")) {
+				checker.Broken(NO_EXTRA_ACTIONS_FIELD, "has AA", field);
+			}
+			below.push_back(field.getKey("/Kids"));
 		}
-		CheckFields(checker, field.getKey("/Kids"), seen);
+		pending.insert(pending.end(), below.rbegin(), below.rend());
 	}
 }
 
@@ -57,8 +65,7 @@ static void CheckForm(Checker &checker, QPDFObjectHandle form) {
 	if (form.hasKey("/XFA")) {
 		checker.Broken(NO_XFA, "has XFA", form);
 	}
-	std::set<QPDFObjGen> seen;
-	CheckFields(checker, form.getKey("/Fields"), seen);
+	CheckFields(checker, form.getKey("/Fields"));
 }
 
 static void CollectLayers(QPDFObjectHandle order, std::set<QPDFObjGen> &listed, int depth) {
@@ -161,13 +168,11 @@ static void CheckAppearance(Checker &checker, QPDFObjectHandle annotation, const
 		return;
 	}
 	auto kind = annotation.getKey("/FT");
-	for (auto parent = annotation.getKey("/Parent"); kind.isNull() && parent.isDictionary();) {
+	std::set<QPDFObjGen> above;
+	for (auto parent = annotation.getKey("/Parent");
+	     kind.isNull() && parent.isDictionary() && above.insert(parent.getObjGen()).second;
+	     parent = parent.getKey("/Parent")) {
 		kind = parent.getKey("/FT");
-		auto next = parent.getKey("/Parent");
-		if (next.isDictionary() && next.getObjGen() == parent.getObjGen()) {
-			break;
-		}
-		parent = next;
 	}
 	const bool button = type == "/Widget" && kind.isNameAndEquals("/Btn");
 	auto normal = appearance.getKey("/N");

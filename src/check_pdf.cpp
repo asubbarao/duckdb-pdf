@@ -57,7 +57,7 @@ static void PdfCheckScan(ClientContext &context, TableFunctionInput &data_p, Dat
 	auto &state = data_p.global_state->Cast<PdfQpdfRowsState>();
 	if (!state.executed) {
 		for (auto &path : bind.files) {
-			string storage;
+			FileBytes storage;
 			const auto &bytes = BorrowAllBytes(context, path, storage);
 			pdf_pdfa::Report report;
 			try {

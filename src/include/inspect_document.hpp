@@ -27,7 +27,7 @@ unique_ptr<FunctionData> PdfInspectBindCommon(ClientContext &context, TableFunct
 // The rows of a function in the qpdf sources, for the READ of PdfRowsReader.
 template <class ROW, std::vector<ROW> (*FUNCTION)(const std::string &bytes, const std::string &password)>
 std::vector<ROW> ReadQpdfRows(ClientContext &context, const string &path, const PdfOptions &opt) {
-	string storage;
+	FileBytes storage;
 	const auto &bytes = BorrowAllBytes(context, path, storage);
 	try {
 		return FUNCTION(bytes, opt.password);

@@ -121,7 +121,7 @@ static unique_ptr<FunctionData> PdfImagesBind(ClientContext &context, TableFunct
 
 struct PdfImagesState : public GlobalTableFunctionState {
 	vector<column_t> column_ids;
-	string storage;
+	FileBytes storage;
 	unique_ptr<pdf_qpdf::ImageReader> reader;
 	idx_t MaxThreads() const override {
 		return 1;

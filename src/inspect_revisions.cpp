@@ -317,7 +317,7 @@ static unique_ptr<FunctionData> PdfRevisionsBind(ClientContext &context, TableFu
 // encrypted. The document is not opened either, so a file with a damaged body still shows
 // its revisions.
 static std::vector<PdfRevisionRow> ReadRevisionRows(ClientContext &context, const string &path, const PdfOptions &opt) {
-	string storage;
+	FileBytes storage;
 	const auto &bytes = BorrowAllBytes(context, path, storage);
 	if (bytes.find("%PDF-") == string::npos) {
 		throw IOException("%s: '%s' is not a PDF (missing %%PDF- header)", opt.function, path);

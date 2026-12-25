@@ -211,7 +211,7 @@ static unique_ptr<FunctionData> PdfOutlineBind(ClientContext &context, TableFunc
 
 static std::vector<PdfOutlineRow> ReadOutlineRows(ClientContext &context, const string &path, const PdfOptions &opt) {
 	PopplerDocGuard poppler_guard;
-	string storage;
+	FileBytes storage;
 	const auto &bytes = BorrowAllBytes(context, path, storage);
 	auto doc = LoadDoc(opt.function, bytes, opt.password, path);
 	std::vector<PdfOutlineRow> rows;
@@ -248,7 +248,7 @@ static void WriteOutlineRow(DataChunk &output, idx_t i, const string &path, cons
 // pdf_objects(kind := 'attachments'): one row per embedded file
 struct PdfAttachmentsState : public GlobalTableFunctionState {
 	vector<column_t> column_ids;
-	string storage;
+	FileBytes storage;
 	PdfDocument doc;
 	std::vector<poppler::embedded_file *> attachments; // of `doc`, which owns them
 	idx_t next = 0;
@@ -365,7 +365,7 @@ static unique_ptr<FunctionData> PdfPagesInfoBind(ClientContext &context, TableFu
 static std::vector<PdfPagesInfoRow> ReadPagesInfoRows(ClientContext &context, const string &path,
                                                       const PdfOptions &opt) {
 	PopplerDocGuard poppler_guard;
-	string storage;
+	FileBytes storage;
 	const auto &bytes = BorrowAllBytes(context, path, storage);
 	std::vector<PdfPagesInfoRow> rows;
 	auto doc = LoadDoc(opt.function, bytes, opt.password, path);
@@ -439,7 +439,7 @@ static unique_ptr<FunctionData> PdfFontsBind(ClientContext &context, TableFuncti
 
 static std::vector<PdfFontRow> ReadFontsRows(ClientContext &context, const string &path, const PdfOptions &opt) {
 	PopplerDocGuard poppler_guard;
-	string storage;
+	FileBytes storage;
 	const auto &bytes = BorrowAllBytes(context, path, storage);
 	std::vector<PdfFontRow> rows;
 	auto doc = LoadDoc(opt.function, bytes, opt.password, path);
@@ -493,7 +493,7 @@ static unique_ptr<FunctionData> PdfDestinationsBind(ClientContext &context, Tabl
 
 static std::vector<PdfDestRow> ReadDestinationsRows(ClientContext &context, const string &path, const PdfOptions &opt) {
 	PopplerDocGuard poppler_guard;
-	string storage;
+	FileBytes storage;
 	const auto &bytes = BorrowAllBytes(context, path, storage);
 	std::vector<PdfDestRow> rows;
 	auto doc = LoadDoc(opt.function, bytes, opt.password, path);

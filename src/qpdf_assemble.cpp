@@ -2,6 +2,7 @@
 // attachments that belong to them. Form fields and tags are in files of their own.
 #include "qpdf_assemble.hpp"
 #include "pdf_interrupt.hpp"
+#include "qpdf_guard.hpp"
 #include "qpdf_internal.hpp"
 #include "qpdf_ops.hpp"
 #include "staged_file.hpp"
@@ -73,14 +74,19 @@ QPDFObjectHandle CopyValue(QPDF &out, SourceDocument &source, QPDFObjectHandle v
 		value.makeDirect();
 		return value;
 	}
-	return out.copyForeignObject(value.isIndirect() ? value : source.doc.makeIndirectObject(value));
+	return CopyObject(out, source, value.isIndirect() ? value : source.doc.makeIndirectObject(value));
+}
+
+QPDFObjectHandle CopyObject(QPDF &out, SourceDocument &source, QPDFObjectHandle object) {
+	source.CheckCopied(out, object);
+	return out.copyForeignObject(object);
 }
 
 //===--------------------------------------------------------------------===//
 // SourceDocument
 //===--------------------------------------------------------------------===//
 
-SourceDocument::SourceDocument(const std::string &path, const std::string &password, bool keep_open) {
+SourceDocument::SourceDocument(const std::string &path, const std::string &password, bool keep_open) : path(path) {
 	(keep_open ? OpenQpdfFile : OpenQpdfFileOnDemand)(doc, path, password);
 	pages = PagesOf(doc, path);
 	for (size_t i = 0; i < pages.size(); i++) {
@@ -111,6 +117,14 @@ SourceDocument::SourceDocument(const std::string &path, const std::string &passw
 	});
 	WhenReadable([&]() { bookmarks = ReadBookmarks(root.getKey("/Outlines").getKeyIfDict("/First"), 0); });
 	WhenReadable([&]() { tags.Read(doc); });
+}
+
+void SourceDocument::CheckCopied(QPDF &out, QPDFObjectHandle object) {
+	if (copied_to != out.getUniqueId()) {
+		copied_to = out.getUniqueId();
+		copied.clear();
+	}
+	CheckNesting(object, copied, path);
 }
 
 PageTarget SourceDocument::Resolve(QPDFObjectHandle destination) const {
@@ -177,7 +191,10 @@ void SourceDocument::DropUnusedResources(const std::vector<int> &page_numbers) {
 	for (int number : page_numbers) {
 		auto &page = pages[number - 1];
 		if (cleaned_pages.insert(page.getObjectHandle().getObjGen()).second) {
-			WhenReadable([&]() { page.removeUnreferencedResources(); });
+			WhenReadable([&]() {
+				const ContentMemory content_memory(page);
+				page.removeUnreferencedResources();
+			});
 		}
 	}
 }
@@ -214,10 +231,11 @@ void DocumentAssembler::Add(SourceDocument &source, const std::vector<int> &page
 			repeats.push_back({copy, repeated});
 			continue;
 		}
+		// The article threads that these belong to are not copied. Each piece links to the next, through all pages.
+		original.removeKey("/B");
+		source.CheckCopied(out, original);
 		out.addPage(original, false);
 		copy = out.getAllPages().back();
-		// The article threads that these belong to are not copied.
-		copy.removeKey("/B");
 		copied.pages.push_back({original, copy});
 	}
 	FixLinks(copied);

@@ -56,6 +56,25 @@ private:
 // set). Returns a directory path WITHOUT a trailing separator.
 string TempDir();
 
+// The directory for files that a function needs while it runs: DuckDB's temp_directory, or that
+// of the system when it is not set. DuckDB makes its own only when it needs it, so this makes it,
+// and removes it again when nothing else is in it.
+class WorkDirectory {
+public:
+	explicit WorkDirectory(ClientContext &context);
+	~WorkDirectory();
+	WorkDirectory(const WorkDirectory &) = delete;
+	WorkDirectory &operator=(const WorkDirectory &) = delete;
+
+	const string &Path() const {
+		return path;
+	}
+
+private:
+	string path;
+	bool is_shared = false; // counted among the users of a directory that may have to go
+};
+
 // Parent directory of a path, honoring both separators; empty string means
 // "bare filename in the current directory" (nothing to validate).
 string PdfOpsParentDir(const string &path);

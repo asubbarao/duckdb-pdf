@@ -41,6 +41,50 @@ string TempDir() {
 	return ".";
 }
 
+struct MadeDirectories {
+	std::mutex lock;
+	std::map<string, idx_t> users; // of each directory that was made here
+};
+
+static MadeDirectories &Made() {
+	static MadeDirectories made;
+	return made;
+}
+
+WorkDirectory::WorkDirectory(ClientContext &context)
+    : path(BufferManager::GetBufferManager(context).GetTemporaryDirectory()) {
+	if (path.empty()) {
+		path = TempDir();
+		return;
+	}
+	auto fs = FileSystem::CreateLocal();
+	auto &made = Made();
+	std::lock_guard<std::mutex> guard(made.lock);
+	if (made.users.count(path) == 0 && fs->DirectoryExists(path)) {
+		return;
+	}
+	fs->CreateDirectoriesRecursive(path);
+	made.users[path]++;
+	is_shared = true;
+}
+
+WorkDirectory::~WorkDirectory() {
+	if (!is_shared) {
+		return;
+	}
+	auto &made = Made();
+	std::lock_guard<std::mutex> guard(made.lock);
+	if (--made.users[path] == 0) {
+		made.users.erase(path);
+		// Not that of DuckDB's file system, which removes the files in it too.
+#ifdef _WIN32
+		RemoveDirectoryA(path.c_str());
+#else
+		rmdir(path.c_str());
+#endif
+	}
+}
+
 string PdfOpsParentDir(const string &path) {
 	auto pos = path.find_last_of("/\\");
 	if (pos == string::npos) {

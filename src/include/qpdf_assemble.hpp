@@ -65,8 +65,15 @@ public:
 	// Drops the fonts and pictures of other pages from pages that share one list of them.
 	void DropUnusedResources(const std::vector<int> &page_numbers);
 
+	// Throws where qpdf could not copy the object into `out` without exhausting the stack.
+	void CheckCopied(QPDF &out, QPDFObjectHandle object);
+
 private:
 	std::vector<Bookmark> ReadBookmarks(QPDFObjectHandle first, int depth);
+
+	const std::string path;
+	QPDFObjGen::set copied; // into the document with this number
+	unsigned long long copied_to = 0;
 
 	std::map<QPDFObjGen, int> page_index;
 	std::set<QPDFObjGen> seen_bookmarks;
@@ -88,6 +95,8 @@ struct CopiedPages {
 
 // A copy in `out` of any value of a source document, with the objects it refers to.
 QPDFObjectHandle CopyValue(QPDF &out, SourceDocument &source, QPDFObjectHandle value);
+// The same for an indirect object.
+QPDFObjectHandle CopyObject(QPDF &out, SourceDocument &source, QPDFObjectHandle object);
 
 // The widget, its field, and the groups above, topmost last.
 std::vector<QPDFObjectHandle> Ancestry(QPDFObjectHandle widget);

@@ -120,7 +120,7 @@ void TagAssembler::Add(const CopiedPages &copied) {
 		}
 		for (auto &annotation : Items(page.original.getKey("/Annots"))) {
 			if (annotation.isIndirect() && annotation.isDictionary()) {
-				auto annotation_copy = out.copyForeignObject(annotation);
+				auto annotation_copy = CopyObject(out, source, annotation);
 				if (kept.count(annotation_copy.getObjGen())) {
 					copy.objects.add(annotation);
 					copy.numbered.emplace_back(annotation, annotation_copy);
@@ -130,7 +130,7 @@ void TagAssembler::Add(const CopiedPages &copied) {
 		std::vector<QPDFObjectHandle> xobjects;
 		CollectXObjects(page.original.getKey("/Resources"), copy.objects, xobjects);
 		for (auto &xobject : xobjects) {
-			copy.numbered.emplace_back(xobject, out.copyForeignObject(xobject));
+			copy.numbered.emplace_back(xobject, CopyObject(out, source, xobject));
 		}
 	}
 
@@ -238,7 +238,7 @@ QPDFObjectHandle TagAssembler::CopyChild(Copy &copy, QPDFObjectHandle child, QPD
 			return null;
 		}
 		result.replaceKey("/Type", QPDFObjectHandle::newName("/OBJR"));
-		result.replaceKey("/Obj", out.copyForeignObject(object));
+		result.replaceKey("/Obj", CopyObject(out, copy.copied.source, object));
 	} else {
 		if (on_page.isNull() || !child.getKey("/MCID").isInteger()) {
 			return null;
@@ -247,7 +247,7 @@ QPDFObjectHandle TagAssembler::CopyChild(Copy &copy, QPDFObjectHandle child, QPD
 		result.replaceKey("/MCID", QPDFObjectHandle::newInteger(child.getKey("/MCID").getIntValue()));
 		auto stream = child.getKey("/Stm");
 		if (stream.isStream()) {
-			result.replaceKey("/Stm", out.copyForeignObject(stream));
+			result.replaceKey("/Stm", CopyObject(out, copy.copied.source, stream));
 		}
 	}
 	if (!on_page.isNull()) {

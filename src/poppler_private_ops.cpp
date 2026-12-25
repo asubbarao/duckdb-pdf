@@ -9,7 +9,9 @@
 #include "Error.h"
 #ifndef _WIN32
 #include "GlobalParams.h"
+#include "Stream.h"
 #endif
+#include "pdf_interrupt.hpp"
 #include <poppler-global.h>
 #include <poppler-version.h>
 #if POPPLER_VERSION_MAJOR < 25
@@ -59,7 +61,23 @@ static void OnPopplerError(ErrorCategory, Goffset pos, const char *message) {
 }
 #endif
 
+#ifdef POPPLER_HAS_INTERRUPT
+// Poppler asks this while it draws a page and unpacks a stream. An exception must not pass through it.
+static bool IsQueryCancelled() {
+	try {
+		pdf_interrupt::Check();
+		return false;
+	} catch (...) {
+		return true;
+	}
+}
+#endif
+
 void HandlePopplerMessages() {
+#ifdef POPPLER_HAS_INTERRUPT
+	// From vcpkg_ports/poppler/limit-hostile-files.patch.
+	isInterrupted = IsQueryCancelled;
+#endif
 	// poppler-cpp installs its own error callback whenever it opens a document
 	// while none is open, and that callback calls this function.
 	poppler::set_debug_error_function(OnPopplerMessage, nullptr);

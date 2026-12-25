@@ -2,6 +2,7 @@
 // (C++17 TU, no duckdb headers).
 #include "content_redactor.hpp"
 #include "pdf_interrupt.hpp"
+#include "qpdf_guard.hpp"
 #include "qpdf_internal.hpp"
 #include "qpdf_ops.hpp"
 #include "qpdf_redact_rest.hpp"

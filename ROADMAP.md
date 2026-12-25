@@ -101,7 +101,10 @@ inside formulas and labels in figures.
 | F11 | A cancelled query stops within a page or object in every function, also inside qpdf and Tesseract, and leaves no half-written file | done |
 | F12 | `ignore_errors` works in every reader, an unknown option or value names the accepted ones, and a missing file is reported before anything runs | done |
 | F13 | `pdf_rewrite` compress and repair could make a file larger. 40.7 MB of sample files now become 35.2 and 39.3 MB | done |
-| F14 | A small file that unpacks to gigabytes: repair, text redaction and `pdf_check` can take 2 to 6 GB on one | next |
+| F14 | A small file that unpacks to gigabytes, or nests 100,000 deep, can no longer end the process or fill the memory. The worst took 6 GB and now 1.3; a patch in `vcpkg_ports/poppler` bounds Poppler's part | done |
+| F15 | `pdf_redact` keeps links, comments, form fields and tags on pages without a box, and those that no box touches where `method := 'text'` keeps the page | done |
+| F16 | `pdf_sign` signs a file that is signed already, by appending to it, so the first signature stays valid | done |
+| F17 | Flattening 20,000 fields on one page takes over 30 s and cannot be stopped | next |
 
 ## 2. Speed
 

@@ -188,8 +188,8 @@ static void PdfSplitBlankExecute(ClientContext &context, const string &input, co
 	InterruptScope interrupt(context);
 	CheckSplitPaths(context, input, output_dir);
 
-	string bytes;
-	ReadAllBytes(context, input, bytes);
+	FileBytes storage;
+	const auto &bytes = BorrowAllBytes(context, input, storage);
 	PdfOptions opt;
 	opt.function = "pdf_split";
 	opt.password = password;

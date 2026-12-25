@@ -1,5 +1,6 @@
 // Runs the content streams of each page to find what they really use, and checks that against PDF/A.
 #include "pdf_interrupt.hpp"
+#include "qpdf_guard.hpp"
 #include "pdfa_content.hpp"
 #include "pdfa_lexer.hpp"
 
@@ -71,7 +72,7 @@ private:
 	void SetPattern(QPDFObjectHandle &space, const Scope &scope, const std::vector<Token> &operands, const State &state,
 	                int depth);
 	void ApplyState(QPDFObjectHandle dict, const Scope &scope, State &state, int depth);
-	void CheckHalftone(QPDFObjectHandle halftone, const std::string &colorant);
+	void CheckHalftone(QPDFObjectHandle halftone, const std::string &colorant, bool is_part = false);
 	void CheckIntent(const std::string &intent, QPDFObjectHandle where);
 	void Transparent(const std::string &why, QPDFObjectHandle where);
 	void ShowText(const std::string &text, const Scope &scope, const State &state, int depth);
@@ -85,12 +86,12 @@ private:
 	FontChecker fonts;
 	int page = 0;
 	bool transparent = false;
+	size_t tokens = 0;         // read so far
 	std::set<QPDFObjGen> seen; // forms, patterns and images already looked at
 };
 
 std::string StreamText(QPDFObjectHandle stream) {
-	const auto data = stream.getStreamData(qpdf_dl_generalized);
-	return std::string(reinterpret_cast<const char *>(data->getBuffer()), data->getSize());
+	return pdf_qpdf::StreamData(stream).Bytes();
 }
 
 QPDFObjectHandle PageChecker::Find(const Scope &scope, const std::string &category,
@@ -172,7 +173,8 @@ void PageChecker::SetPattern(QPDFObjectHandle &space, const Scope &scope, const 
 	}
 }
 
-void PageChecker::CheckHalftone(QPDFObjectHandle halftone, const std::string &colorant) {
+// A halftone of type 5 holds one for each colorant, which cannot be of type 5 themselves.
+void PageChecker::CheckHalftone(QPDFObjectHandle halftone, const std::string &colorant, bool is_part) {
 	auto dict = halftone.isStream() ? halftone.getDict() : halftone;
 	if (!dict.isDictionary()) {
 		return;
@@ -191,10 +193,10 @@ void PageChecker::CheckHalftone(QPDFObjectHandle halftone, const std::string &co
 		checker.Broken(HALFTONE, process ? "has TransferFunction" : "no TransferFunction for " + colorant, halftone,
 		               page);
 	}
-	if (kind == 5) {
+	if (kind == 5 && !is_part) {
 		for (auto &entry : dict.getDictAsMap()) {
 			if (entry.second.isDictionary() || entry.second.isStream()) {
-				CheckHalftone(entry.second, entry.first);
+				CheckHalftone(entry.second, entry.first, true);
 			}
 		}
 	}
@@ -600,6 +602,9 @@ void PageChecker::Run(const std::string &content, Scope scope, State state, int 
 	std::vector<Token> operands;
 	Lexer lexer(content);
 	for (auto token = lexer.Next(); token.kind != Token::End; token = lexer.Next()) {
+		if (++tokens % 65536 == 0) {
+			pdf_interrupt::Check();
+		}
 		CheckToken(checker, token, 0, page);
 		if (token.kind != Token::Word || token.text == "true" || token.text == "false" || token.text == "null") {
 			operands.push_back(token);
@@ -619,6 +624,7 @@ void PageChecker::CheckPage(QPDFPageObjectHelper &helper, int number) {
 	transparent = false;
 	seen.clear();
 	auto object = helper.getObjectHandle();
+	const pdf_qpdf::ContentMemory content_memory(helper);
 	const Scope scope = {object.getKey("/Resources"), helper.getAttribute("/Resources", false)};
 	std::string content;
 	for (auto &stream : helper.getPageContents()) {

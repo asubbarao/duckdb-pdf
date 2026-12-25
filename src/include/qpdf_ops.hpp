@@ -35,9 +35,21 @@ namespace pdf_qpdf {
 
 // A document that cannot be used, whatever was asked of it.
 struct DocumentError : public std::runtime_error {
-	enum class Reason { UNREADABLE, WRONG_PASSWORD, NO_PAGES };
+	enum class Reason { UNREADABLE, WRONG_PASSWORD, NO_PAGES, TOO_LARGE, IMAGE_TOO_LARGE, TOO_DEEP };
 	DocumentError(Reason reason, std::string path)
-	    : std::runtime_error("the document cannot be read"), reason(reason), path(std::move(path)) {
+	    : std::runtime_error(Describe(reason)), reason(reason), path(std::move(path)) {
+	}
+	static const char *Describe(Reason reason) {
+		switch (reason) {
+		case Reason::TOO_LARGE:
+			return "it has a stream that unpacks to more than 512 MB";
+		case Reason::IMAGE_TOO_LARGE:
+			return "it has a picture that unpacks to more than 1 GB";
+		case Reason::TOO_DEEP:
+			return "its objects are nested more than 1000 levels deep";
+		default:
+			return "the document cannot be read";
+		}
 	}
 	Reason reason;
 	std::string path; // empty when the document was opened from memory
@@ -45,6 +57,8 @@ struct DocumentError : public std::runtime_error {
 
 // Called once when the extension loads: else qpdf prints its warnings to stderr.
 void DiscardQpdfMessages();
+// The same, for how much qpdf unpacks of one stream; see qpdf_guard.hpp.
+void LimitQpdf();
 
 // Readers take the document's bytes, not a path: the caller owns file access and
 // reads through DuckDB's filesystem, so every reader works on https:// and s3://
