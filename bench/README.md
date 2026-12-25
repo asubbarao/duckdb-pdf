@@ -25,6 +25,8 @@ git clone --depth 1 https://github.com/opendataloader-project/opendataloader-ben
 .venv/bin/pip install reportlab
 .venv/bin/python bench/make_corpus.py corpus
 .venv/bin/python bench/text.py --corpus corpus --tools duckdb,pypdfium2,pymupdf,pypdf,pdfplumber,pdftotext
+# Any folder of PDFs without known text: letters that pypdfium2 and PyMuPDF agree on and we miss
+.venv/bin/python bench/text.py --agreement pdf.js/test/pdfs --agreement pdfplumber/tests/pdfs --detail
 # pytesseract and pytesseract-osd also need the tesseract program. --conditions all reads
 # each page scanned in 22 ways: resolutions, tilts, turned pages, shadow, dark paper, a fax
 .venv/bin/pip install pytesseract rapidocr_onnxruntime
