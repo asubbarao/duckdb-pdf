@@ -14,15 +14,21 @@ Accuracy is the share of characters that survive (1 - edit distance / length of
 the longer text) after runs of whitespace become one space, so it sees wrong
 characters, lost spaces and wrong reading order. py-pdf/benchmarks publishes a
 hand-corrected text for the 117-page GeoTopo book in py-pdf/sample-files.
+
+--corpus takes a folder of <category>/<name>.pdf and .txt, as bench/make_corpus.py makes,
+and prints both the share of characters and the share of words that are right, as a mean
+per category. --detail prints every document.
 """
 
 import argparse
+import collections
 import pathlib
 import re
 import statistics
 import subprocess
 import sys
 import time
+import unicodedata
 
 
 def duckdb_run(args, files, sql):
@@ -85,13 +91,46 @@ PYTHON = {
 }
 
 
+# Chinese, Japanese and Thai put no space between words, so a line end there is no space.
+UNSPACED = "[\u0e00-\u0e7f\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]"
+
+
+def flat(text):
+    text = re.sub(rf"(?<={UNSPACED})[ \t]*[\r\n]+[ \t]*(?={UNSPACED})", "", unicodedata.normalize("NFC", text))
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def accuracy(got, want):
     from rapidfuzz.distance import Levenshtein
 
-    def flat(text):
-        return re.sub(r"\s+", " ", text).strip()
-
     return Levenshtein.normalized_similarity(flat(got), flat(want))
+
+
+def words_right(got, want):
+    """The F1 score of the words, whatever their order."""
+    got, want = (collections.Counter(re.findall(rf"{UNSPACED}|\S+?(?={UNSPACED}|\s|$)", flat(t))) for t in (got, want))
+    return 2 * sum((got & want).values()) / max(1, sum(got.values()) + sum(want.values()))
+
+
+def score_corpus(args, name):
+    scores = collections.defaultdict(list)
+    for pdf in sorted(args.corpus.rglob("*.pdf")):
+        want = pdf.with_suffix(".txt").read_text(encoding="utf-8")
+        got = duckdb_text(args, pdf) if name == "duckdb" else PYTHON[name](pdf)
+        scores[pdf.parent.name].append((accuracy(got, want), words_right(got, want)))
+        if args.detail:
+            print(f"{name:12} {scores[pdf.parent.name][-1][0]:.4f} {scores[pdf.parent.name][-1][1]:.4f}  {pdf.stem}")
+    return {category: tuple(map(statistics.mean, zip(*pairs))) for category, pairs in scores.items()}
+
+
+def print_corpus(results):
+    """One line per category, one column per tool: characters / words."""
+    print(f"{'':14}" + "".join(f"{name:>16}" for name in results))
+    categories = sorted(set().union(*results.values()))
+    for category in categories:
+        print(f"{category:14}" + "".join("   {:.3f} / {:.3f}".format(*r[category]) for r in results.values()))
+    means = [[statistics.mean(r[c][i] for c in categories) for i in (0, 1)] for r in results.values()]
+    print(f"{'mean':14}" + "".join("   {:.3f} / {:.3f}".format(*mean) for mean in means))
 
 
 def main():
@@ -102,8 +141,12 @@ def main():
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--truth", action="append", default=[], metavar="PDF=TXT")
+    parser.add_argument("--corpus", type=pathlib.Path)
+    parser.add_argument("--detail", action="store_true", help="with --corpus, print every document")
     args = parser.parse_args()
     files = [f for p in args.inputs for f in (sorted(p.rglob("*.pdf")) if p.is_dir() else [p])]
+    if args.corpus:
+        print_corpus({name: score_corpus(args, name) for name in args.tools.split(",")})
     for name in args.tools.split(","):
         if files:
             if name == "duckdb":
