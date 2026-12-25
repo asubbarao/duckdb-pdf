@@ -10,8 +10,8 @@ Status: **done**, **open** (in an open pull request), **next**, **planned**,
 
 ## Where it stands
 
-Measured 2026-12-23 with S1 to S5, A1 to A4 and T1 to T3 in place, on a 4-core cloud machine. The scripts
-are in `bench/` and print these lines again.
+Measured 2026-12-23 to 2026-12-25 on a 4-core cloud machine. The scripts are in `bench/` and
+print these lines again.
 
 Text of the 117-page GeoTopo book, native text only. Times are the median of 100
 runs, except pdftotext (20), pypdf and pdfplumber (5). Accuracy is the share of
@@ -31,26 +31,59 @@ characters that match the hand-corrected text from
 Lines, elements and chunks went from 2.8 s to 0.2 s on 4 threads, since they used
 only one before.
 
-Tables of the ICDAR 2013 competition set (67 government PDFs, cell-adjacency
-score, mean over documents):
+Text of 81 generated documents in 18 kinds of writing and layout, whose right text is known
+(`bench/make_corpus.py`). Mean over the kinds of the share of characters that survive in
+order, and of words found. No tool beats duckdb-pdf on characters in any kind.
 
-| Tool | Precision | Recall | F1 | Time |
+| Tool | Characters | Words | Weakest kinds, characters |
+|---|---:|---:|---|
+| duckdb-pdf | 0.999 (0.754 before) | 0.995 (0.825 before) | Korean 0.986, which is the same for every tool |
+| PyMuPDF | 0.949 | 0.961 | Hebrew 0.469, Arabic script 0.836, columns 0.855 |
+| pypdfium2 | 0.929 | 0.907 | Arabic script 0.636, turned pages 0.665, Thai 0.769 |
+| pdftotext | 0.881 | 0.942 | vertical 0.114, turned pages 0.570, Arabic script 0.805 |
+| pypdf | 0.876 | 0.870 | Arabic script 0.396, Hebrew 0.469, vertical 0.621 |
+| pdfplumber | 0.710 | 0.795 | vertical 0.101, Arabic script 0.154, Hebrew 0.202 |
+
+Tables, as cell-adjacency F1, mean over documents. ICDAR 2013 is the competition set of 67
+government PDFs. Of the other sets, only the tables whose published answer matches the page
+count.
+
+| Set | duckdb-pdf | PyMuPDF | pdfplumber | Camelot, lattice | Camelot, stream |
+|---|---:|---:|---:|---:|---:|
+| ICDAR 2013 (67) | 0.978 (0.637 at first) | 0.715 | 0.585 | 0.573 | 0.630 |
+| opendataloader-bench (42) | 0.845 (0.750 before) | 0.725 | 0.515 | 0.465 | 0.492 |
+| Camelot's own test files (16) | 0.965 (0.594 before) | 0.635 | 0.453 | 0.532 | 0.806 |
+| tabula-java's own test files (8) | 0.975 (0.964 before) | 0.966 | 0.832 | 0.854 | 0.833 |
+
+The ICDAR set takes duckdb-pdf 0.3 s, PyMuPDF 96 s, Camelot 16 s (stream) and 82 s
+(lattice), pdfplumber 31 s.
+
+Markdown of the 200 documents of
+[opendataloader-bench](https://github.com/opendataloader-project/opendataloader-bench), scored
+by its own evaluator; the other rows are the scores it publishes.
+
+| Engine | Overall | Reading order | Tables | Headings |
 |---|---:|---:|---:|---:|
-| duckdb-pdf | 0.977 (0.652 before) | 0.971 (0.621 before) | 0.974 (0.637 before) | 0.3 s |
-| PyMuPDF | 0.761 | 0.673 | 0.715 | 96.0 s |
-| Camelot, stream | 0.519 | 0.800 | 0.630 | 15.9 s |
-| pdfplumber | 0.609 | 0.563 | 0.585 | 30.5 s |
-| Camelot, lattice | 0.593 | 0.554 | 0.573 | 81.9 s |
+| opendataloader, hybrid (machine-learned) | 0.907 | 0.934 | 0.928 | 0.821 |
+| duckdb-pdf | 0.900 (0.844 before) | 0.930 | 0.827 | 0.840 |
+| duckdb-pdf, the 100 documents held back | 0.896 (0.863 before) | 0.929 | 0.778 | 0.837 |
+| nutrient (commercial) | 0.885 | 0.925 | 0.708 | 0.819 |
+| docling (machine-learned) | 0.882 | 0.898 | 0.887 | 0.824 |
+| marker (machine-learned) | 0.861 | 0.890 | 0.808 | 0.796 |
+| pymupdf4llm | 0.732 | 0.885 | 0.401 | 0.412 |
+| markitdown | 0.589 | 0.844 | 0.273 | 0.000 |
 
-On the 27 EU documents, which nobody tuned against, F1 is 0.985; on the 40 US
-documents used for development it is 0.966.
+OCR of 9 pages, each scanned in 22 ways (`bench/ocr.py --conditions all`): duckdb-pdf finds
+more words than pytesseract in all 22, 0.977 against 0.928 on a plain 200 dpi scan. On a fax,
+pytesseract keeps more characters in order (0.865 against 0.843).
 
-So duckdb-pdf leads on table accuracy and on speed. On plain text it passes PyMuPDF
-and pypdf, and pypdfium2 is 0.006 ahead. About one in fifteen characters still counted
-as wrong are signs we read correctly and the reference text does not: it has `6=` for
-≠ and `7→` for ↦. The rest is mostly spacing inside formulas.
+US documents of ICDAR and odd-numbered documents of opendataloader-bench are the development
+set; EU documents and even numbers are held back, so a gain has to show on files nobody
+tuned against. The 0.006 to pypdfium2 on GeoTopo is mostly signs that we read correctly and
+the reference text does not: it has `6=` for ≠ and `7→` for ↦. The rest is mostly spacing
+inside formulas and labels in figures.
 
-## 1. Fixes that were finished but never merged
+t never merged
 
 | ID | Item | Status |
 |---|---|---|
@@ -83,15 +116,15 @@ as wrong are signs we read correctly and the reference text does not: it has `6=
 | A4 | Read signs, formulas and wrapped cells the way they were typed | TeX fonts name their signs in a way Poppler does not know, so a prime came out as `0`. The parts of a fraction, or the two lines of a table cell, were lines of their own before and after the text beside them | done (accuracy 0.937 to 0.961) |
 | A5 | Read a short page from its text, not by OCR | Any page of fewer than ten words went to OCR, which took up to seconds and could replace right text with wrong: `ééé` became `Ms.`. Now OCR needs a picture, a drawing or letters that the font does not name | done |
 | A6 | Read poor scans like good ones | `bench/ocr.py` now spoils each page in 22 ways. On dark paper nothing was read, white print on black or a shadow across the page each lost a fifth of the words, a page tilted by 10 degrees read as empty, and a page scanned upside down took four readings. The paper is now evened out first, the letters show which way up a page is before it is read, and blurred or small print is sharpened or enlarged | done (more words than pytesseract in all 22) |
+| A7 | Read right-to-left, Chinese, Japanese and Korean text in the order it is typed | Hebrew and Arabic came out in the order they are drawn, and Asian text whose encoding a PDF only names came out empty. The encodings are now built in (0.33 MB) | done (Arabic script 0.216 to 1.000, Hebrew 0.204 to 1.000, Japanese 0.482 to 1.000) |
+| A8 | Tell headings from other bold or large text in Markdown | Bold LaTeX titles, numbered titles and titles ending in a colon were missed; captions, author lists and form heads were taken for headings | done (headings 0.668 to 0.840) |
 | T1 | Read ruling lines the way they are painted | The current reader ignores saved graphics states, form XObjects, the crop box and page rotation, and counts clip paths as lines | done |
 | T2 | One grid per table, not per page | All rules on a page are pooled, so two ruled tables on one page break each other | done |
 | T3 | Keep merged cells whole, and split rows and columns that the page leaves unruled | Common in government tables; costs both precision and recall. A merged cell stands in its first column and the others are empty, as in the Python tools | done |
 | T4 | Use horizontal-only rules to find where a table starts and ends | Journal-style tables have no vertical lines: headings over groups of columns were lost, and notes or prose beside the table got in. Labels of two lines beside one line of values, and labels left outside the ruled values, are read too. F1 0.924 to 0.948; on 237 other PDFs it finds 358 tables where it found 356 | done |
 | T5 | Do not read a bullet list, or a chart beside prose, as a table | The largest sources of false cells in the competition set: a bullet from a symbol font was not known as one, and prose lined up like a last column. Precision 0.944 to 0.959, recall unchanged | done |
 | T6 | Read the lines of a tall ruled cell as rows when the cells beside it show them | A box drawn round many rows was one row when only blank lines part them, or when the bullets of a symbol font are boxed three lines tall. The two documents at fault went from 0.11 and 0.62 to 1.00 and 0.98, F1 from 0.956 to 0.974, and no EU document changed | done |
-
-US documents are the development set for table work and EU documents are held
-back, so a gain has to show on files nobody tuned against.
+| T7 | Read tables that are turned, nested, small, empty or labelled beside their rules | They were missed or cut wrongly on the test files of Camelot, tabula-java and opendataloader-bench | done (see the table of sets above) |
 
 ## 4. Smaller and simpler code
 
