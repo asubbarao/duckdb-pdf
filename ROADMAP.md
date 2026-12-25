@@ -84,7 +84,7 @@ tuned against. The 0.006 to pypdfium2 on GeoTopo is mostly signs that we read co
 the reference text does not: it has `6=` for ≠ and `7→` for ↦. The rest is mostly spacing
 inside formulas and labels in figures.
 
-t never merged
+## 1. Fixes that were finished but never merged
 
 | ID | Item | Status |
 |---|---|---|
