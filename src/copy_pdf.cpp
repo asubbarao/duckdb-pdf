@@ -149,6 +149,8 @@ static unique_ptr<GlobalFunctionData> PdfCopyInitializeGlobal(ClientContext &con
 	auto result = make_uniq<PdfCopyGlobalState>();
 	// Not the path of the statement: DuckDB passes a temporary file to rename, or one file per partition.
 	result->file_path = file_path;
+	PdfCheckAccess(context, file_path);
+	PdfOpsCheckOutputFile("COPY TO (FORMAT pdf)", file_path);
 	auto &bind = bind_data.Cast<PdfCopyBindData>();
 	if (bind.table) {
 		result->table = make_uniq<PdfTableWriter>(context, bind.write_opts, bind.column_names, bind.column_types);

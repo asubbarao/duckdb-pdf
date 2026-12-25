@@ -27,7 +27,7 @@ string PdfMergeImpl(const vector<string> &inputs, const string &output, const st
 			throw InvalidInputException("pdf_merge: output path must differ from input path '%s'", output);
 		}
 	}
-	PdfOpsCheckOutputDir("pdf_merge", PdfOpsParentDir(output));
+	PdfOpsCheckOutputFile("pdf_merge", output);
 	try {
 		AtomicPdfOutput staged(output);
 		pdf_qpdf::Merge(inputs, staged.TempPath(), password);
@@ -79,6 +79,9 @@ string PdfPagesImpl(const string &input, const string &output, const string &ran
 
 string PdfWatermarkImpl(const string &input, const string &output, const string &text, double opacity,
                         const string &password) {
+	if (text.find_first_not_of(" \t\r\n") == string::npos) {
+		throw InvalidInputException("pdf_stamp: the text of the watermark is empty");
+	}
 	if (!(opacity > 0.0 && opacity <= 1.0)) {
 		throw InvalidInputException("pdf_stamp: opacity must be in (0, 1] (got %f)", opacity);
 	}

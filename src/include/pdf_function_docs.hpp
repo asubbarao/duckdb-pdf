@@ -114,8 +114,9 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "Remove what lies under boxes and write a new PDF, one row per page. Boxes are in points from the bottom "
      "left corner of the page, unlike the boxes of read_pdf_words. method is image (default, a page with a box "
      "becomes a picture of dpi, default 200) or text (only the characters under the boxes are removed; the "
-     "column method says where a page had to become a picture after all). Forms, comments, attachments, "
-     "encryption and metadata are removed. password opens an encrypted input.",
+     "column method says where a page had to become a picture after all). Links, comments and form fields stay on "
+     "pages without a box, and with text also where no box touches them. Bookmarks, attachments, metadata, scripts "
+     "and encryption are removed. password opens an encrypted input.",
      "SELECT * FROM pdf_redact('document.pdf', 'redacted.pdf', [{page: 1, x: 50, y: 700, w: 200, h: 20}]);"},
     {"pdf_redact_lateral", PdfFunctionForm::TABLE, "input,output,redactions",
      "Like pdf_redact with method image and dpi 200, and without options. Its arguments can be columns of a "
@@ -125,8 +126,8 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
     {"pdf_sign", PdfFunctionForm::TABLE, "input,output,certificate,key",
      "Sign a PDF with a certificate and a key, both PEM files, and write a new PDF. key_password opens the "
      "key; reason, location and signer_name are stored in the signature. An empty signature field called "
-     "field_name is signed visibly; without one the signature is invisible. A PDF that is signed already is "
-     "refused. pdf_objects kind signatures reads signatures.",
+     "field_name is signed visibly; without one the signature is invisible. A PDF that is signed already keeps its "
+     "signatures valid: the new one is appended. pdf_objects kind signatures reads signatures.",
      "SELECT * FROM pdf_sign('document.pdf', 'signed.pdf', 'cert.pem', 'key.pem');"},
     {"write_pdf", PdfFunctionForm::SCALAR, "content,output_path",
      "Write text to a new PDF and return its path. Without output_path the PDF is a temporary file. Text "

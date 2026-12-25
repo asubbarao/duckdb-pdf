@@ -226,15 +226,18 @@ void Bates(const std::string &input, const std::string &output, const std::strin
 // `cert_path` / `key_path` are PEM files (X.509 certificate, PKCS#8/PKCS#1
 // private key). `key_password` decrypts an encrypted key ('' = unencrypted).
 // `reason` / `location` / `signer_name` populate the /Reason /Location /Name
-// dictionary keys ('' = omit). `field_name` names the /Sig field (the caller
-// defaults it to 'Signature1'). `password` opens an encrypted input ('' = none).
+// dictionary keys ('' = omit). `field_name` names the /Sig field ('' = the first Signature<N> that is not signed).
+// Returns its name. `password` opens an encrypted input ('' = none).
+//
+// A document that is signed already keeps its bytes, so that its signatures stay valid: the new one is appended as an
+// incremental update. Throws when a signature that exists forbids that, or when the document is encrypted as well.
 //
 // Throws std::runtime_error on: unreadable cert/key, wrong key_password, a CMS
 // signing failure, or a DER blob larger than the /Contents placeholder.
-void SignDetached(const std::string &input, const std::string &output, const std::string &cert_path,
-                  const std::string &key_path, const std::string &key_password, const std::string &reason,
-                  const std::string &location, const std::string &signer_name, const std::string &field_name,
-                  const std::string &password);
+std::string SignDetached(const std::string &input, const std::string &output, const std::string &cert_path,
+                         const std::string &key_path, const std::string &key_password, const std::string &reason,
+                         const std::string &location, const std::string &signer_name, const std::string &field_name,
+                         const std::string &password);
 
 struct RedactGeometry {
 	double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -267,8 +270,7 @@ enum class RedactMethod { IMAGE, TEXT };
 // there is no text object left on the page, so text under the redaction boxes
 // becomes permanently unextractable. `rgb` holds width*height*3 bytes, row-major,
 // TOP-DOWN (row 0 is the visual top of the page), already flipped/painted by the
-// caller. When `redacted` is false the page content is retained, while document
-// metadata and interactive annotations are removed when any page is redacted.
+// caller. When `redacted` is false the page stays as it is.
 struct RebuiltPage {
 	bool redacted = false;
 	RedactMethod method = RedactMethod::IMAGE;
@@ -281,10 +283,8 @@ struct RebuiltPage {
 	std::string rgb;                     // width*height*3 packed RGB bytes  (redacted pages only)
 };
 
-// Compose `output` from `input`: every page flagged `redacted` in `pages` has its
-// content, resources, annotations and rotation replaced by a single full-page
-// FlateDecode DeviceRGB image (see RebuiltPage); unflagged page contents are retained.
-// A fresh catalog omits document metadata, forms, annotations, and attachments. `pages.size()` MUST equal the input's
+// Compose `output` from `input` with the redacted pages (see RebuiltPage), and without what could repeat the removed
+// text anywhere else in the document (see qpdf_redact_rest.hpp). `pages.size()` MUST equal the input's
 // page count (the caller enforces this). `password` may be empty (unencrypted / owner-open). The caller validates paths
 // and that input != output; a bad password or unreadable file surfaces via the error contract (thrown std::exception).
 // When a page cannot be redacted with TEXT, nothing is written, and all such pages are

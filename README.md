@@ -367,7 +367,8 @@ SELECT pdf_rewrite('closed.pdf', 'open.pdf', {mode: 'decrypt', password: 'reader
   the first file. Attachments are kept, except by `pdf_split`. A signature stays visible on its page but no
   longer counts as one, and a merged file does not claim PDF/A.
 - **`pdf_pages`** takes ranges such as `'1-3,7'`. `z` is the last page, `r2` the last but one, and
-  `'z-1'` reverses the file. `rotate` is a multiple of 90. `rotate_pages` says which pages to turn. With
+  `'z-1'` reverses the file; an empty range is an error. `rotate` is a multiple of 90.
+  `rotate_pages` says which pages to turn. With
   ranges it counts pages of the output. Without ranges all pages, bookmarks and metadata stay.
 - **`pdf_stamp`** with `bates` prints the prefix and a number of at least six digits, such as
   `DOC-000001`, on each page. Stamps are upright and in view on rotated and cropped pages too.
@@ -416,7 +417,17 @@ characters under the box and leaves the rest of the page as text. It then reads 
 something is left, or when a picture or drawing touches the box, that page becomes a picture after
 all. There is one row per page: `page`, `redacted`, `boxes_applied` and `method`, which says what was done.
 
-Forms, comments, attachments, encryption and metadata are removed from the output.
+What is around the text can repeat it, so it goes as well:
+
+- Pages without a box keep their text, links, comments, form fields and tags. A page redacted as `text` keeps
+  the links, comments and fields that no box touches; a page that becomes a picture keeps none.
+- A form field has one value. When it goes from one page, because a box touches it or the page becomes a picture, it
+  goes from all. Answers to a removed comment go with it, and so do links on the page to the same address.
+- Tags stay, without the words that they repeat for a redacted page.
+- Bookmarks, page labels, attachments, metadata, scripts, hidden fields and comments, layer names and encryption are
+  always removed. Signatures become plain stamps.
+
+The same words elsewhere, on this page or another, stay when no box covers them.
 
 `pdf_redact_lateral(input, output, boxes)` does the same with `image` and 200 dpi, and its arguments can
 be columns: `FROM jobs, pdf_redact_lateral(jobs.input, jobs.output, jobs.boxes)`.
@@ -426,8 +437,13 @@ be columns: `FROM jobs, pdf_redact_lateral(jobs.input, jobs.output, jobs.boxes)`
 Signs with a certificate and a key in PEM files. Options: `key_password`, `reason`, `location`,
 `signer_name`, `field_name` and `password`. An empty signature field called `field_name` (default
 `Signature1`) is signed, and shows signer, date, reason and location; without one the signature is invisible.
-Further certificates in the certificate file, up to the issuer, go into the signature. A file that is signed
-already is refused. Returns `output` and `field_name`.
+Further certificates in the certificate file, up to the issuer, go into the signature. Returns
+`output` and `field_name`.
+
+A file that is signed already keeps its bytes, and the signature is appended, so the earlier ones stay valid:
+`pdf_objects` then shows them as `verified`, with `covers_whole_file` only for the last. Without `field_name` it takes
+the first free one of `Signature1`, `Signature2` and so on. A file whose certification allows no changes, whose
+signatures lock the field, or that is encrypted as well, is refused.
 
 ## Writing PDFs
 

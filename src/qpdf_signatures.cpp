@@ -23,10 +23,12 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pdf_qpdf {
@@ -278,8 +280,9 @@ std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const st
 //===--------------------------------------------------------------------===//
 // pdf_sign: an adbe.pkcs7.detached signature. See qpdf_ops.hpp for the contract.
 //
-// qpdf writes the document with placeholders of fixed width for /ByteRange and /Contents. The offsets then go into
-// the first, and the signature of everything outside the second into the second.
+// qpdf writes the document, or, when it is signed already, AppendUpdate adds to it, with placeholders of fixed width
+// for /ByteRange and /Contents. The offsets then go into the first, and the signature of everything outside the second
+// into the second.
 //===--------------------------------------------------------------------===//
 
 // pem_password_cb: hands the (possibly empty) key password to OpenSSL's PEM
@@ -402,30 +405,107 @@ static std::string UtcNow(const char *format) {
 	return out;
 }
 
-// The empty signature field of this name, or a new invisible one on the first page.
-static QPDFObjectHandle SignatureField(QPDF &doc, const std::string &name, QPDFObjectHandle first_page) {
+// What the document says about its fields before it is signed.
+struct FormState {
+	std::map<std::string, QPDFFormFieldObjectHelper> fields; // by full name
+	std::vector<QPDFObjectHandle> signatures;                // the dictionaries of those that exist
+};
+
+static FormState ReadForm(QPDF &doc) {
+	FormState state;
 	QPDFAcroFormDocumentHelper form(doc);
 	if (form.hasAcroForm()) {
-		QPDFObjectHandle empty;
 		for (auto &field : form.getFormFields()) {
-			const bool signature = field.getFieldType() == "/Sig";
-			if (signature && field.getValue().isDictionary()) {
-				throw std::runtime_error("signing an already-signed PDF requires incremental writing, which is not "
-				                         "supported");
+			state.fields.emplace(field.getFullyQualifiedName(), field);
+			if (field.getFieldType() == "/Sig" && field.getValue().isDictionary()) {
+				state.signatures.push_back(field.getValue());
 			}
-			if (field.getFullyQualifiedName() == name) {
-				if (!signature) {
-					throw std::runtime_error("the field '" + name +
-					                         "' is not a signature field; choose another "
-					                         "field_name");
-				}
-				empty = field.getObjectHandle();
-			}
-		}
-		if (empty) {
-			return empty;
 		}
 	}
+	return state;
+}
+
+// The name of the field to sign: the given one, or the first Signature<N> that is free or waits for a signature.
+static std::string ChooseField(FormState &form, const std::string &name) {
+	auto is_signature = [&](const std::string &candidate) {
+		return form.fields.at(candidate).getFieldType() == "/Sig";
+	};
+	auto is_signed = [&](const std::string &candidate) {
+		return is_signature(candidate) && form.fields.at(candidate).getValue().isDictionary();
+	};
+	if (name.empty()) {
+		for (int number = 1;; number++) {
+			const auto candidate = "Signature" + std::to_string(number);
+			if (!form.fields.count(candidate) || (is_signature(candidate) && !is_signed(candidate))) {
+				return candidate;
+			}
+		}
+	}
+	if (form.fields.count(name)) {
+		if (!is_signature(name)) {
+			throw std::runtime_error("the field '" + name + "' is not a signature field; choose another field_name");
+		}
+		if (is_signed(name)) {
+			throw std::runtime_error("the field '" + name + "' is signed already; choose another field_name");
+		}
+	}
+	return name;
+}
+
+// Throws when a signature that exists forbids another one in this field: signing would break it.
+static void CheckPermitted(QPDF &doc, const FormState &form, const std::string &field_name) {
+	auto items = [](QPDFObjectHandle array) {
+		return array.isArray() ? array.getArrayAsVector() : std::vector<QPDFObjectHandle>();
+	};
+	auto forbids_changes = [](QPDFObjectHandle rule) {
+		auto allowed = rule.getKeyIfDict("/P");
+		return allowed.isInteger() && allowed.getIntValue() == 1;
+	};
+	auto signatures = form.signatures;
+	auto certification = doc.getRoot().getKey("/Perms").getKeyIfDict("/DocMDP");
+	if (certification.isDictionary()) {
+		signatures.push_back(certification);
+	}
+	std::vector<QPDFObjectHandle> locks;
+	bool is_final = false;
+	for (auto &signature : signatures) {
+		for (auto &reference : items(signature.getKey("/Reference"))) {
+			auto method = reference.getKeyIfDict("/TransformMethod");
+			auto rule = reference.getKeyIfDict("/TransformParams");
+			is_final = is_final || (method.isNameAndEquals("/DocMDP") && forbids_changes(rule));
+			if (method.isNameAndEquals("/FieldMDP")) {
+				locks.push_back(rule);
+			}
+		}
+	}
+	for (auto field : form.fields) {
+		auto lock = field.second.getObjectHandle().getKey("/Lock");
+		if (lock.isDictionary() && field.second.getFieldType() == "/Sig" && field.second.getValue().isDictionary()) {
+			is_final = is_final || forbids_changes(lock);
+			locks.push_back(lock);
+		}
+	}
+	if (is_final) {
+		throw std::runtime_error("the signature that certifies this document allows no changes, also no further "
+		                         "signatures");
+	}
+	for (auto &lock : locks) {
+		bool is_listed = false;
+		for (auto &name : items(lock.getKeyIfDict("/Fields"))) {
+			const auto listed = name.isString() ? name.getUTF8Value() : std::string();
+			is_listed =
+			    is_listed || listed == field_name || field_name.compare(0, listed.size() + 1, listed + ".") == 0;
+		}
+		auto action = lock.getKeyIfDict("/Action");
+		if (action.isNameAndEquals("/All") || (action.isNameAndEquals("/Include") && is_listed) ||
+		    (action.isNameAndEquals("/Exclude") && !is_listed)) {
+			throw std::runtime_error("a signature of this document locks the field '" + field_name + "'");
+		}
+	}
+}
+
+// A new invisible signature field on the first page.
+static QPDFObjectHandle AddSignatureField(QPDF &doc, const std::string &name, QPDFObjectHandle first_page) {
 	auto widget = QPDFObjectHandle::parse("<< /Type /Annot /Subtype /Widget /FT /Sig /F 132 /Rect [0 0 0 0] >>");
 	widget.replaceKey("/T", QPDFObjectHandle::newUnicodeString(name));
 	widget.replaceKey("/P", first_page);
@@ -492,17 +572,57 @@ static void AddLine(std::vector<std::string> &lines, const char *label, const st
 	}
 }
 
-void SignDetached(const std::string &input, const std::string &output, const std::string &cert_path,
-                  const std::string &key_path, const std::string &key_password, const std::string &reason,
-                  const std::string &location, const std::string &signer_name, const std::string &field_name,
-                  const std::string &password) {
+static std::string WriteToMemory(QPDF &doc) {
+	QPDFWriter writer(doc);
+	writer.setOutputMemory();
+	writer.setNewlineBeforeEndstream(true);
+	WriteOutput(writer);
+	auto buffer = writer.getBufferSharedPointer();
+	return std::string(reinterpret_cast<const char *>(buffer->getBuffer()), buffer->getSize());
+}
+
+std::string SignDetached(const std::string &input, const std::string &output, const std::string &cert_path,
+                         const std::string &key_path, const std::string &key_password, const std::string &reason,
+                         const std::string &location, const std::string &signer_name, const std::string &wanted_field,
+                         const std::string &password) {
 	const Signer signer(cert_path, key_path, key_password);
 	// The size does not depend on what is signed, but some algorithms vary it by a few bytes.
 	const size_t capacity = signer.Sign("size").size() + 64;
 
+	const auto original = ReadWholeFile(input);
 	QPDF doc;
-	OpenQpdfFile(doc, input, password);
-	auto field = SignatureField(doc, field_name, PagesOf(doc, input).front().getObjectHandle());
+	OpenQpdfBytes(doc, original, password);
+	const auto original_objects = doc.getObjectCount();
+	auto first_page = PagesOf(doc, input).front().getObjectHandle();
+	auto form = ReadForm(doc);
+	const auto field_name = ChooseField(form, wanted_field);
+	// A signature covers the bytes of the file, so they must stay.
+	const bool is_signed = !form.signatures.empty();
+	if (is_signed) {
+		if (doc.isEncrypted()) {
+			throw std::runtime_error("a document that is both encrypted and signed cannot be signed again");
+		}
+		CheckPermitted(doc, form, field_name);
+	}
+	// The objects that signing may change, to find those that it did.
+	std::vector<std::pair<QPDFObjectHandle, std::string>> before;
+	auto watch = [&](QPDFObjectHandle object) {
+		if (object.isIndirect() && object.isDictionary()) {
+			before.emplace_back(object, object.unparseResolved());
+		}
+	};
+	watch(doc.getRoot());
+	watch(doc.getRoot().getKey("/AcroForm"));
+	watch(first_page);
+	auto field = form.fields.count(field_name) ? form.fields.at(field_name).getObjectHandle() : QPDFObjectHandle();
+	if (field) {
+		watch(field);
+		for (auto &widget : QPDFAcroFormDocumentHelper(doc).getAnnotationsForField(QPDFFormFieldObjectHelper(field))) {
+			watch(widget.getObjectHandle());
+		}
+	} else {
+		field = AddSignatureField(doc, field_name, first_page);
+	}
 
 	auto signature = QPDFObjectHandle::parse("<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached "
 	                                         "/ByteRange [0 9999999999 9999999999 9999999999] >>");
@@ -529,15 +649,28 @@ void SignDetached(const std::string &input, const std::string &output, const std
 		DrawSignature(doc, widget.getObjectHandle(), lines);
 	}
 
-	// qpdf keeps signature dictionaries out of object streams and does not encrypt their /Contents.
-	QPDFWriter writer(doc);
-	writer.setOutputMemory();
-	writer.setNewlineBeforeEndstream(true);
-	WriteOutput(writer);
-	auto buffer = writer.getBufferSharedPointer();
-	std::string bytes(reinterpret_cast<const char *>(buffer->getBuffer()), buffer->getSize());
+	std::string bytes;
+	if (is_signed) {
+		std::vector<QPDFObjectHandle> changed;
+		QPDFObjGen::set listed;
+		for (auto &object : before) {
+			if (object.first.unparseResolved() != object.second && listed.add(object.first)) {
+				changed.push_back(object.first);
+			}
+		}
+		for (auto number = original_objects + 1; number <= doc.getObjectCount(); number++) {
+			auto object = doc.getObject(static_cast<int>(number), 0);
+			if (!object.isNull()) {
+				changed.push_back(object);
+			}
+		}
+		bytes = AppendUpdate(original, doc, changed);
+	} else {
+		// qpdf keeps signature dictionaries out of object streams and does not encrypt their /Contents.
+		bytes = WriteToMemory(doc);
+	}
 
-	const size_t range = bytes.find(empty_range);
+	const size_t range = bytes.find(empty_range, is_signed ? original.size() : 0);
 	const size_t hole =
 	    range == std::string::npos ? range : bytes.find("<" + std::string(2 * capacity, '0') + ">", range);
 	if (hole == std::string::npos || bytes.find(empty_range, range + 1) != std::string::npos) {
@@ -570,6 +703,7 @@ void SignDetached(const std::string &input, const std::string &output, const std
 	if (!out) {
 		throw std::runtime_error("could not write '" + output + "'");
 	}
+	return field_name;
 }
 
 } // namespace pdf_qpdf

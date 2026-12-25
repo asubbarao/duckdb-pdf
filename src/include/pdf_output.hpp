@@ -72,6 +72,9 @@ void PdfOpsCheckInputExists(const char *fn, const string &path);
 
 void PdfOpsCheckOutputDir(const char *fn, const string &dir);
 
+// The path of a file to write: not empty, not a directory, and in one that exists.
+void PdfOpsCheckOutputFile(const char *fn, const string &path);
+
 // Compare file identity, not just spelling: qpdf reads input lazily.
 bool PdfSameFile(const string &a, const string &b);
 

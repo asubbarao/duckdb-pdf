@@ -89,6 +89,14 @@ struct CopiedPages {
 // A copy in `out` of any value of a source document, with the objects it refers to.
 QPDFObjectHandle CopyValue(QPDF &out, SourceDocument &source, QPDFObjectHandle value);
 
+// The widget, its field, and the groups above, topmost last.
+std::vector<QPDFObjectHandle> Ancestry(QPDFObjectHandle widget);
+void ForEachField(QPDFObjectHandle field, const std::function<void(QPDFObjectHandle)> &visit);
+bool IsSigned(QPDFObjectHandle field);
+// A new file is not the one that was signed. What a signature shows on the page stays, as a stamp, without the claim.
+// False when it shows nothing.
+bool BecomesStamp(QPDFObjectHandle signature);
+
 // Collects the form fields of the copied pages into one form.
 class FormAssembler {
 public:

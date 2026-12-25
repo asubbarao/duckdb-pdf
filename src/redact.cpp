@@ -351,7 +351,7 @@ static void PdfRedactExecuteFile(ClientContext &context, const string &input_pat
 	PdfCheckAccess(context, input_path);
 	PdfCheckAccess(context, output_path);
 	PdfOpsCheckInputExists("pdf_redact", input_path);
-	PdfOpsCheckOutputDir("pdf_redact", PdfOpsParentDir(output_path));
+	PdfOpsCheckOutputFile("pdf_redact", output_path);
 	if (PdfSameFile(input_path, output_path)) {
 		throw InvalidInputException("pdf_redact: output path must differ from input path '%s'", input_path);
 	}
