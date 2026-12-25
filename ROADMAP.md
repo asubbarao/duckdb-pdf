@@ -34,6 +34,7 @@ only one before.
 Text of 81 generated documents in 18 kinds of writing and layout, whose right text is known
 (`bench/make_corpus.py`). Mean over the kinds of the share of characters that survive in
 order, and of words found. No tool beats duckdb-pdf on characters in any kind.
+These documents also showed what to fix, so they are not a held-back set.
 
 | Tool | Characters | Words | Weakest kinds, characters |
 |---|---:|---:|---|
