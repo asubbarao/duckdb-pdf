@@ -151,6 +151,7 @@ set(EXTENSION_SOURCES
     src/page_drawing.cpp
     src/page_reader.cpp
     src/qpdf_redact.cpp
+    src/qpdf_redact_rest.cpp
     src/check_pdf.cpp
     src/cjk_cmaps.cpp
     src/pdfa_check.cpp
@@ -243,6 +244,7 @@ set_source_files_properties(
   src/qpdf_incremental.cpp
   src/qpdf_page_writer.cpp
   src/qpdf_redact.cpp
+  src/qpdf_redact_rest.cpp
   src/qpdf_signatures.cpp
   src/qpdf_stamp.cpp
   src/qpdf_text.cpp

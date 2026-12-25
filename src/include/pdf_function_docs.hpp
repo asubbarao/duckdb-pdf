@@ -114,8 +114,9 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "Remove what lies under boxes and write a new PDF, one row per page. Boxes are in points from the bottom "
      "left corner of the page, unlike the boxes of read_pdf_words. method is image (default, a page with a box "
      "becomes a picture of dpi, default 200) or text (only the characters under the boxes are removed; the "
-     "column method says where a page had to become a picture after all). Forms, comments, attachments, "
-     "encryption and metadata are removed. password opens an encrypted input.",
+     "column method says where a page had to become a picture after all). Links, comments and form fields stay on "
+     "pages without a box, and with text also where no box touches them. Bookmarks, attachments, metadata, scripts "
+     "and encryption are removed. password opens an encrypted input.",
      "SELECT * FROM pdf_redact('document.pdf', 'redacted.pdf', [{page: 1, x: 50, y: 700, w: 200, h: 20}]);"},
     {"pdf_redact_lateral", PdfFunctionForm::TABLE, "input,output,redactions",
      "Like pdf_redact with method image and dpi 200, and without options. Its arguments can be columns of a "

@@ -270,8 +270,7 @@ enum class RedactMethod { IMAGE, TEXT };
 // there is no text object left on the page, so text under the redaction boxes
 // becomes permanently unextractable. `rgb` holds width*height*3 bytes, row-major,
 // TOP-DOWN (row 0 is the visual top of the page), already flipped/painted by the
-// caller. When `redacted` is false the page content is retained, while document
-// metadata and interactive annotations are removed when any page is redacted.
+// caller. When `redacted` is false the page stays as it is.
 struct RebuiltPage {
 	bool redacted = false;
 	RedactMethod method = RedactMethod::IMAGE;
@@ -284,10 +283,8 @@ struct RebuiltPage {
 	std::string rgb;                     // width*height*3 packed RGB bytes  (redacted pages only)
 };
 
-// Compose `output` from `input`: every page flagged `redacted` in `pages` has its
-// content, resources, annotations and rotation replaced by a single full-page
-// FlateDecode DeviceRGB image (see RebuiltPage); unflagged page contents are retained.
-// A fresh catalog omits document metadata, forms, annotations, and attachments. `pages.size()` MUST equal the input's
+// Compose `output` from `input` with the redacted pages (see RebuiltPage), and without what could repeat the removed
+// text anywhere else in the document (see qpdf_redact_rest.hpp). `pages.size()` MUST equal the input's
 // page count (the caller enforces this). `password` may be empty (unencrypted / owner-open). The caller validates paths
 // and that input != output; a bad password or unreadable file surfaces via the error contract (thrown std::exception).
 // When a page cannot be redacted with TEXT, nothing is written, and all such pages are
