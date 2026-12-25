@@ -1,8 +1,5 @@
 // pdf_info and the pdf_objects kinds Poppler answers: outline, structure, attachments, pages, fonts, destinations.
 #include "inspect_document.hpp"
-#include "native_reader.hpp"
-#include "pdf_input.hpp"
-#include "pdf_options.hpp"
 #include "registry.hpp"
 
 namespace duckdb {
@@ -145,13 +142,11 @@ static const char *DestinationTypeName(poppler::destination::type_enum t) {
 
 unique_ptr<FunctionData> PdfInspectBindCommon(ClientContext &context, TableFunctionBindInput &input) {
 	auto result = make_uniq<PdfInspectBindData>();
-	result->files = ResolveFiles(context, input);
 	ParseNamed(input, result->opt);
-	PdfCheckOcrPaths(context, result->opt);
+	result->files = ResolveFiles(context, input);
 	return std::move(result);
 }
 
-// Empty/missing metadata strings surface as NULL, never as ''.
 // Trim leading/trailing ASCII whitespace from an XMP-extracted value.
 static string TrimXmpValue(const string &s) {
 	size_t a = 0, b = s.size();
@@ -209,7 +204,9 @@ static string ExtractPdfaId(const string &xmp, const string &key) {
 }
 
 struct PdfInfoState : public GlobalTableFunctionState {
-	idx_t idx = 0;
+	string bytes;
+	PdfDocument doc;
+	bool done = false;
 	vector<column_t> column_ids;
 	bool needs_geometry = false;
 	bool needs_pdfa = false;
@@ -267,8 +264,11 @@ static unique_ptr<FunctionData> PdfInfoBind(ClientContext &context, TableFunctio
 	return PdfInspectBindCommon(context, input);
 }
 
-static unique_ptr<GlobalTableFunctionState> PdfInfoInit(ClientContext &, TableFunctionInitInput &input) {
+static unique_ptr<GlobalTableFunctionState> PdfInfoInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto &bind = input.bind_data->Cast<PdfInspectBindData>();
 	auto state = make_uniq<PdfInfoState>();
+	ReadAllBytes(context, bind.files[0], state->bytes);
+	state->doc = LoadDoc(bind.opt.function, state->bytes, bind.opt.password, bind.files[0]);
 	state->column_ids = input.column_ids;
 	for (auto column : state->column_ids) {
 		state->needs_geometry |= column == 13 || column == 14;
@@ -279,166 +279,154 @@ static unique_ptr<GlobalTableFunctionState> PdfInfoInit(ClientContext &, TableFu
 	return std::move(state);
 }
 
-static void PdfInfoScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+static void PdfInfoScan(ClientContext &, TableFunctionInput &data_p, DataChunk &output) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
 	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
 	auto &st = data_p.global_state->Cast<PdfInfoState>();
-	idx_t count = 0;
-	while (count < STANDARD_VECTOR_SIZE && st.idx < bind.files.size()) {
-		context.BlockingInterruptCheck();
-		const auto &path = bind.files[st.idx++];
-		string bytes;
-		PdfDocument doc;
-		try {
-			ReadAllBytes(context, path, bytes);
-			doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, path);
-		} catch (const std::exception &) {
-			context.BlockingInterruptCheck();
-			if (!bind.opt.ignore_errors)
-				throw;
+	if (st.done) {
+		output.SetChildCardinality(0);
+		return;
+	}
+	st.done = true;
+	auto &doc = st.doc;
+	bool has_page_size = false, has_pdfa_part = false;
+	double page_width = 0, page_height = 0;
+	int32_t pdfa_part = 0;
+	string pdfa_conformance;
+	if (st.needs_geometry) {
+		auto page = doc.Page(0);
+		if (page) {
+			auto rect = page->page_rect(poppler::media_box);
+			page_width = rect.width();
+			page_height = rect.height();
+			has_page_size = true;
+		}
+	}
+	if (st.needs_pdfa) {
+		auto xmp = UStringToUtf8(doc->metadata());
+		auto part_str = ExtractPdfaId(xmp, "part");
+		if (!part_str.empty()) {
+			try {
+				size_t consumed = 0;
+				pdfa_part = std::stoi(part_str, &consumed);
+				has_pdfa_part = consumed == part_str.size();
+			} catch (const std::exception &) {
+				// Invalid identification metadata stays NULL.
+			}
+		}
+		pdfa_conformance = ExtractPdfaId(xmp, "conformance");
+	}
+	std::string permanent_id, update_id;
+	if (st.needs_ids)
+		doc->get_pdf_id(&permanent_id, &update_id);
+	bool has_features = true, javascript = false;
+	int form_type = 0;
+	if (st.needs_features) {
+#if POPPLER_VERSION_MAJOR >= 25
+		javascript = doc->has_javascript();
+		form_type = static_cast<int>(doc->form_type());
+#else
+		has_features = PopplerLegacyDocumentFeatures(st.bytes, bind.opt.password, javascript, form_type);
+#endif
+	}
+	static const char *metadata_keys[] = {"Title", "Author", "Subject", "Keywords", "Creator", "Producer"};
+	static const poppler::permission_enum permissions[] = {
+	    poppler::perm_print,         poppler::perm_print_high_resolution,
+	    poppler::perm_change,        poppler::perm_copy,
+	    poppler::perm_add_notes,     poppler::perm_fill_forms,
+	    poppler::perm_accessibility, poppler::perm_assemble};
+	for (idx_t col = 0; col < st.column_ids.size(); ++col) {
+		auto &out = output.data[col];
+		auto id = st.column_ids[col];
+		if (id >= 1 && id <= 6) {
+			OutStringOrNull(out, 0, UStringToUtf8(doc->info_key(metadata_keys[id - 1])));
 			continue;
 		}
-		bool has_page_size = false, has_pdfa_part = false;
-		double page_width = 0, page_height = 0;
-		int32_t pdfa_part = 0;
-		string pdfa_conformance;
-		if (st.needs_geometry) {
-			auto page = doc.Page(0);
-			if (page) {
-				auto rect = page->page_rect(poppler::media_box);
-				page_width = rect.width();
-				page_height = rect.height();
-				has_page_size = true;
-			}
+		if (id >= 19 && id <= 26) {
+			OutBool(out, 0, doc->has_permission(permissions[id - 19]));
+			continue;
 		}
-		if (st.needs_pdfa) {
-			auto xmp = UStringToUtf8(doc->metadata());
-			auto part_str = ExtractPdfaId(xmp, "part");
-			if (!part_str.empty()) {
-				try {
-					size_t consumed = 0;
-					pdfa_part = std::stoi(part_str, &consumed);
-					has_pdfa_part = consumed == part_str.size();
-				} catch (const std::exception &) {
-					// Invalid identification metadata stays NULL.
-				}
-			}
-			pdfa_conformance = ExtractPdfaId(xmp, "conformance");
+		switch (id) {
+		case 0:
+			OutString(out, 0, bind.files[0]);
+			break;
+		case 7:
+			OutDateOrNull(out, 0, doc->info_date_t("CreationDate"));
+			break;
+		case 8:
+			OutDateOrNull(out, 0, doc->info_date_t("ModDate"));
+			break;
+		case 9:
+			OutInt32(out, 0, doc->pages());
+			break;
+		case 10:
+			OutBool(out, 0, doc->is_encrypted());
+			break;
+		case 11:
+			OutBool(out, 0, doc->is_linearized());
+			break;
+		case 12: {
+			int major = 0, minor = 0;
+			doc->get_pdf_version(&major, &minor);
+			OutString(out, 0, to_string(major) + "." + to_string(minor));
+			break;
 		}
-		std::string permanent_id, update_id;
-		if (st.needs_ids)
-			doc->get_pdf_id(&permanent_id, &update_id);
-		bool has_features = true, javascript = false;
-		int form_type = 0;
-		if (st.needs_features) {
-#if POPPLER_VERSION_MAJOR >= 25
-			javascript = doc->has_javascript();
-			form_type = static_cast<int>(doc->form_type());
-#else
-			has_features = PopplerLegacyDocumentFeatures(bytes, bind.opt.password, javascript, form_type);
-#endif
+		case 13:
+		case 14:
+			if (has_page_size)
+				OutDouble(out, 0, id == 13 ? page_width : page_height);
+			else
+				OutDoubleNull(out, 0);
+			break;
+		case 15:
+			OutInt64(out, 0, static_cast<int64_t>(st.bytes.size()));
+			break;
+		case 16:
+			if (has_pdfa_part)
+				OutInt32(out, 0, pdfa_part);
+			else
+				OutInt32Null(out, 0);
+			break;
+		case 17:
+			OutStringOrNull(out, 0, pdfa_conformance);
+			break;
+		case 18:
+			OutBool(out, 0, doc->is_locked());
+			break;
+		case 27:
+			if (has_features)
+				OutBool(out, 0, javascript);
+			else
+				FlatVector::SetNull(out, 0, true);
+			break;
+		case 28:
+			if (has_features)
+				OutString(out, 0, FormTypeName(form_type));
+			else
+				OutStringNull(out, 0);
+			break;
+		case 29:
+			OutString(out, 0, PageModeName(doc->page_mode()));
+			break;
+		case 30:
+			OutString(out, 0, PageLayoutName(doc->page_layout()));
+			break;
+		case 31:
+			OutStringOrNull(out, 0, permanent_id);
+			break;
+		case 32:
+			OutStringOrNull(out, 0, update_id);
+			break;
+		default:
+			out.SetValue(0, Value::BIGINT(0));
+			break;
 		}
-		static const char *metadata_keys[] = {"Title", "Author", "Subject", "Keywords", "Creator", "Producer"};
-		static const poppler::permission_enum permissions[] = {
-		    poppler::perm_print,         poppler::perm_print_high_resolution,
-		    poppler::perm_change,        poppler::perm_copy,
-		    poppler::perm_add_notes,     poppler::perm_fill_forms,
-		    poppler::perm_accessibility, poppler::perm_assemble};
-		for (idx_t col = 0; col < st.column_ids.size(); ++col) {
-			auto &out = output.data[col];
-			auto id = st.column_ids[col];
-			if (id >= 1 && id <= 6) {
-				OutStringOrNull(out, count, UStringToUtf8(doc->info_key(metadata_keys[id - 1])));
-				continue;
-			}
-			if (id >= 19 && id <= 26) {
-				OutBool(out, count, doc->has_permission(permissions[id - 19]));
-				continue;
-			}
-			switch (id) {
-			case 0:
-				OutString(out, count, path);
-				break;
-			case 7:
-				OutDateOrNull(out, count, doc->info_date_t("CreationDate"));
-				break;
-			case 8:
-				OutDateOrNull(out, count, doc->info_date_t("ModDate"));
-				break;
-			case 9:
-				OutInt32(out, count, doc->pages());
-				break;
-			case 10:
-				OutBool(out, count, doc->is_encrypted());
-				break;
-			case 11:
-				OutBool(out, count, doc->is_linearized());
-				break;
-			case 12: {
-				int major = 0, minor = 0;
-				doc->get_pdf_version(&major, &minor);
-				OutString(out, count, to_string(major) + "." + to_string(minor));
-				break;
-			}
-			case 13:
-			case 14:
-				if (has_page_size)
-					OutDouble(out, count, id == 13 ? page_width : page_height);
-				else
-					OutDoubleNull(out, count);
-				break;
-			case 15:
-				OutInt64(out, count, static_cast<int64_t>(bytes.size()));
-				break;
-			case 16:
-				if (has_pdfa_part)
-					OutInt32(out, count, pdfa_part);
-				else
-					OutInt32Null(out, count);
-				break;
-			case 17:
-				OutStringOrNull(out, count, pdfa_conformance);
-				break;
-			case 18:
-				OutBool(out, count, doc->is_locked());
-				break;
-			case 27:
-				if (has_features)
-					OutBool(out, count, javascript);
-				else
-					FlatVector::SetNull(out, count, true);
-				break;
-			case 28:
-				if (has_features)
-					OutString(out, count, FormTypeName(form_type));
-				else
-					OutStringNull(out, count);
-				break;
-			case 29:
-				OutString(out, count, PageModeName(doc->page_mode()));
-				break;
-			case 30:
-				OutString(out, count, PageLayoutName(doc->page_layout()));
-				break;
-			case 31:
-				OutStringOrNull(out, count, permanent_id);
-				break;
-			case 32:
-				OutStringOrNull(out, count, update_id);
-				break;
-			default:
-				out.SetValue(count, Value::BIGINT(st.idx - 1));
-				break;
-			}
-		}
-		++count;
 	}
-	output.SetChildCardinality(count);
+	doc.Close();
+	output.SetChildCardinality(1);
 }
 
-//===--------------------------------------------------------------------===//
-// pdf_objects(kind := 'outline')  -> one row per bookmark (depth-first document order)
-//===--------------------------------------------------------------------===//
+// pdf_objects(kind := 'outline'): one row per bookmark, depth-first
 struct PdfOutlineRow {
 	int ord = 0;   // 1-based, depth-first document order
 	int depth = 0; // 1 = top level
@@ -459,29 +447,7 @@ static void OutlineWalk(const poppler::toc_item *item, int depth, int &ord, std:
 	}
 }
 
-struct PdfOutlineState : public GlobalTableFunctionState {
-	idx_t file_idx = 0;
-	idx_t row_idx = 0;
-	string current_file;
-	std::vector<PdfOutlineRow> rows; // materialized per file; doc is not kept
-	idx_t MaxThreads() const override {
-		return 1;
-	}
-};
-
-//===--------------------------------------------------------------------===//
-// pdf_objects(kind := 'structure') -> one row per tagged structure element (depth-first)
-//===--------------------------------------------------------------------===//
-struct PdfStructureState : public GlobalTableFunctionState {
-	idx_t file_idx = 0;
-	idx_t row_idx = 0;
-	string current_file;
-	std::vector<pdf_qpdf::StructureElement> rows;
-	idx_t MaxThreads() const override {
-		return 1;
-	}
-};
-
+// pdf_objects(kind := 'structure'): one row per tagged structure element, depth-first
 static unique_ptr<FunctionData> PdfStructureBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	return_types = {LogicalType::VARCHAR,
@@ -499,89 +465,54 @@ static unique_ptr<FunctionData> PdfStructureBind(ClientContext &context, TableFu
 	return PdfInspectBindCommon(context, input);
 }
 
-static unique_ptr<GlobalTableFunctionState> PdfStructureInit(ClientContext &, TableFunctionInitInput &) {
-	return make_uniq<PdfStructureState>();
+static std::vector<pdf_qpdf::StructureElement> ReadStructureRows(ClientContext &context, const string &path,
+                                                                 const PdfOptions &opt) {
+	auto rows = ReadQpdfRows<pdf_qpdf::StructureElement, pdf_qpdf::ReadStructure>(context, path, opt);
+	rows.erase(std::remove_if(rows.begin(), rows.end(),
+	                          [&](const pdf_qpdf::StructureElement &row) {
+		                          return row.page > 0 &&
+		                                 (row.page < opt.first_page || (opt.last_page > 0 && row.page > opt.last_page));
+	                          }),
+	           rows.end());
+	return rows;
 }
 
-static void PdfStructureScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
-	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
-	auto &st = data_p.global_state->Cast<PdfStructureState>();
-	idx_t count = 0;
-	while (count < STANDARD_VECTOR_SIZE) {
-		if (st.row_idx >= st.rows.size()) {
-			if (st.file_idx >= bind.files.size()) {
-				break;
-			}
-			st.rows.clear();
-			st.row_idx = 0;
-			st.current_file = bind.files[st.file_idx++];
-			string bytes;
-			try {
-				ReadAllBytes(context, st.current_file, bytes);
-				try {
-					st.rows = pdf_qpdf::ReadStructure(bytes, bind.opt.password);
-				} catch (const std::exception &e) {
-					ThrowPdfError("pdf_objects", st.current_file, e);
-				}
-				int first_page = bind.opt.first_page > 0 ? bind.opt.first_page : 1;
-				int last_page = bind.opt.last_page;
-				if (last_page < 0) {
-					last_page = NumericLimits<int>::Maximum();
-				}
-				st.rows.erase(std::remove_if(st.rows.begin(), st.rows.end(),
-				                             [&](const pdf_qpdf::StructureElement &row) {
-					                             return row.page > 0 && (row.page < first_page || row.page > last_page);
-				                             }),
-				              st.rows.end());
-			} catch (const std::exception &) {
-				if (!bind.opt.ignore_errors) {
-					throw;
-				}
-				continue;
-			}
-			continue;
-		}
-		auto &row = st.rows[st.row_idx];
-		OutString(output.data[0], count, st.current_file);
-		OutInt32(output.data[1], count, row.ord);
-		OutInt32(output.data[2], count, row.depth);
-		if (row.parent_ord > 0) {
-			OutInt32(output.data[3], count, row.parent_ord);
-		} else {
-			OutInt32Null(output.data[3], count);
-		}
-		OutString(output.data[4], count, row.tag);
-		OutString(output.data[5], count, row.role);
-		if (row.page > 0) {
-			OutInt32(output.data[6], count, row.page);
-		} else {
-			OutInt32Null(output.data[6], count);
-		}
-		if (row.has_alt) {
-			OutString(output.data[7], count, row.alt);
-		} else {
-			OutStringNull(output.data[7], count);
-		}
-		if (row.has_actual_text) {
-			OutString(output.data[8], count, row.actual_text);
-		} else {
-			OutStringNull(output.data[8], count);
-		}
-		if (row.has_lang) {
-			OutString(output.data[9], count, row.lang);
-		} else {
-			OutStringNull(output.data[9], count);
-		}
-		vector<Value> mcids;
-		for (auto mcid : row.mcids) {
-			mcids.emplace_back(Value::INTEGER(mcid));
-		}
-		output.SetValue(10, count, Value::LIST(LogicalType::INTEGER, std::move(mcids)));
-		st.row_idx++;
-		count++;
+static void WriteStructureRow(DataChunk &output, idx_t i, const string &path, const pdf_qpdf::StructureElement &row) {
+	OutString(output.data[0], i, path);
+	OutInt32(output.data[1], i, row.ord);
+	OutInt32(output.data[2], i, row.depth);
+	if (row.parent_ord > 0) {
+		OutInt32(output.data[3], i, row.parent_ord);
+	} else {
+		OutInt32Null(output.data[3], i);
 	}
-	output.SetChildCardinality(count);
+	OutString(output.data[4], i, row.tag);
+	OutString(output.data[5], i, row.role);
+	if (row.page > 0) {
+		OutInt32(output.data[6], i, row.page);
+	} else {
+		OutInt32Null(output.data[6], i);
+	}
+	if (row.has_alt) {
+		OutString(output.data[7], i, row.alt);
+	} else {
+		OutStringNull(output.data[7], i);
+	}
+	if (row.has_actual_text) {
+		OutString(output.data[8], i, row.actual_text);
+	} else {
+		OutStringNull(output.data[8], i);
+	}
+	if (row.has_lang) {
+		OutString(output.data[9], i, row.lang);
+	} else {
+		OutStringNull(output.data[9], i);
+	}
+	vector<Value> mcids;
+	for (auto mcid : row.mcids) {
+		mcids.emplace_back(Value::INTEGER(mcid));
+	}
+	output.SetValue(10, i, Value::LIST(LogicalType::INTEGER, std::move(mcids)));
 }
 
 static unique_ptr<FunctionData> PdfOutlineBind(ClientContext &context, TableFunctionBindInput &input,
@@ -592,86 +523,49 @@ static unique_ptr<FunctionData> PdfOutlineBind(ClientContext &context, TableFunc
 	return PdfInspectBindCommon(context, input);
 }
 
-static unique_ptr<GlobalTableFunctionState> PdfOutlineInit(ClientContext &, TableFunctionInitInput &) {
-	return make_uniq<PdfOutlineState>();
-}
-
-static void PdfOutlineScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+static std::vector<PdfOutlineRow> ReadOutlineRows(ClientContext &context, const string &path, const PdfOptions &opt) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
-	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
-	auto &st = data_p.global_state->Cast<PdfOutlineState>();
-	idx_t count = 0;
-	while (count < STANDARD_VECTOR_SIZE) {
-		if (st.row_idx >= st.rows.size()) {
-			// advance to the next file; files without an outline yield no rows
-			if (st.file_idx >= bind.files.size()) {
-				break;
-			}
-			st.rows.clear();
-			st.row_idx = 0;
-			st.current_file = bind.files[st.file_idx++];
-			string bytes;
-			try {
-				ReadAllBytes(context, st.current_file, bytes);
-				auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
-				unique_ptr<poppler::toc> toc(doc->create_toc());
-				if (toc && toc->root()) {
-					int ord = 0;
-					OutlineWalk(toc->root(), 1, ord, st.rows);
-				}
-				try {
-					auto pages = pdf_qpdf::ReadOutlinePages(bytes, bind.opt.password);
-					if (pages.size() == st.rows.size()) {
-						for (idx_t i = 0; i < st.rows.size(); i++) {
-							st.rows[i].page = pages[i];
-						}
-					}
-				} catch (const std::exception &) {
-					// Poppler remains authoritative for rows; an unresolved qpdf pass means NULL pages.
-				}
-			} catch (const std::exception &) {
-				if (!bind.opt.ignore_errors) {
-					throw;
-				}
-				continue;
-			}
-			continue;
-		}
-		auto &row = st.rows[st.row_idx];
-		OutString(output.data[0], count, st.current_file);
-		OutInt32(output.data[1], count, row.ord);
-		OutInt32(output.data[2], count, row.depth);
-		OutString(output.data[3], count, row.title);
-		if (row.page > 0) {
-			OutInt32(output.data[4], count, row.page);
-		} else {
-			OutInt32Null(output.data[4], count);
-		}
-		st.row_idx++;
-		count++;
+	string bytes;
+	ReadAllBytes(context, path, bytes);
+	auto doc = LoadDoc(opt.function, bytes, opt.password, path);
+	std::vector<PdfOutlineRow> rows;
+	unique_ptr<poppler::toc> toc(doc->create_toc());
+	if (toc && toc->root()) {
+		int ord = 0;
+		OutlineWalk(toc->root(), 1, ord, rows);
 	}
-	output.SetChildCardinality(count);
+	try {
+		auto pages = pdf_qpdf::ReadOutlinePages(bytes, opt.password);
+		if (pages.size() == rows.size()) {
+			for (idx_t i = 0; i < rows.size(); i++) {
+				rows[i].page = pages[i];
+			}
+		}
+	} catch (const std::exception &) {
+		// Poppler remains authoritative for rows; an unresolved qpdf pass means NULL pages.
+	}
+	return rows;
 }
 
-//===--------------------------------------------------------------------===//
-// pdf_objects(kind := 'attachments')  -> one row per embedded file
-//===--------------------------------------------------------------------===//
+static void WriteOutlineRow(DataChunk &output, idx_t i, const string &path, const PdfOutlineRow &row) {
+	OutString(output.data[0], i, path);
+	OutInt32(output.data[1], i, row.ord);
+	OutInt32(output.data[2], i, row.depth);
+	OutString(output.data[3], i, row.title);
+	if (row.page > 0) {
+		OutInt32(output.data[4], i, row.page);
+	} else {
+		OutInt32Null(output.data[4], i);
+	}
+}
+
+// pdf_objects(kind := 'attachments'): one row per embedded file
 struct PdfAttachmentRow {
 	string name;
 	string description;
 	int64_t size = -1; // poppler reports unknown size as < 0 -> NULL
 	string mime_type;
 	string data;
-};
-
-struct PdfAttachmentsState : public GlobalTableFunctionState {
-	idx_t file_idx = 0;
-	idx_t row_idx = 0;
-	string current_file;
-	std::vector<PdfAttachmentRow> rows; // materialized per file; doc is not kept
-	idx_t MaxThreads() const override {
-		return 1;
-	}
 };
 
 static unique_ptr<FunctionData> PdfAttachmentsBind(ClientContext &context, TableFunctionBindInput &input,
@@ -682,66 +576,50 @@ static unique_ptr<FunctionData> PdfAttachmentsBind(ClientContext &context, Table
 	return PdfInspectBindCommon(context, input);
 }
 
-static unique_ptr<GlobalTableFunctionState> PdfAttachmentsInit(ClientContext &, TableFunctionInitInput &) {
-	return make_uniq<PdfAttachmentsState>();
-}
-
-static void PdfAttachmentsScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+static std::vector<PdfAttachmentRow> ReadAttachmentsRows(ClientContext &context, const string &path,
+                                                         const PdfOptions &opt) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
-	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
-	auto &st = data_p.global_state->Cast<PdfAttachmentsState>();
-	idx_t count = 0;
-	while (count < STANDARD_VECTOR_SIZE) {
-		if (st.row_idx >= st.rows.size()) {
-			// advance to the next file; files without attachments yield no rows
-			if (st.file_idx >= bind.files.size()) {
-				break;
-			}
-			st.rows.clear();
-			st.row_idx = 0;
-			st.current_file = bind.files[st.file_idx++];
-			string bytes;
-			ReadAllBytes(context, st.current_file, bytes);
-			auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
-			// embedded_file objects are owned by the document — copy everything
-			// out while the document is alive.
-			for (auto attachment : doc->embedded_files()) {
-				if (!attachment || !attachment->is_valid()) {
-					continue;
-				}
-				PdfAttachmentRow row;
-				// name() (not unicodeName()): CI's poppler predates unicodeName, and
-				// name() exists across all pinned poppler versions.
-				row.name = attachment->name();
-				row.description = UStringToUtf8(attachment->description());
-				row.size = (int64_t)attachment->size();
-				row.mime_type = attachment->mime_type();
-				auto payload = attachment->data();
-				row.data = string(payload.begin(), payload.end());
-				st.rows.push_back(std::move(row));
-			}
+	string bytes;
+	ReadAllBytes(context, path, bytes);
+	std::vector<PdfAttachmentRow> rows;
+	auto doc = LoadDoc(opt.function, bytes, opt.password, path);
+	// embedded_file objects are owned by the document — copy everything
+	// out while the document is alive.
+	for (auto attachment : doc->embedded_files()) {
+		if (!attachment || !attachment->is_valid()) {
 			continue;
 		}
-		auto &row = st.rows[st.row_idx];
-		OutString(output.data[0], count, st.current_file);
-		OutStringOrNull(output.data[1], count, row.name);
-		OutStringOrNull(output.data[2], count, row.description);
-		if (row.size < 0) {
-			OutInt64Null(output.data[3], count);
-		} else {
-			OutInt64(output.data[3], count, row.size);
-		}
-		OutStringOrNull(output.data[4], count, row.mime_type);
-		OutBlob(output.data[5], count, row.data);
-		st.row_idx++;
-		count++;
+		PdfAttachmentRow row;
+		// name() (not unicodeName()): CI's poppler predates unicodeName, and
+		// name() exists across all pinned poppler versions.
+		row.name = attachment->name();
+		row.description = UStringToUtf8(attachment->description());
+		row.size = (int64_t)attachment->size();
+		row.mime_type = attachment->mime_type();
+		auto payload = attachment->data();
+		row.data = string(payload.begin(), payload.end());
+		rows.push_back(std::move(row));
 	}
-	output.SetChildCardinality(count);
+	return rows;
 }
 
-//---- pdf_objects(kind := 'pages') -------------------------------------------------------
+static void WriteAttachmentsRow(DataChunk &output, idx_t i, const string &path, const PdfAttachmentRow &row) {
+	OutString(output.data[0], i, path);
+	OutStringOrNull(output.data[1], i, row.name);
+	OutStringOrNull(output.data[2], i, row.description);
+	if (row.size < 0) {
+		OutInt64Null(output.data[3], i);
+	} else {
+		OutInt64(output.data[3], i, row.size);
+	}
+	OutStringOrNull(output.data[4], i, row.mime_type);
+	OutBlob(output.data[5], i, row.data);
+}
+
+// pdf_objects(kind := 'pages'): one row per page
 struct PdfPagesInfoRow {
 	int page = 0;
+	int page_count = 0;
 	double width = 0, height = 0;
 	double media_w = 0, media_h = 0;
 	double crop_w = 0, crop_h = 0;
@@ -749,18 +627,6 @@ struct PdfPagesInfoRow {
 	string orientation;
 	string label;
 	double duration = -1;
-};
-
-struct PdfPagesInfoState : public GlobalTableFunctionState {
-	idx_t file_idx = 0;
-	idx_t row_idx = 0;
-	string current_file;
-	int page_count = 0;
-	bool has_page_labels = false;
-	std::vector<PdfPagesInfoRow> rows;
-	idx_t MaxThreads() const override {
-		return 1;
-	}
 };
 
 static unique_ptr<FunctionData> PdfPagesInfoBind(ClientContext &context, TableFunctionBindInput &input,
@@ -774,97 +640,71 @@ static unique_ptr<FunctionData> PdfPagesInfoBind(ClientContext &context, TableFu
 	return PdfInspectBindCommon(context, input);
 }
 
-static unique_ptr<GlobalTableFunctionState> PdfPagesInfoInit(ClientContext &, TableFunctionInitInput &) {
-	return make_uniq<PdfPagesInfoState>();
-}
-
-static void PdfPagesInfoScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+static std::vector<PdfPagesInfoRow> ReadPagesInfoRows(ClientContext &context, const string &path,
+                                                      const PdfOptions &opt) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
-	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
-	auto &st = data_p.global_state->Cast<PdfPagesInfoState>();
-	idx_t count = 0;
-	while (count < STANDARD_VECTOR_SIZE) {
-		if (st.row_idx >= st.rows.size()) {
-			if (st.file_idx >= bind.files.size()) {
-				break;
-			}
-			st.rows.clear();
-			st.row_idx = 0;
-			st.current_file = bind.files[st.file_idx++];
-			string bytes;
-			ReadAllBytes(context, st.current_file, bytes);
-			auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
-			st.has_page_labels = doc.HasPageLabels();
-			st.page_count = doc->pages();
-			for (int i = 0; i < st.page_count; i++) {
-				auto page = doc.Page(i);
-				if (!page) {
-					continue;
-				}
-				PdfPagesInfoRow row;
-				row.page = i + 1;
-				auto crop = page->page_rect(poppler::crop_box);
-				auto media = page->page_rect(poppler::media_box);
-				row.width = crop.width();
-				row.height = crop.height();
-				row.crop_w = crop.width();
-				row.crop_h = crop.height();
-				row.media_w = media.width();
-				row.media_h = media.height();
-				auto ori = page->orientation();
-				row.orientation = OrientationName(ori);
-				row.rotation = OrientationDegrees(ori);
-				auto poppler_label = UStringToUtf8(page->label());
-				if (st.has_page_labels) {
-					row.label = std::move(poppler_label);
-				}
-				row.duration = page->duration();
-				st.rows.push_back(std::move(row));
-			}
+	string bytes;
+	ReadAllBytes(context, path, bytes);
+	std::vector<PdfPagesInfoRow> rows;
+	auto doc = LoadDoc(opt.function, bytes, opt.password, path);
+	const int page_count = doc->pages();
+	const bool has_page_labels = doc.HasPageLabels();
+	for (int i = 0; i < page_count; i++) {
+		auto page = doc.Page(i);
+		if (!page) {
 			continue;
 		}
-		auto &row = st.rows[st.row_idx];
-		OutString(output.data[0], count, st.current_file);
-		OutInt32(output.data[1], count, row.page);
-		OutInt32(output.data[2], count, st.page_count);
-		OutDouble(output.data[3], count, row.width);
-		OutDouble(output.data[4], count, row.height);
-		OutDouble(output.data[5], count, row.media_w);
-		OutDouble(output.data[6], count, row.media_h);
-		OutDouble(output.data[7], count, row.crop_w);
-		OutDouble(output.data[8], count, row.crop_h);
-		OutInt32(output.data[9], count, row.rotation);
-		OutString(output.data[10], count, row.orientation);
-		OutStringOrNull(output.data[11], count, row.label);
-		if (row.duration < 0) {
-			OutDoubleNull(output.data[12], count);
-		} else {
-			OutDouble(output.data[12], count, row.duration);
+		PdfPagesInfoRow row;
+		row.page = i + 1;
+		row.page_count = page_count;
+		auto crop = page->page_rect(poppler::crop_box);
+		auto media = page->page_rect(poppler::media_box);
+		row.width = crop.width();
+		row.height = crop.height();
+		row.crop_w = crop.width();
+		row.crop_h = crop.height();
+		row.media_w = media.width();
+		row.media_h = media.height();
+		auto ori = page->orientation();
+		row.orientation = OrientationName(ori);
+		row.rotation = OrientationDegrees(ori);
+		if (has_page_labels) {
+			row.label = UStringToUtf8(page->label());
 		}
-		st.row_idx++;
-		count++;
+		row.duration = page->duration();
+		rows.push_back(std::move(row));
 	}
-	output.SetChildCardinality(count);
+	return rows;
 }
 
-//---- pdf_objects(kind := 'fonts') ------------------------------------------------------------
+static void WritePagesInfoRow(DataChunk &output, idx_t i, const string &path, const PdfPagesInfoRow &row) {
+	OutString(output.data[0], i, path);
+	OutInt32(output.data[1], i, row.page);
+	OutInt32(output.data[2], i, row.page_count);
+	OutDouble(output.data[3], i, row.width);
+	OutDouble(output.data[4], i, row.height);
+	OutDouble(output.data[5], i, row.media_w);
+	OutDouble(output.data[6], i, row.media_h);
+	OutDouble(output.data[7], i, row.crop_w);
+	OutDouble(output.data[8], i, row.crop_h);
+	OutInt32(output.data[9], i, row.rotation);
+	OutString(output.data[10], i, row.orientation);
+	OutStringOrNull(output.data[11], i, row.label);
+	if (row.duration < 0) {
+		OutDoubleNull(output.data[12], i);
+	} else {
+		OutDouble(output.data[12], i, row.duration);
+	}
+}
+
+// pdf_objects(kind := 'fonts'): one row per font
 struct PdfFontRow {
-	int page = 0; // 1-based; 0 when unknown / document-level
+	int page = 0; // 1-based
 	string name;
 	string type;
 	bool embedded = false;
 	bool subset = false;
 	string file;
-};
-
-struct PdfFontsState : public GlobalTableFunctionState {
-	idx_t file_idx = 0;
-	idx_t row_idx = 0;
-	string current_file;
-	std::vector<PdfFontRow> rows;
-	idx_t MaxThreads() const override {
-		return 1;
-	}
 };
 
 static unique_ptr<FunctionData> PdfFontsBind(ClientContext &context, TableFunctionBindInput &input,
@@ -875,94 +715,47 @@ static unique_ptr<FunctionData> PdfFontsBind(ClientContext &context, TableFuncti
 	return PdfInspectBindCommon(context, input);
 }
 
-static unique_ptr<GlobalTableFunctionState> PdfFontsInit(ClientContext &, TableFunctionInitInput &) {
-	return make_uniq<PdfFontsState>();
-}
-
-static void PdfFontsScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+static std::vector<PdfFontRow> ReadFontsRows(ClientContext &context, const string &path, const PdfOptions &opt) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
-	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
-	auto &st = data_p.global_state->Cast<PdfFontsState>();
-	idx_t count = 0;
-	while (count < STANDARD_VECTOR_SIZE) {
-		if (st.row_idx >= st.rows.size()) {
-			if (st.file_idx >= bind.files.size()) {
-				break;
-			}
-			st.rows.clear();
-			st.row_idx = 0;
-			st.current_file = bind.files[st.file_idx++];
-			string bytes;
-			ReadAllBytes(context, st.current_file, bytes);
-			auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
-			// Prefer the page-walking iterator so each font is tagged with the
-			// page it first appears on; fall back to document::fonts() if the
-			// iterator is unavailable.
-			unique_ptr<poppler::font_iterator> it(doc->create_font_iterator(0));
-			if (it) {
-				while (it->has_next()) {
-					int page0 = it->current_page();
-					auto fonts = it->next();
-					for (auto &fi : fonts) {
-						PdfFontRow row;
-						row.page = page0 + 1;
-						row.name = fi.name();
-						row.type = FontTypeName(fi.type());
-						row.embedded = fi.is_embedded();
-						row.subset = fi.is_subset();
-						row.file = fi.file();
-						st.rows.push_back(std::move(row));
-					}
-				}
-			} else {
-				for (auto &fi : doc->fonts()) {
-					PdfFontRow row;
-					row.page = 0;
-					row.name = fi.name();
-					row.type = FontTypeName(fi.type());
-					row.embedded = fi.is_embedded();
-					row.subset = fi.is_subset();
-					row.file = fi.file();
-					st.rows.push_back(std::move(row));
-				}
-			}
-			continue;
+	string bytes;
+	ReadAllBytes(context, path, bytes);
+	std::vector<PdfFontRow> rows;
+	auto doc = LoadDoc(opt.function, bytes, opt.password, path);
+	// The iterator returns each font with the first page that uses it.
+	unique_ptr<poppler::font_iterator> it(doc->create_font_iterator(0));
+	while (it->has_next()) {
+		const int page = it->current_page() + 1;
+		for (auto &font : it->next()) {
+			PdfFontRow row;
+			row.page = page;
+			row.name = font.name();
+			row.type = FontTypeName(font.type());
+			row.embedded = font.is_embedded();
+			row.subset = font.is_subset();
+			row.file = font.file();
+			rows.push_back(std::move(row));
 		}
-		auto &row = st.rows[st.row_idx];
-		OutString(output.data[0], count, st.current_file);
-		if (row.page > 0) {
-			OutInt32(output.data[1], count, row.page);
-		} else {
-			OutInt32Null(output.data[1], count);
-		}
-		OutStringOrNull(output.data[2], count, row.name);
-		OutString(output.data[3], count, row.type);
-		OutBool(output.data[4], count, row.embedded);
-		OutBool(output.data[5], count, row.subset);
-		OutStringOrNull(output.data[6], count, row.file);
-		st.row_idx++;
-		count++;
 	}
-	output.SetChildCardinality(count);
+	return rows;
 }
 
-//---- pdf_objects(kind := 'destinations') -----------------------------------------------------
+static void WriteFontsRow(DataChunk &output, idx_t i, const string &path, const PdfFontRow &row) {
+	OutString(output.data[0], i, path);
+	OutInt32(output.data[1], i, row.page);
+	OutStringOrNull(output.data[2], i, row.name);
+	OutString(output.data[3], i, row.type);
+	OutBool(output.data[4], i, row.embedded);
+	OutBool(output.data[5], i, row.subset);
+	OutStringOrNull(output.data[6], i, row.file);
+}
+
+// pdf_objects(kind := 'destinations'): one row per named destination
 struct PdfDestRow {
 	string name;
 	string type;
 	int page = 0;
 	double left = 0, bottom = 0, right = 0, top = 0, zoom = 0;
 	bool change_left = false, change_top = false, change_zoom = false;
-};
-
-struct PdfDestinationsState : public GlobalTableFunctionState {
-	idx_t file_idx = 0;
-	idx_t row_idx = 0;
-	string current_file;
-	std::vector<PdfDestRow> rows;
-	idx_t MaxThreads() const override {
-		return 1;
-	}
 };
 
 static unique_ptr<FunctionData> PdfDestinationsBind(ClientContext &context, TableFunctionBindInput &input,
@@ -975,105 +768,68 @@ static unique_ptr<FunctionData> PdfDestinationsBind(ClientContext &context, Tabl
 	return PdfInspectBindCommon(context, input);
 }
 
-static unique_ptr<GlobalTableFunctionState> PdfDestinationsInit(ClientContext &, TableFunctionInitInput &) {
-	return make_uniq<PdfDestinationsState>();
+static std::vector<PdfDestRow> ReadDestinationsRows(ClientContext &context, const string &path, const PdfOptions &opt) {
+	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	string bytes;
+	ReadAllBytes(context, path, bytes);
+	std::vector<PdfDestRow> rows;
+	auto doc = LoadDoc(opt.function, bytes, opt.password, path);
+	// create_destination_map returns by value; destinations are movable.
+	auto dest_map = doc->create_destination_map();
+	for (auto &kv : dest_map) {
+		PdfDestRow row;
+		row.name = kv.first;
+		auto &d = kv.second;
+		row.type = DestinationTypeName(d.type());
+		row.page = d.page_number();
+		row.left = d.left();
+		row.bottom = d.bottom();
+		row.right = d.right();
+		row.top = d.top();
+		row.zoom = d.zoom();
+		row.change_left = d.is_change_left();
+		row.change_top = d.is_change_top();
+		row.change_zoom = d.is_change_zoom();
+		rows.push_back(std::move(row));
+	}
+	return rows;
 }
 
-static void PdfDestinationsScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
-	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
-	auto &st = data_p.global_state->Cast<PdfDestinationsState>();
-	idx_t count = 0;
-	while (count < STANDARD_VECTOR_SIZE) {
-		if (st.row_idx >= st.rows.size()) {
-			if (st.file_idx >= bind.files.size()) {
-				break;
-			}
-			st.rows.clear();
-			st.row_idx = 0;
-			st.current_file = bind.files[st.file_idx++];
-			string bytes;
-			ReadAllBytes(context, st.current_file, bytes);
-			auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
-			// create_destination_map returns by value; destinations are movable.
-			auto dest_map = doc->create_destination_map();
-			for (auto &kv : dest_map) {
-				PdfDestRow row;
-				row.name = kv.first;
-				auto &d = kv.second;
-				row.type = DestinationTypeName(d.type());
-				row.page = d.page_number();
-				row.left = d.left();
-				row.bottom = d.bottom();
-				row.right = d.right();
-				row.top = d.top();
-				row.zoom = d.zoom();
-				row.change_left = d.is_change_left();
-				row.change_top = d.is_change_top();
-				row.change_zoom = d.is_change_zoom();
-				st.rows.push_back(std::move(row));
-			}
-			continue;
-		}
-		auto &row = st.rows[st.row_idx];
-		OutString(output.data[0], count, st.current_file);
-		OutString(output.data[1], count, row.name);
-		OutString(output.data[2], count, row.type);
-		OutInt32(output.data[3], count, row.page);
-		OutDouble(output.data[4], count, row.left);
-		OutDouble(output.data[5], count, row.bottom);
-		OutDouble(output.data[6], count, row.right);
-		OutDouble(output.data[7], count, row.top);
-		OutDouble(output.data[8], count, row.zoom);
-		OutBool(output.data[9], count, row.change_left);
-		OutBool(output.data[10], count, row.change_top);
-		OutBool(output.data[11], count, row.change_zoom);
-		st.row_idx++;
-		count++;
-	}
-	output.SetChildCardinality(count);
+static void WriteDestinationsRow(DataChunk &output, idx_t i, const string &path, const PdfDestRow &row) {
+	OutString(output.data[0], i, path);
+	OutString(output.data[1], i, row.name);
+	OutString(output.data[2], i, row.type);
+	OutInt32(output.data[3], i, row.page);
+	OutDouble(output.data[4], i, row.left);
+	OutDouble(output.data[5], i, row.bottom);
+	OutDouble(output.data[6], i, row.right);
+	OutDouble(output.data[7], i, row.top);
+	OutDouble(output.data[8], i, row.zoom);
+	OutBool(output.data[9], i, row.change_left);
+	OutBool(output.data[10], i, row.change_top);
+	OutBool(output.data[11], i, row.change_zoom);
 }
 
 void RegisterInspectDocument(PdfRegistry &registry) {
-	// inspection suite — read-only, serial per file, password is the only knob
 	TableFunction pdf_info("pdf_info", {LogicalType::VARCHAR}, PdfInfoScan, PdfInfoBind, PdfInfoInit);
 	pdf_info.projection_pushdown = true;
 	AddNamedParameter(pdf_info, "password", LogicalType::VARCHAR);
 	AddNamedParameter(pdf_info, "ignore_errors", LogicalType::BOOLEAN);
 	registry.census.AddReader("basic", NativePdfReader<PdfInspectBindData>(pdf_info));
 
-	TableFunction pdf_outline("pdf_outline", {LogicalType::VARCHAR}, PdfOutlineScan, PdfOutlineBind, PdfOutlineInit);
-	AddNamedParameter(pdf_outline, "password", LogicalType::VARCHAR);
-	AddNamedParameter(pdf_outline, "ignore_errors", LogicalType::BOOLEAN);
-	registry.objects.AddReader("outline", NativePdfReader<PdfInspectBindData>(pdf_outline));
-
-	TableFunction pdf_structure("pdf_structure", {LogicalType::VARCHAR}, PdfStructureScan, PdfStructureBind,
-	                            PdfStructureInit);
-	AddNamedParameter(pdf_structure, "password", LogicalType::VARCHAR);
-	AddNamedParameter(pdf_structure, "first_page", LogicalType::INTEGER);
-	AddNamedParameter(pdf_structure, "last_page", LogicalType::INTEGER);
-	AddNamedParameter(pdf_structure, "ignore_errors", LogicalType::BOOLEAN);
-	registry.objects.AddReader("structure", NativePdfReader<PdfInspectBindData>(pdf_structure));
-
-	TableFunction pdf_attachments("pdf_attachments", {LogicalType::VARCHAR}, PdfAttachmentsScan, PdfAttachmentsBind,
-	                              PdfAttachmentsInit);
-	AddNamedParameter(pdf_attachments, "password", LogicalType::VARCHAR);
-	registry.objects.AddReader("attachments", NativePdfReader<PdfInspectBindData>(pdf_attachments));
-
-	// Comprehensive poppler / qpdf surface
-	TableFunction pdf_pages_info("pdf_pages_info", {LogicalType::VARCHAR}, PdfPagesInfoScan, PdfPagesInfoBind,
-	                             PdfPagesInfoInit);
-	AddNamedParameter(pdf_pages_info, "password", LogicalType::VARCHAR);
-	registry.objects.AddReader("pages", NativePdfReader<PdfInspectBindData>(pdf_pages_info));
-
-	TableFunction pdf_fonts("pdf_fonts", {LogicalType::VARCHAR}, PdfFontsScan, PdfFontsBind, PdfFontsInit);
-	AddNamedParameter(pdf_fonts, "password", LogicalType::VARCHAR);
-	registry.objects.AddReader("fonts", NativePdfReader<PdfInspectBindData>(pdf_fonts));
-
-	TableFunction pdf_destinations("pdf_destinations", {LogicalType::VARCHAR}, PdfDestinationsScan, PdfDestinationsBind,
-	                               PdfDestinationsInit);
-	AddNamedParameter(pdf_destinations, "password", LogicalType::VARCHAR);
-	registry.objects.AddReader("destinations", NativePdfReader<PdfInspectBindData>(pdf_destinations));
+	registry.objects.AddReader(
+	    "outline", PdfRowsReader<PdfOutlineRow, ReadOutlineRows, WriteOutlineRow>("pdf_outline", PdfOutlineBind));
+	registry.objects.AddReader("structure",
+	                           PdfRowsReader<pdf_qpdf::StructureElement, ReadStructureRows, WriteStructureRow>(
+	                               "pdf_structure", PdfStructureBind, {"first_page", "last_page"}));
+	registry.objects.AddReader("attachments", PdfRowsReader<PdfAttachmentRow, ReadAttachmentsRows, WriteAttachmentsRow>(
+	                                              "pdf_attachments", PdfAttachmentsBind));
+	registry.objects.AddReader("pages", PdfRowsReader<PdfPagesInfoRow, ReadPagesInfoRows, WritePagesInfoRow>(
+	                                        "pdf_pages_info", PdfPagesInfoBind));
+	registry.objects.AddReader("fonts",
+	                           PdfRowsReader<PdfFontRow, ReadFontsRows, WriteFontsRow>("pdf_fonts", PdfFontsBind));
+	registry.objects.AddReader("destinations", PdfRowsReader<PdfDestRow, ReadDestinationsRows, WriteDestinationsRow>(
+	                                               "pdf_destinations", PdfDestinationsBind));
 }
 
 } // namespace pdf

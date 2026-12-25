@@ -1,8 +1,6 @@
 // pdf_objects(kind := 'signatures') and pdf_sign
 #include "inspect_objects.hpp"
-#include "native_reader.hpp"
-#include "pdf_input.hpp"
-#include "pdf_options.hpp"
+#include "inspect_document.hpp"
 #include "pdf_output.hpp"
 #include "registry.hpp"
 
@@ -17,11 +15,6 @@ namespace pdf {
 // only resolves the file glob, parses the raw /M date into a TIMESTAMP, and
 // shapes the plain SignatureInfo structs into rows.
 //===--------------------------------------------------------------------===//
-
-struct PdfSignaturesBindData : public TableFunctionData {
-	vector<string> files;
-	string password;
-};
 
 // Parse a PDF date string (D:YYYYMMDDHHmmSS[offset...]) into a TIMESTAMP.
 // Returns NULL on missing/unparseable input. Offset is ignored — values are
@@ -86,57 +79,26 @@ static Value PdfParseDateOrNull(const string &raw) {
 
 static unique_ptr<FunctionData> PdfSignaturesBind(ClientContext &context, TableFunctionBindInput &input,
                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto result = make_uniq<PdfSignaturesBindData>();
-	result->files = ResolveFiles(context, input);
-	for (auto &kv : input.named_parameters) {
-		auto key = StringUtil::Lower(kv.first.GetIdentifierName());
-		if (key == "password") {
-			result->password = StringValue::Get(kv.second);
-		}
-	}
 	// `file` is included for glob parity with the other kinds of pdf_objects.
 	return_types = {LogicalType::VARCHAR,   LogicalType::VARCHAR, LogicalType::VARCHAR,
 	                LogicalType::TIMESTAMP, LogicalType::VARCHAR, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR,   LogicalType::BOOLEAN, LogicalType::BOOLEAN};
 	names = {"file",   "field_name", "subfilter",         "signing_time", "signer_name",
 	         "reason", "location",   "covers_whole_file", "verified"};
-	return std::move(result);
+	return PdfInspectBindCommon(context, input);
 }
 
-static void PdfSignaturesExecute(ClientContext &context, const string &path, const string &password,
-                                 std::vector<std::vector<Value>> &rows) {
-	string bytes;
-	ReadPdfInput(context, "pdf_objects", path, bytes);
-	std::vector<pdf_qpdf::SignatureInfo> sigs;
-	try {
-		sigs = pdf_qpdf::ReadSignatures(bytes, password);
-	} catch (const std::exception &e) {
-		ThrowPdfError("pdf_objects", path, e);
-	}
-	for (auto &sig : sigs) {
-		// Empty string from the boundary means SQL NULL.
-		Value subfilter = sig.subfilter.empty() ? Value(LogicalType::VARCHAR) : Value(sig.subfilter);
-		Value signing_time = PdfParseDateOrNull(sig.signing_time_raw);
-		Value signer_name = sig.signer_name.empty() ? Value(LogicalType::VARCHAR) : Value(sig.signer_name);
-		Value reason = sig.reason.empty() ? Value(LogicalType::VARCHAR) : Value(sig.reason);
-		Value location = sig.location.empty() ? Value(LogicalType::VARCHAR) : Value(sig.location);
-		// verified is NULL when the signature dict carried no usable /Contents.
-		Value verified = sig.has_verified ? Value::BOOLEAN(sig.verified) : Value(LogicalType::BOOLEAN);
-		rows.push_back({Value(path), Value(sig.field_name), subfilter, signing_time, signer_name, reason, location,
-		                Value::BOOLEAN(sig.covers_whole_file), verified});
-	}
-}
-
-static void PdfSignaturesScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &bind = data_p.bind_data->Cast<PdfSignaturesBindData>();
-	auto &st = data_p.global_state->Cast<PdfQpdfRowsState>();
-	if (!st.executed) {
-		for (auto &path : bind.files) {
-			PdfSignaturesExecute(context, path, bind.password, st.rows);
-		}
-		st.executed = true;
-	}
-	PdfQpdfRowsEmit(st, output);
+static void WriteSignature(DataChunk &output, idx_t i, const string &path, const pdf_qpdf::SignatureInfo &row) {
+	OutString(output.data[0], i, path);
+	OutString(output.data[1], i, row.field_name);
+	OutStringOrNull(output.data[2], i, row.subfilter);
+	output.SetValue(3, i, PdfParseDateOrNull(row.signing_time_raw));
+	OutStringOrNull(output.data[4], i, row.signer_name);
+	OutStringOrNull(output.data[5], i, row.reason);
+	OutStringOrNull(output.data[6], i, row.location);
+	OutBool(output.data[7], i, row.covers_whole_file);
+	// verified is NULL when the signature dict carried no usable /Contents.
+	output.SetValue(8, i, row.has_verified ? Value::BOOLEAN(row.verified) : Value(LogicalType::BOOLEAN));
 }
 
 // pdf_sign(input, output, cert_path, key_path) -> one row {output, field_name}.
@@ -224,10 +186,10 @@ static void PdfSignScan(ClientContext &context, TableFunctionInput &data_p, Data
 
 void RegisterSignatures(PdfRegistry &registry) {
 	// pdf_objects(kind := 'signatures'): detect + verify existing digital signatures (no signing).
-	TableFunction pdf_signatures("pdf_signatures", {LogicalType::VARCHAR}, PdfSignaturesScan, PdfSignaturesBind,
-	                             PdfQpdfRowsInit);
-	AddNamedParameter(pdf_signatures, "password", LogicalType::VARCHAR);
-	registry.objects.AddReader("signatures", NativePdfReader<PdfSignaturesBindData>(pdf_signatures));
+	registry.objects.AddReader(
+	    "signatures",
+	    PdfRowsReader<pdf_qpdf::SignatureInfo, ReadQpdfRows<pdf_qpdf::SignatureInfo, pdf_qpdf::ReadSignatures>,
+	                  WriteSignature>("pdf_signatures", PdfSignaturesBind));
 
 	// pdf_sign: create an adbe.pkcs7.detached CMS signature (inverse of
 	// pdf_objects(kind := 'signatures')). Single-row table function so it can carry named options.

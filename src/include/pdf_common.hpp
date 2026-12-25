@@ -109,7 +109,7 @@ poppler::page::text_layout_enum LayoutFromString(const string &s, bool parse_tab
 // globalParams and registers bundled fonts. Rasterization can run unlocked on
 // macOS/Linux when each worker owns its document; Windows keeps the guard because
 // concurrent multi-document Poppler use crashed in CI. The mutex is recursive so
-// Windows helpers can safely call other guarded helpers (DocToSvg → render).
+// Windows helpers can safely call other guarded helpers (RenderPage → PngToSvg).
 //
 // Windows MaxThreads may be >1: workers own private documents; PopplerDocGuard
 // and LoadDoc keep Poppler calls serialized. Do NOT drop the Windows guard
@@ -170,6 +170,9 @@ void OutDateOrNull(Vector &v, idx_t row, time_t t);
 string TrimPdfPageText(string s);
 
 double Median(std::vector<double> v);
+
+// 'a', 'b', 'c' for a message that lists what an argument can be.
+string QuotedList(const vector<string> &items);
 
 } // namespace pdf
 } // namespace duckdb

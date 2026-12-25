@@ -71,7 +71,7 @@ static void PdfCheckScan(ClientContext &context, TableFunctionInput &data_p, Dat
 	if (!state.executed) {
 		for (auto &path : bind.files) {
 			string bytes;
-			ReadPdfInput(context, "pdf_check", path, bytes);
+			ReadAllBytes(context, path, bytes);
 			pdf_pdfa::Report report;
 			try {
 				report = pdf_pdfa::Check(bytes, bind.password, bind.level);

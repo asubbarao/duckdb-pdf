@@ -169,5 +169,9 @@ double Median(std::vector<double> v) {
 	return 0.5 * (v[m - 1] + v[m]);
 }
 
+string QuotedList(const vector<string> &items) {
+	return "'" + StringUtil::Join(items, "', '") + "'";
+}
+
 } // namespace pdf
 } // namespace duckdb

@@ -68,7 +68,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 	PdfCheckAccess(context, output);
 	PdfOpsCheckInOut("pdf_ocr", input, output);
 	string bytes;
-	ReadPdfInput(context, "pdf_ocr", input, bytes);
+	ReadAllBytes(context, input, bytes);
 	auto doc = LoadDoc("pdf_ocr", bytes, po.password, input);
 	if (StringUtil::Lower(po.ocr_backend) != "tesseract") {
 		throw InvalidInputException("pdf_ocr: the searchable-PDF renderer requires ocr_backend := 'tesseract'");
@@ -227,7 +227,7 @@ void RegisterSearchableOcr(PdfRegistry &registry) {
 	// pdf_ocr: persist Tesseract's invisible text layer, then splice it into the
 	// original document so pages without OCR remain structurally untouched.
 	TableFunction pdf_ocr("pdf_ocr", {LogicalType::VARCHAR, LogicalType::VARCHAR}, PdfOcrScan, PdfOcrBind, PdfOcrInit);
-	AddCommonNamedParams(pdf_ocr);
+	AddOcrNamedParams(pdf_ocr);
 	AddNamedParameter(pdf_ocr, "force", LogicalType::BOOLEAN);
 	registry.RegisterFunction(pdf_ocr);
 }

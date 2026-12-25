@@ -20,8 +20,8 @@ struct ReadPdfLinesBindData : public TableFunctionData {
 static unique_ptr<FunctionData> ReadPdfLinesBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<ReadPdfLinesBindData>();
-	result->files = ResolveFiles(context, input);
 	ParseNamed(input, result->opt);
+	result->files = ResolveFiles(context, input);
 	PdfCheckOcrPaths(context, result->opt);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR};
@@ -109,7 +109,8 @@ static void ReadPdfLinesScan(ClientContext &context, TableFunctionInput &data_p,
 void RegisterReadLines(PdfRegistry &registry) {
 	TableFunction read_pdf_lines("read_pdf_lines", {LogicalType::VARCHAR}, ReadPdfLinesScan, ReadPdfLinesBind,
 	                             ReadPdfLinesInit);
-	AddCommonNamedParams(read_pdf_lines);
+	AddOcrNamedParams(read_pdf_lines);
+	AddNamedParameter(read_pdf_lines, "ignore_errors", LogicalType::BOOLEAN);
 	AddNamedParameter(read_pdf_lines, "layout", LogicalType::VARCHAR);
 	registry.readers.AddReader("line", NativePdfReader<ReadPdfLinesBindData, ReadPdfLinesLane>(read_pdf_lines));
 }
