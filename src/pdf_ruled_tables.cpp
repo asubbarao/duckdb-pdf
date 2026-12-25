@@ -244,6 +244,19 @@ void RuledGrid::SplitColumn(double position) {
 	x.insert(x.begin() + split + 1, position);
 }
 
+void RuledGrid::AddFirstColumn(double left) {
+	const size_t columns = Columns();
+	std::vector<size_t> wider;
+	for (size_t cell = 0; cell < merged.size(); cell++) {
+		if (cell % columns == 0) {
+			wider.push_back(wider.size());
+		}
+		wider.push_back(merged[cell] + merged[cell] / columns + 1);
+	}
+	merged = std::move(wider);
+	x.insert(x.begin(), left);
+}
+
 std::vector<RuleStack> FindRuleStacks(const std::vector<pdf_page::Rule> &rules) {
 	std::vector<Line> across;
 	for (auto &rule : rules) {
@@ -272,8 +285,9 @@ std::vector<RuleStack> FindRuleStacks(const std::vector<pdf_page::Rule> &rules) 
 
 std::vector<RuledGrid> FindRuledGrids(const std::vector<pdf_page::Rule> &rules) {
 	auto grids = GridsFrom(rules, [](const pdf_page::Rule &rule) { return !rule.is_fill_edge; });
-	grids.erase(std::remove_if(grids.begin(), grids.end(),
-	                           [](const RuledGrid &grid) { return grid.Columns() < 2 || grid.Rows() < 2; }),
+	grids.erase(std::remove_if(
+	                grids.begin(), grids.end(),
+	                [](const RuledGrid &grid) { return grid.Rows() < 2 || (grid.Columns() < 2 && grid.Rows() < 3); }),
 	            grids.end());
 	// Shading often follows the lines of text rather than the cells, so it only counts
 	// where no lines draw a table.
@@ -289,7 +303,15 @@ std::vector<RuledGrid> FindRuledGrids(const std::vector<pdf_page::Rule> &rules) 
 		return true;
 	});
 	for (auto &grid : shaded) {
-		if (grid.Columns() >= 2 && grid.Rows() >= 2) {
+		const bool overlaps_drawn =
+		    std::any_of(grids.begin(), grids.begin() + static_cast<std::ptrdiff_t>(drawn), [&](const RuledGrid &other) {
+			    const double width =
+			        std::min(grid.x.back(), other.x.back()) - std::max(grid.x.front(), other.x.front());
+			    const double height =
+			        std::min(grid.y.back(), other.y.back()) - std::max(grid.y.front(), other.y.front());
+			    return width > MIN_RULE_LENGTH && height > MIN_RULE_LENGTH;
+		    });
+		if (grid.Columns() >= 2 && grid.Rows() >= 2 && !overlaps_drawn) {
 			grids.push_back(std::move(grid));
 		}
 	}

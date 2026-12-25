@@ -612,7 +612,7 @@ static bool ElemIsTextInColumns(const std::vector<pdf_page::Word> &boxes, const 
 // text those would do harm: the labels of a drawing are a few short entries in a large
 // grid, and prose beside notes in the margin has cells as long as paragraphs.
 static bool ElemIsClearTable(const PageTable &table) {
-	if (table.cells.size() < 2 || table.cells.front().size() < 2) {
+	if (table.cells.size() < 2 || table.cells.front().empty()) {
 		return false;
 	}
 	size_t filled = 0, characters = 0;

@@ -33,7 +33,8 @@ Age|People|
 20-39|95|99
 40-59|71|80
 
-# No rules at all: a heading between rows stays a row, a wrapped label does not become one.
+# No rules at all: a heading between rows stays a row, a wrapped label does not become one,
+# and dots that lead to a value are not part of the label.
 query I
 SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 4;
 ----
@@ -41,7 +42,7 @@ Region|2024|2025
 Europe||
 North|14|15
 Central and eastern|21|22
-South ........|31|35
+South|31|35
 West|40|44
 
 # A framed table of contents is not a table.
@@ -57,3 +58,85 @@ SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', g
 Fruit|Count
 Apple|3
 Pear|5
+
+# Set sideways on an upright page.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 7;
+----
+Fruit|Count
+Apple|3
+Pear|5
+
+# A table inside a cell of another: two tables, and no word in both.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 8;
+----
+Term|Whole life
+Benefit|Paid at death, more by age: No other benefit.
+Age|Extra
+18-75|1%
+76-80|2%
+
+# Labels to the left of the rules, and column names that stand upright.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 9;
+----
+|Total|Jim Hines
+Alcona|439|47
+Curtis|349|25
+Hawes|293|27
+
+# A form to fill in, a list with a rule under each entry, and one row under its names.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 10;
+----
+|Mitosis|Meiosis
+Copies||
+Divisions||
+Purpose||
+Areas
+Reuse
+Energy
+ARC|MMLU|GSM|QA
+0.06|0.15|0.70|N/A
+
+# A running head, a caption and a rule made of dashes stay out; tight column names are parted.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 11;
+----
+Saccharometer|Water|Glucose|Yeast
+1|24|0|4
+2|12|8|4
+3|4|9|7
+
+# Titles with page numbers and the grid lines of a chart are not tables.
+query I
+SELECT count() FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 12;
+----
+0
+
+# A balance sheet.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 13;
+----
+||2024||2023
+Assets||||
+Cash|$|1,204|$|980
+Receivables, net||(310)||(295)
+Inventories||2,113||1,870
+Total assets|$|3,007|$|2,555
+
+# Labels that wrap in rows without rules between them.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 14;
+----
+No.|Name|Observers
+1|Union of Youth Federations|17,266
+2|Women for Peace and Development|9,835
+3|Our Friends|27
+
+# Notes are not a table.
+query I
+SELECT count() FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 15;
+----
+0

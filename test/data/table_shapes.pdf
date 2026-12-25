@@ -4,7 +4,7 @@
 << /Type /Catalog /Pages 2 0 R >>
 endobj
 2 0 obj
-<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R 11 0 R 13 0 R 15 0 R] /Count 6 >>
+<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R 11 0 R 13 0 R 15 0 R 17 0 R 19 0 R 21 0 R 23 0 R 25 0 R 27 0 R 29 0 R 31 0 R 33 0 R] /Count 15 >>
 endobj
 3 0 obj
 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
@@ -165,27 +165,310 @@ stream
 q 0 1 -1 0 760 100 cm /X1 Do Q
 endstream
 endobj
+17 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 18 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /X1 4 0 R >> >> >>
+endobj
+18 0 obj
+<< /Length 451 >>
+stream
+BT /F1 10 Tf 72 740 Td (The next table is set sideways.) Tj ET
+q 0 1 -1 0 760 100 cm
+72 700 m 252 700 l S
+72 680 m 252 680 l S
+72 660 m 252 660 l S
+72 640 m 252 640 l S
+72 700 m 72 640 l S
+172 700 m 172 640 l S
+252 700 m 252 640 l S
+BT /F1 10 Tf 76 686 Td (Fruit) Tj ET
+BT /F1 10 Tf 176 686 Td (Count) Tj ET
+BT /F1 10 Tf 76 666 Td (Apple) Tj ET
+BT /F1 10 Tf 176 666 Td (3) Tj ET
+BT /F1 10 Tf 76 646 Td (Pear) Tj ET
+BT /F1 10 Tf 176 646 Td (5) Tj ET
+Q
+endstream
+endobj
+19 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 20 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /X1 4 0 R >> >> >>
+endobj
+20 0 obj
+<< /Length 729 >>
+stream
+72 700 m 432 700 l S
+72 660 m 432 660 l S
+72 520 m 432 520 l S
+72 700 m 72 520 l S
+172 700 m 172 520 l S
+432 700 m 432 520 l S
+BT /F1 10 Tf 76 676 Td (Term) Tj ET
+BT /F1 10 Tf 176 676 Td (Whole life) Tj ET
+BT /F1 10 Tf 76 640 Td (Benefit) Tj ET
+BT /F1 10 Tf 176 640 Td (Paid at death, more by age:) Tj ET
+200 620 m 360 620 l S
+200 600 m 360 600 l S
+200 580 m 360 580 l S
+200 560 m 360 560 l S
+200 620 m 200 560 l S
+280 620 m 280 560 l S
+360 620 m 360 560 l S
+BT /F1 10 Tf 204 606 Td (Age) Tj ET
+BT /F1 10 Tf 284 606 Td (Extra) Tj ET
+BT /F1 10 Tf 204 586 Td (18-75) Tj ET
+BT /F1 10 Tf 284 586 Td (1%) Tj ET
+BT /F1 10 Tf 204 566 Td (76-80) Tj ET
+BT /F1 10 Tf 284 566 Td (2%) Tj ET
+BT /F1 10 Tf 176 536 Td (No other benefit.) Tj ET
+endstream
+endobj
+21 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 22 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /X1 4 0 R >> >> >>
+endobj
+22 0 obj
+<< /Length 603 >>
+stream
+172 700 m 252 700 l S
+172 640 m 252 640 l S
+172 620 m 252 620 l S
+172 600 m 252 600 l S
+172 580 m 252 580 l S
+172 700 m 172 580 l S
+212 700 m 212 580 l S
+252 700 m 252 580 l S
+BT /F1 10 Tf 0 1 -1 0 196 646 Tm (Total) Tj ET
+BT /F1 10 Tf 0 1 -1 0 236 646 Tm (Jim Hines) Tj ET
+BT /F1 10 Tf 100 626 Td (Alcona) Tj ET
+BT /F1 10 Tf 180 626 Td (439) Tj ET
+BT /F1 10 Tf 220 626 Td (47) Tj ET
+BT /F1 10 Tf 100 606 Td (Curtis) Tj ET
+BT /F1 10 Tf 180 606 Td (349) Tj ET
+BT /F1 10 Tf 220 606 Td (25) Tj ET
+BT /F1 10 Tf 100 586 Td (Hawes) Tj ET
+BT /F1 10 Tf 180 586 Td (293) Tj ET
+BT /F1 10 Tf 220 586 Td (27) Tj ET
+endstream
+endobj
+23 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 24 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /X1 4 0 R >> >> >>
+endobj
+24 0 obj
+<< /Length 971 >>
+stream
+72 740 m 332 740 l S
+72 720 m 332 720 l S
+72 700 m 332 700 l S
+72 680 m 332 680 l S
+72 660 m 332 660 l S
+72 740 m 72 660 l S
+172 740 m 172 660 l S
+252 740 m 252 660 l S
+332 740 m 332 660 l S
+BT /F1 10 Tf 176 726 Td (Mitosis) Tj ET
+BT /F1 10 Tf 256 726 Td (Meiosis) Tj ET
+BT /F1 10 Tf 76 706 Td (Copies) Tj ET
+BT /F1 10 Tf 76 686 Td (Divisions) Tj ET
+BT /F1 10 Tf 76 666 Td (Purpose) Tj ET
+72 600 m 332 600 l S
+72 580 m 332 580 l S
+72 560 m 332 560 l S
+72 540 m 332 540 l S
+72 600 m 72 540 l S
+332 600 m 332 540 l S
+BT /F1 10 Tf 76 586 Td (Areas) Tj ET
+BT /F1 10 Tf 76 566 Td (Reuse) Tj ET
+BT /F1 10 Tf 76 546 Td (Energy) Tj ET
+72 480 m 332 480 l S
+72 464 m 332 464 l S
+72 448 m 332 448 l S
+BT /F1 8 Tf 80 468 Td (ARC) Tj ET
+BT /F1 8 Tf 80 452 Td (0.06) Tj ET
+BT /F1 8 Tf 150 468 Td (MMLU) Tj ET
+BT /F1 8 Tf 150 452 Td (0.15) Tj ET
+BT /F1 8 Tf 220 468 Td (GSM) Tj ET
+BT /F1 8 Tf 220 452 Td (0.70) Tj ET
+BT /F1 8 Tf 290 468 Td (QA) Tj ET
+BT /F1 8 Tf 290 452 Td (N/A) Tj ET
+endstream
+endobj
+25 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 26 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /X1 4 0 R >> >> >>
+endobj
+26 0 obj
+<< /Length 893 >>
+stream
+BT /F1 10 Tf 72 750 Td (ANNUAL REPORT) Tj ET
+BT /F1 10 Tf 500 750 Td (2024) Tj ET
+BT /F1 10 Tf 72 700 Td (Table 5: Outlay) Tj ET
+BT /F1 10 Tf 480 700 Td (in 000) Tj ET
+BT /F1 10 Tf 72 686 Td (Saccharometer) Tj ET
+BT /F1 10 Tf 142 686 Td (Water) Tj ET
+BT /F1 10 Tf 172 686 Td (Glucose) Tj ET
+BT /F1 10 Tf 212 686 Td (Yeast) Tj ET
+BT /F1 10 Tf 72 672 Td (-----------) Tj ET
+BT /F1 10 Tf 142 672 Td (----) Tj ET
+BT /F1 10 Tf 172 672 Td (------) Tj ET
+BT /F1 10 Tf 212 672 Td (-----) Tj ET
+BT /F1 10 Tf 72 658 Td (1) Tj ET
+BT /F1 10 Tf 142 658 Td (24) Tj ET
+BT /F1 10 Tf 172 658 Td (0) Tj ET
+BT /F1 10 Tf 212 658 Td (4) Tj ET
+BT /F1 10 Tf 72 644 Td (2) Tj ET
+BT /F1 10 Tf 142 644 Td (12) Tj ET
+BT /F1 10 Tf 172 644 Td (8) Tj ET
+BT /F1 10 Tf 212 644 Td (4) Tj ET
+BT /F1 10 Tf 72 630 Td (3) Tj ET
+BT /F1 10 Tf 142 630 Td (4) Tj ET
+BT /F1 10 Tf 172 630 Td (9) Tj ET
+BT /F1 10 Tf 212 630 Td (7) Tj ET
+endstream
+endobj
+27 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 28 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /X1 4 0 R >> >> >>
+endobj
+28 0 obj
+<< /Length 831 >>
+stream
+BT /F1 10 Tf 72 740 Td (Introduction) Tj ET
+BT /F1 10 Tf 400 740 Td (1) Tj ET
+BT /F1 10 Tf 72 726 Td (Methods) Tj ET
+BT /F1 10 Tf 400 726 Td (4) Tj ET
+BT /F1 10 Tf 72 712 Td (Results) Tj ET
+BT /F1 10 Tf 400 712 Td (9) Tj ET
+BT /F1 10 Tf 72 698 Td (Discussion) Tj ET
+BT /F1 10 Tf 400 698 Td (15) Tj ET
+BT /F1 10 Tf 72 684 Td (Notes) Tj ET
+BT /F1 10 Tf 400 684 Td (21) Tj ET
+BT /F1 10 Tf 72 670 Td (Index) Tj ET
+BT /F1 10 Tf 400 670 Td (30) Tj ET
+72 500 m 312 500 l S
+72 480 m 312 480 l S
+72 460 m 312 460 l S
+72 440 m 312 440 l S
+72 420 m 312 420 l S
+72 500 m 72 420 l S
+132 500 m 132 420 l S
+192 500 m 192 420 l S
+252 500 m 252 420 l S
+312 500 m 312 420 l S
+BT /F1 10 Tf 80 486 Td (60) Tj ET
+BT /F1 10 Tf 200 486 Td (46) Tj ET
+BT /F1 10 Tf 140 466 Td (30) Tj ET
+BT /F1 10 Tf 260 466 Td (17) Tj ET
+BT /F1 10 Tf 80 446 Td (20) Tj ET
+endstream
+endobj
+29 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 30 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /X1 4 0 R >> >> >>
+endobj
+30 0 obj
+<< /Length 769 >>
+stream
+BT /F1 10 Tf 260 716 Td (2024) Tj ET
+BT /F1 10 Tf 350 716 Td (2023) Tj ET
+BT /F1 10 Tf 72 700 Td (Assets) Tj ET
+BT /F1 10 Tf 84 686 Td (Cash) Tj ET
+BT /F1 10 Tf 250 686 Td ($) Tj ET
+BT /F1 10 Tf 340 686 Td ($) Tj ET
+BT /F1 10 Tf 275 686 Td (1,204) Tj ET
+BT /F1 10 Tf 375 686 Td (980) Tj ET
+BT /F1 10 Tf 84 672 Td (Receivables, net) Tj ET
+BT /F1 10 Tf 275 672 Td (\(310\)) Tj ET
+BT /F1 10 Tf 365 672 Td (\(295\)) Tj ET
+BT /F1 10 Tf 84 658 Td (Inventories) Tj ET
+BT /F1 10 Tf 275 658 Td (2,113) Tj ET
+BT /F1 10 Tf 365 658 Td (1,870) Tj ET
+BT /F1 10 Tf 72 644 Td (Total assets) Tj ET
+BT /F1 10 Tf 250 644 Td ($) Tj ET
+BT /F1 10 Tf 340 644 Td ($) Tj ET
+BT /F1 10 Tf 275 644 Td (3,007) Tj ET
+BT /F1 10 Tf 365 644 Td (2,555) Tj ET
+250 655 m 302 655 l S
+340 655 m 392 655 l S
+endstream
+endobj
+31 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 32 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /X1 4 0 R >> >> >>
+endobj
+32 0 obj
+<< /Length 738 >>
+stream
+72 700 m 332 700 l S
+72 680 m 332 680 l S
+72 580 m 332 580 l S
+72 700 m 72 580 l S
+112 700 m 112 580 l S
+252 700 m 252 580 l S
+332 700 m 332 580 l S
+BT /F1 10 Tf 76 686 Td (No.) Tj ET
+BT /F1 10 Tf 116 686 Td (Name) Tj ET
+BT /F1 10 Tf 256 686 Td (Observers) Tj ET
+BT /F1 10 Tf 76 666 Td (1) Tj ET
+BT /F1 10 Tf 116 666 Td (Union of Youth) Tj ET
+BT /F1 10 Tf 116 654 Td (Federations) Tj ET
+BT /F1 10 Tf 256 666 Td (17,266) Tj ET
+BT /F1 10 Tf 76 638 Td (2) Tj ET
+BT /F1 10 Tf 116 638 Td (Women for Peace) Tj ET
+BT /F1 10 Tf 116 626 Td (and Development) Tj ET
+BT /F1 10 Tf 256 638 Td (9,835) Tj ET
+BT /F1 10 Tf 76 610 Td (3) Tj ET
+BT /F1 10 Tf 116 610 Td (Our Friends) Tj ET
+BT /F1 10 Tf 116 598 Td () Tj ET
+BT /F1 10 Tf 256 610 Td (27) Tj ET
+endstream
+endobj
+33 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 34 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /X1 4 0 R >> >> >>
+endobj
+34 0 obj
+<< /Length 247 >>
+stream
+BT /F1 10 Tf 72 600 Td (\(1\)) Tj ET
+BT /F1 10 Tf 130 600 Td (Provisional.) Tj ET
+BT /F1 10 Tf 72 586 Td (\(:\)) Tj ET
+BT /F1 10 Tf 130 586 Td (Not available.) Tj ET
+BT /F1 10 Tf 72 572 Td (Source:) Tj ET
+BT /F1 10 Tf 130 572 Td (Eurostat.) Tj ET
+endstream
+endobj
 xref
-0 17
+0 35
 0000000000 65535 f 
 0000000015 00000 n 
 0000000064 00000 n 
-0000000154 00000 n 
-0000000224 00000 n 
-0000000727 00000 n 
-0000000878 00000 n 
-0000001613 00000 n 
-0000001764 00000 n 
-0000002296 00000 n 
-0000002448 00000 n 
-0000003096 00000 n 
-0000003249 00000 n 
-0000003931 00000 n 
-0000004084 00000 n 
-0000004602 00000 n 
-0000004792 00000 n 
+0000000218 00000 n 
+0000000288 00000 n 
+0000000791 00000 n 
+0000000942 00000 n 
+0000001677 00000 n 
+0000001828 00000 n 
+0000002360 00000 n 
+0000002512 00000 n 
+0000003160 00000 n 
+0000003313 00000 n 
+0000003995 00000 n 
+0000004148 00000 n 
+0000004666 00000 n 
+0000004856 00000 n 
+0000004937 00000 n 
+0000005090 00000 n 
+0000005592 00000 n 
+0000005745 00000 n 
+0000006525 00000 n 
+0000006678 00000 n 
+0000007332 00000 n 
+0000007485 00000 n 
+0000008507 00000 n 
+0000008660 00000 n 
+0000009604 00000 n 
+0000009757 00000 n 
+0000010639 00000 n 
+0000010792 00000 n 
+0000011612 00000 n 
+0000011765 00000 n 
+0000012554 00000 n 
+0000012707 00000 n 
 trailer
-<< /Size 17 /Root 1 0 R >>
+<< /Size 35 /Root 1 0 R >>
 startxref
-4873
+13005
 %%EOF

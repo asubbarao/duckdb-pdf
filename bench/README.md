@@ -4,12 +4,15 @@ Speed and accuracy against the usual Python PDF tools. The results and what they
 led to are in [ROADMAP.md](../ROADMAP.md).
 
 ```sh
-python -m venv .venv && .venv/bin/pip install pymupdf pypdf pdfplumber pypdfium2 "camelot-py[base]" rapidfuzz
+python -m venv .venv && .venv/bin/pip install pymupdf pypdf pdfplumber pypdfium2 "camelot-py[base]" rapidfuzz beautifulsoup4
 git clone --depth 1 https://github.com/tabulapdf/tabula-java
 git clone --depth 1 https://github.com/py-pdf/benchmarks py-pdf-benchmarks
 git clone --depth 1 https://github.com/py-pdf/sample-files
+git clone --depth 1 https://github.com/camelot-dev/camelot
+git clone --depth 1 https://github.com/opendataloader-project/opendataloader-bench
 
 .venv/bin/python bench/tables.py --dataset tabula-java/src/test/resources/technology/tabula/icdar2013-dataset \
+    --opendataloader opendataloader-bench --camelot camelot --tabula tabula-java \
     --tools duckdb,pymupdf,pdfplumber,camelot-lattice,camelot-stream
 .venv/bin/pip install pymupdf4llm
 .venv/bin/python bench/markdown.py --tools duckdb,pymupdf4llm \
