@@ -4,7 +4,7 @@
 << /Type /Catalog /Pages 2 0 R >>
 endobj
 2 0 obj
-<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R 11 0 R 13 0 R 15 0 R 17 0 R 19 0 R 21 0 R 23 0 R 25 0 R 27 0 R 29 0 R 31 0 R 33 0 R] /Count 15 >>
+<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R 11 0 R 13 0 R 15 0 R 17 0 R 19 0 R 21 0 R 23 0 R 25 0 R 27 0 R 29 0 R 31 0 R 33 0 R 35 0 R 37 0 R 39 0 R] /Count 18 >>
 endobj
 3 0 obj
 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
@@ -430,45 +430,109 @@ BT /F1 10 Tf 72 572 Td (Source:) Tj ET
 BT /F1 10 Tf 130 572 Td (Eurostat.) Tj ET
 endstream
 endobj
+35 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 36 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /X1 4 0 R >> >> >>
+endobj
+36 0 obj
+<< /Length 786 >>
+stream
+BT /F1 10 Tf 72 700 Td (Department) Tj ET
+BT /F1 10 Tf 200 700 Td (Revenue) Tj ET
+BT /F1 10 Tf 290 700 Td (Capital) Tj ET
+BT /F1 10 Tf 380 700 Td (Total) Tj ET
+BT /F1 10 Tf 72 686 Td (1. Agriculture) Tj ET
+BT /F1 10 Tf 200 686 Td (22,260) Tj ET
+BT /F1 10 Tf 290 686 Td (48) Tj ET
+BT /F1 10 Tf 380 686 Td (22,309) Tj ET
+BT /F1 10 Tf 72 672 Td (2. Research) Tj ET
+BT /F1 10 Tf 200 672 Td (3,715) Tj ET
+BT /F1 10 Tf 290 672 Td (\261 38) Tj ET
+BT /F1 10 Tf 380 672 Td (3,677) Tj ET
+BT /F1 10 Tf 72 658 Td (3. Animals) Tj ET
+BT /F1 10 Tf 200 658 Td (2,154) Tj ET
+BT /F1 10 Tf 290 658 Td (19) Tj ET
+BT /F1 10 Tf 380 658 Td (2,174) Tj ET
+BT /F1 10 Tf 72 644 Td (4. Energy) Tj ET
+BT /F1 10 Tf 200 644 Td (1,483) Tj ET
+BT /F1 10 Tf 290 644 Td (3,427) Tj ET
+BT /F1 10 Tf 380 644 Td (4,910) Tj ET
+endstream
+endobj
+37 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 38 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /X1 4 0 R >> >> >>
+endobj
+38 0 obj
+<< /Length 276 >>
+stream
+BT /F1 10 Tf 72 700 Td (1. Bring water) Tj ET
+BT /F1 10 Tf 300 700 Td (4. Close doors) Tj ET
+BT /F1 10 Tf 72 686 Td (2. Wear boots) Tj ET
+BT /F1 10 Tf 300 686 Td (5. Turn off lights) Tj ET
+BT /F1 10 Tf 72 672 Td (3. Take maps) Tj ET
+BT /F1 10 Tf 300 672 Td (6. Lock up) Tj ET
+endstream
+endobj
+39 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 40 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /X1 4 0 R >> >> >>
+endobj
+40 0 obj
+<< /Length 305 >>
+stream
+BT /F1 10 Tf 72 700 Td (1. Purpose) Tj ET
+BT /F1 10 Tf 400 700 Td (2) Tj ET
+BT /F1 10 Tf 72 686 Td (2. Method) Tj ET
+BT /F1 10 Tf 400 686 Td (5) Tj ET
+BT /F1 10 Tf 72 672 Td (3. Results) Tj ET
+BT /F1 10 Tf 400 672 Td (11) Tj ET
+BT /F1 10 Tf 72 658 Td (4. Summary) Tj ET
+BT /F1 10 Tf 400 658 Td (19) Tj ET
+endstream
+endobj
 xref
-0 35
+0 41
 0000000000 65535 f 
 0000000015 00000 n 
 0000000064 00000 n 
-0000000218 00000 n 
-0000000288 00000 n 
-0000000791 00000 n 
-0000000942 00000 n 
-0000001677 00000 n 
-0000001828 00000 n 
-0000002360 00000 n 
-0000002512 00000 n 
-0000003160 00000 n 
-0000003313 00000 n 
-0000003995 00000 n 
-0000004148 00000 n 
-0000004666 00000 n 
-0000004856 00000 n 
-0000004937 00000 n 
-0000005090 00000 n 
-0000005592 00000 n 
-0000005745 00000 n 
-0000006525 00000 n 
-0000006678 00000 n 
-0000007332 00000 n 
-0000007485 00000 n 
-0000008507 00000 n 
-0000008660 00000 n 
-0000009604 00000 n 
-0000009757 00000 n 
-0000010639 00000 n 
-0000010792 00000 n 
-0000011612 00000 n 
-0000011765 00000 n 
-0000012554 00000 n 
-0000012707 00000 n 
+0000000239 00000 n 
+0000000309 00000 n 
+0000000812 00000 n 
+0000000963 00000 n 
+0000001698 00000 n 
+0000001849 00000 n 
+0000002381 00000 n 
+0000002533 00000 n 
+0000003181 00000 n 
+0000003334 00000 n 
+0000004016 00000 n 
+0000004169 00000 n 
+0000004687 00000 n 
+0000004877 00000 n 
+0000004958 00000 n 
+0000005111 00000 n 
+0000005613 00000 n 
+0000005766 00000 n 
+0000006546 00000 n 
+0000006699 00000 n 
+0000007353 00000 n 
+0000007506 00000 n 
+0000008528 00000 n 
+0000008681 00000 n 
+0000009625 00000 n 
+0000009778 00000 n 
+0000010660 00000 n 
+0000010813 00000 n 
+0000011633 00000 n 
+0000011786 00000 n 
+0000012575 00000 n 
+0000012728 00000 n 
+0000013026 00000 n 
+0000013179 00000 n 
+0000014016 00000 n 
+0000014169 00000 n 
+0000014496 00000 n 
+0000014649 00000 n 
 trailer
-<< /Size 35 /Root 1 0 R >>
+<< /Size 41 /Root 1 0 R >>
 startxref
-13005
+15005
 %%EOF

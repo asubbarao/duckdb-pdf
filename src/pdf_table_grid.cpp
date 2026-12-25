@@ -144,10 +144,37 @@ struct ProvCell {
 	bool starts_with_bullet = false;
 };
 
+// A font can draw its leader dots without saying which character they are.
+static const string UNKNOWN_CHARACTER = "\xEF\xBF\xBD";
+
+// The number of characters at the end of the text that only lead to the next column, and
+// where they start.
+static size_t TrailingLeader(const string &text, size_t &start) {
+	size_t dots = 0;
+	start = text.size();
+	while (start > 0) {
+		if (text[start - 1] == '.' || text[start - 1] == ' ') {
+			dots += text[--start] == '.';
+		} else if (start >= UNKNOWN_CHARACTER.size() &&
+		           text.compare(start - UNKNOWN_CHARACTER.size(), UNKNOWN_CHARACTER.size(), UNKNOWN_CHARACTER) == 0) {
+			start -= UNKNOWN_CHARACTER.size();
+			dots++;
+		} else {
+			break;
+		}
+	}
+	return dots;
+}
+
 bool HasDottedLeader(const string &text) {
 	int run = 0;
-	for (char c : text) {
-		run = c == '.' ? run + 1 : c == ' ' ? run : 0;
+	for (size_t i = 0; i < text.size(); i++) {
+		if (text.compare(i, UNKNOWN_CHARACTER.size(), UNKNOWN_CHARACTER) == 0) {
+			run++;
+			i += UNKNOWN_CHARACTER.size() - 1;
+		} else {
+			run = text[i] == '.' ? run + 1 : text[i] == ' ' ? run : 0;
+		}
 		if (run >= 5) {
 			return true;
 		}
@@ -607,9 +634,9 @@ static void DropBlankColumns(std::vector<std::vector<string>> &grid) {
 static void DropFiller(std::vector<std::vector<string>> &grid) {
 	for (auto &row : grid) {
 		for (auto &cell : row) {
-			const size_t end = cell.find_last_not_of(". ") + 1;
-			if (HasDottedLeader(cell.substr(end))) {
-				cell.resize(end);
+			size_t leader = 0;
+			if (TrailingLeader(cell, leader) >= 5) {
+				cell.resize(leader);
 			}
 		}
 	}
@@ -811,9 +838,16 @@ static bool PassesTabularGate(const std::vector<std::vector<string>> &grid,
 			if (cell.font_count > 0) {
 				font_sizes.push_back(cell.font_size);
 			}
-			if (cell.starts_with_bullet) {
+		}
+		// "1. Agriculture" with values beside it is a row, and "- 38" beside a label is a value.
+		// One number beside "1. Introduction" can be its page.
+		int values = 0;
+		for (auto cell = row.rbegin(); cell != row.rend(); ++cell) {
+			const bool is_first = std::all_of(cell + 1, row.rend(), [](const ProvCell &c) { return c.text.empty(); });
+			if (cell->starts_with_bullet && values < 2 && (is_first || !IsValue(cell->text))) {
 				return false;
 			}
+			values += IsNumber(cell->text);
 		}
 	}
 	// 0.35 of the type size covers Poppler baseline jitter while separating card pitches.

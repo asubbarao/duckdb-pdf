@@ -140,3 +140,25 @@ query I
 SELECT count() FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 15;
 ----
 0
+
+# Numbered labels and a value with a dash in front.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 16;
+----
+Department|Revenue|Capital|Total
+1. Agriculture|22,260|48|22,309
+2. Research|3,715|– 38|3,677
+3. Animals|2,154|19|2,174
+4. Energy|1,483|3,427|4,910
+
+# Two lists side by side are not a table.
+query I
+SELECT count() FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 17;
+----
+0
+
+# Numbered headings with their pages are not a table.
+query I
+SELECT count() FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 18;
+----
+0

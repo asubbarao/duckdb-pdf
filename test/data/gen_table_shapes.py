@@ -161,7 +161,52 @@ page15 = ""
 for i, (mark, note) in enumerate([("(1)", "Provisional."), ("(:)", "Not available."), ("Source:", "Eurostat.")]):
     page15 += text(72, 600 - 14 * i, mark) + text(130, 600 - 14 * i, note)
 
-PAGES = [page1, page2, page3, page4, page5, page6, page7, page8, page9, page10, page11, page12, page13, page14, page15]
+# 16: numbered labels and a value with a dash in front do not make a list.
+page16 = ""
+for i, (label, a, b, c) in enumerate(
+    [
+        ("Department", "Revenue", "Capital", "Total"),
+        ("1. Agriculture", "22,260", "48", "22,309"),
+        ("2. Research", "3,715", "\\261 38", "3,677"),
+        ("3. Animals", "2,154", "19", "2,174"),
+        ("4. Energy", "1,483", "3,427", "4,910"),
+    ]
+):
+    y = 700 - 14 * i
+    page16 += text(72, y, label) + text(200, y, a) + text(290, y, b) + text(380, y, c)
+
+# 17: two lists side by side.
+page17 = ""
+for i, (a, b) in enumerate(
+    [("Bring water", "Close doors"), ("Wear boots", "Turn off lights"), ("Take maps", "Lock up")]
+):
+    page17 += text(72, 700 - 14 * i, f"{i + 1}. {a}") + text(300, 700 - 14 * i, f"{i + 4}. {b}")
+
+# 18: a contents page with numbered headings.
+page18 = ""
+for i, (heading, number) in enumerate([("Purpose", "2"), ("Method", "5"), ("Results", "11"), ("Summary", "19")]):
+    page18 += text(72, 700 - 14 * i, f"{i + 1}. {heading}") + text(400, 700 - 14 * i, number)
+
+PAGES = [
+    page1,
+    page2,
+    page3,
+    page4,
+    page5,
+    page6,
+    page7,
+    page8,
+    page9,
+    page10,
+    page11,
+    page12,
+    page13,
+    page14,
+    page15,
+    page16,
+    page17,
+    page18,
+]
 
 
 def make_pdf() -> None:
