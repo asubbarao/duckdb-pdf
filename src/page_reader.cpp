@@ -80,7 +80,10 @@ FontStyle StyleOf(const TextFontInfo &font) {
 	                            : std::string();
 	const bool is_math = tex.rfind("mi", 0) == 0 || tex.rfind("sy", 0) == 0 || contains({"math"});
 	FontStyle style;
-	style.bold = font.isBold() || contains({"bold", "black", "heavy"}) || tex.rfind("bx", 0) == 0;
+	// URW calls the bold faces of its fonts "Medi" and "Demi" (NimbusRomNo9L-Medi is what
+	// LaTeX embeds for Times bold); "Medium" is another weight.
+	style.bold = font.isBold() || contains({"bold", "black", "heavy", "demi"}) || tex.rfind("bx", 0) == 0 ||
+	             (contains({"-medi"}) && !contains({"medium"}));
 	style.italic = !is_math && (font.isItalic() || contains({"italic", "oblique"}) || tex.rfind("ti", 0) == 0);
 	style.monospaced =
 	    font.isFixedWidth() || contains({"courier", "mono", "consolas", "menlo"}) || tex.rfind("tt", 0) == 0;

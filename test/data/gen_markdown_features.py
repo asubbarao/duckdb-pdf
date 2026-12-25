@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""A report with the things Markdown has a form for (see test/sql/markdown_features.test)
+"""A report with the things Markdown has a form for (see test/sql/markdown_features.test),
+one with the kinds of headings, notes and contents that reports have (markdown_headings.test)
 and pages in columns that stand close together (see test/sql/read_pdf_columns_offline.test)."""
 
 from pathlib import Path
@@ -102,17 +103,47 @@ def justify(words, width):
     return f"{(width - natural) / words.count(' '):.3f} Tw ({words}) Tj 0 Tw"
 
 
-def make_pdf(name, pages) -> None:
+# A title across both columns in large type, a note under the first column and a sentence
+# that goes on in the second one.
+notes = show(72, 740, ("R", "Rivers of the Northern and Southern Hills"), size=24)
+for i in range(24):
+    ends = "until the water" if i == 23 else COLUMN_WORDS[2].format("left")
+    notes += f"BT /R 10 Tf 1 0 0 1 66 {700 - 12 * i} Tm " + justify(ends, 235) + " ET\n"
+    starts = "of the hills reaches the wide sea and" if i == 0 else COLUMN_WORDS[2].format("right")
+    notes += f"BT /R 10 Tf 1 0 0 1 320 {700 - 12 * i} Tm " + justify(starts, 235) + " ET\n"
+notes += show(66, 390, ("R", "1 The gauge at the bridge was moved in spring."), size=8)
+
+# The head of a form, a chapter whose number stands above its title, wide line spacing, and
+# titles in bold type: with a number in body type, with a colon, right under a paragraph.
+report = show(72, 760, ("R", "RIVER COLLEGE"), size=14) + show(420, 760, ("R", "GEO 181"), size=14)
+report += show(72, 720, ("M", "4"), size=20) + show(72, 696, ("M", "Basis of the count"), size=20)
+wide = "The gauge at the old bridge is read twice a day, at dawn and at dusk, and the"
+report += lines(72, 660, *[wide] * 7, "count ends in autumn.", step=22)
+report += show(72, 470, ("R", "5."), ("M", " The dynamics"))
+report += lines(72, 446, "Water runs faster where the bed is narrow. Nobody measured how fast it runs there.")
+report += show(72, 434, ("M", "Speed of the water")) + lines(72, 422, "It runs at two metres a second.")
+report += show(72, 390, ("M", "Steps for reading the gauge:"))
+report += lines(80, 366, "1. Wait until the water is still.", "2. Read the scale.")
+report += show(72, 320, ("M", "Table: Rivers and their lengths"), size=14)
+report += show(72, 290, ("M", "Anna Berg, Karl Lang, Maria Roth, Paul Stein"))
+
+contents = show(72, 740, ("B", "Contents"), size=20)
+entries = ["Thanks to the readers", "About the authors", "Introduction", "Part one", "The first gauge"]
+for i, (title, page) in enumerate(zip(entries + ["The second gauge", "The last one"], "v vi 1 3 5 9 12".split())):
+    contents += show(72, 700 - 16 * i, ("R", title)) + show(400, 700 - 16 * i, ("R", page))
+
+
+def make_pdf(name, pages, fonts=FONTS) -> None:
     objects = ["<< /Type /Catalog /Pages 2 0 R >>", ""]
-    for font in FONTS.values():
+    for font in fonts.values():
         objects.append(f"<< /Type /Font /Subtype /Type1 /BaseFont /{font} /Encoding /WinAnsiEncoding >>")
-    fonts = " ".join(f"/{key} {i} 0 R" for i, key in enumerate(FONTS, 3))
+    names = " ".join(f"/{key} {i} 0 R" for i, key in enumerate(fonts, 3))
     kids = []
     for page in pages:
         kids.append(f"{len(objects) + 1} 0 R")
         objects.append(
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {len(objects) + 2} 0 R "
-            f"/Resources << /Font << {fonts} >> >> >>"
+            f"/Resources << /Font << {names} >> >> >>"
         )
         objects.append(f"<< /Length {len(page.encode('latin-1'))} >>\nstream\n{page}\nendstream")
     objects[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(pages)} >>"
@@ -130,5 +161,7 @@ def make_pdf(name, pages) -> None:
 
 if __name__ == "__main__":
     make_pdf("markdown_features.pdf", [page1, page2])
+    # URW's Times, which LaTeX embeds, calls its bold face "Medi".
+    make_pdf("markdown_headings.pdf", [report, notes, contents], {**FONTS, "M": "NimbusRomNo9L-Medi"})
     # LaTeX sets its two columns 10 pt apart; journals set three of them 12 pt apart.
     make_pdf("close_columns.pdf", [columns(2, 235, 10, 66), columns(3, 152, 12, 66)])
