@@ -1,0 +1,88 @@
+# name: test/sql/pdf_limits.test
+# description: pages, files and lists that are too large for memory_limit or for Poppler
+# group: [sql]
+
+require pdf
+
+# An A4 page at 2400 dpi has more bytes than Poppler can address; it made a picture of one pixel.
+statement error
+SELECT * FROM pdf_render('test/data/hello.pdf', dpi := 2400);
+----
+page 1 would be 19843 x 28063 pixels at 2400 dpi, which is too large
+
+statement error
+SELECT pdf_render('test/data/hello.pdf', 1, {dpi: 2400});
+----
+which is too large
+
+statement error
+SELECT * FROM pdf_redact('test/data/hello.pdf', '{TEST_DIR}/redacted.pdf', [{page: 1, x: 10, y: 10, w: 100, h: 100}], dpi := 2400);
+----
+which is too large
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/*');
+----
+0
+
+# Without its picture, a page is not rendered.
+query II
+SELECT page, dpi FROM pdf_render('test/data/hello.pdf', dpi := 2400);
+----
+1	2400
+
+# Files and pictures count against memory_limit, and running out of it is not an error of the file.
+statement ok
+COPY (SELECT string_agg(md5(i::VARCHAR), ' ') AS t FROM range(20000) r(i)) TO '{TEST_DIR}/large.pdf' (FORMAT pdf);
+
+query I
+SELECT file_size > 100000 FROM pdf_info('{TEST_DIR}/large.pdf');
+----
+true
+
+statement ok
+SET memory_limit = '100KB';
+
+statement error
+SELECT count(*) FROM read_pdf('{TEST_DIR}/large.pdf', ignore_errors := true);
+----
+Out of Memory
+
+statement ok
+SET memory_limit = '60MB';
+
+query I
+SELECT page_count > 100 FROM read_pdf('{TEST_DIR}/large.pdf') LIMIT 1;
+----
+true
+
+statement error
+SELECT * FROM pdf_render('test/data/hello.pdf', dpi := 600);
+----
+Out of Memory
+
+statement ok
+RESET memory_limit;
+
+# More inputs than pdf_merge keeps open.
+query I
+SELECT ends_with(pdf_merge(list_transform(range(150), lambda i: 'test/data/two_pages.pdf'), '{TEST_DIR}/merged.pdf'), 'merged.pdf');
+----
+true
+
+query II
+SELECT count(*), count(DISTINCT text) FROM read_pdf('{TEST_DIR}/merged.pdf');
+----
+300	2
+
+# Images are made one at a time, and the rows are the same whether their data is read or not.
+query III
+SELECT count(*), count(data), bool_and(octet_length(data) > 0) FROM pdf_objects('test/data/images.pdf', kind := 'images');
+----
+2	2	true
+
+query I
+SELECT list(format ORDER BY image_index) = (SELECT list(format ORDER BY image_index) FROM (SELECT * FROM pdf_objects('test/data/images.pdf', kind := 'images') WHERE data IS NOT NULL))
+FROM pdf_objects('test/data/images.pdf', kind := 'images');
+----
+true

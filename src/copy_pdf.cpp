@@ -2,7 +2,7 @@
 #include "pdf_input.hpp"
 #include "pdf_output.hpp"
 #include "registry.hpp"
-#include "write_pdf.hpp"
+#include "write_pdf_document.hpp"
 #include "write_pdf_table.hpp"
 
 namespace duckdb {
@@ -26,6 +26,7 @@ struct PdfCopyBindData : public TableFunctionData {
 struct PdfCopyGlobalState : public GlobalFunctionData {
 	string file_path;
 	string buffer;                    // layout text
+	idx_t row_count = 0;              // in buffer
 	unique_ptr<PdfTableWriter> table; // layout table
 	mutex lock;
 };
@@ -168,28 +169,21 @@ static void PdfCopySink(ExecutionContext &context, FunctionData &bind_data, Glob
 		return;
 	}
 
-	idx_t ncols = input.ColumnCount();
+	auto &names = bind_data.Cast<PdfCopyBindData>().column_names;
 	for (idx_t r = 0; r < input.size(); r++) {
-		string line;
-		for (idx_t c = 0; c < ncols; c++) {
+		global.row_count++;
+		for (idx_t c = 0; c < input.ColumnCount(); c++) {
 			if (c > 0) {
-				line += " "; // columns space-separated (documented)
+				global.buffer += " "; // columns space-separated (documented)
 			}
-			Value val = input.GetValue(c, r);
-			if (val.IsNull()) {
+			const auto value = input.GetValue(c, r).DefaultCastAs(LogicalType::VARCHAR);
+			if (value.IsNull()) {
 				continue;
 			}
-			try {
-				Value str_val = val.DefaultCastAs(LogicalType::VARCHAR);
-				if (!str_val.IsNull()) {
-					line += StringValue::Get(str_val);
-				}
-			} catch (...) {
-				line += val.ToString();
-			}
+			// Here, where the row is known, and before the rest of the rows is read.
+			global.buffer += PrintableCell(StringValue::Get(value), names[c], global.row_count);
 		}
-		line += "\n";
-		global.buffer += line;
+		global.buffer += "\n";
 	}
 }
 

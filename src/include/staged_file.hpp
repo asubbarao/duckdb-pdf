@@ -5,6 +5,7 @@
 // DuckDB-facing ones share it.
 #pragma once
 
+#include <cstddef>
 #include <string>
 
 namespace pdf_files {
@@ -30,5 +31,9 @@ private:
 	// The permissions of the file being replaced; -1 when there is none.
 	int replaced_mode = -1;
 };
+
+// Writes data that is built into the extension to a file other processes share. A file of
+// the same size is kept. False when it could not be written.
+bool ExtractFile(const std::string &path, const unsigned char *data, size_t size);
 
 } // namespace pdf_files

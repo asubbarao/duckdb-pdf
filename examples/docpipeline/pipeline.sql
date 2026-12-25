@@ -83,7 +83,8 @@ SELECT
   source,                                               -- 'text' | 'ocr'
   confidence
 FROM read_pdf_words(getvariable('folder') || '/*.pdf',
-                    auto_ocr := true)
+                    auto_ocr := true,
+                    ignore_errors := true)
 ORDER BY file, page, y0, x0;
 
 -- Nest word boxes onto each page (generic redaction/highlight surface)

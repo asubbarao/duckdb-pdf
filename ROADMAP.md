@@ -102,6 +102,12 @@ inside formulas and labels in figures.
 | F6 | No file crashes DuckDB: `pdf_pages` crashed on a document whose pages are all unreadable, and a NULL or a column as a file argument stopped the database. Tried on 1,652 damaged and 3,142 other files | done |
 | F7 | Every function opens encrypted files with `password`, and writers keep the encryption | done |
 | F8 | Every table function takes a list of files, and every grain reads scanned pages by default | done |
+| F9 | `pdf_merge`, `pdf_pages` and `pdf_split` keep bookmarks, links, page labels, form fields, tags, layers and attachments. They kept the pages only | done |
+| F10 | Stamps are upright and in view on rotated and cropped pages; `pdf_sign` keeps encryption, uses an empty signature field and stores the certificate chain | done |
+| F11 | A cancelled query stops within a page or object in every function, also inside qpdf and Tesseract, and leaves no half-written file | done |
+| F12 | `ignore_errors` works in every reader, an unknown option or value names the accepted ones, and a missing file is reported before anything runs | done |
+| F13 | `pdf_rewrite` compress and repair could make a file larger. 40.7 MB of sample files now become 35.2 and 39.3 MB | done |
+| F14 | A small file that unpacks to gigabytes: repair, text redaction and `pdf_check` can take 2 to 6 GB on one | next |
 
 ## 2. Speed
 
@@ -112,6 +118,9 @@ inside formulas and labels in figures.
 | S3 | Read words, lines, elements, chunks and tables on all threads, with rows in document order | Only the page grain used more than one thread, and it returned pages out of order. The others held one global lock, even across files | done |
 | S4 | Do only the work the query asks for | Page labels were parsed with qpdf, a second parse of the whole file under a lock, even when `label` was not selected | done |
 | S5 | Remove the quadratic parts of the layout engine | Column detection tried every pair of edges against every word, and the line sort recomputed its key in every comparison | done |
+| S6 | Read thousands of files without work that grows with the square of their number | Listing and lane set-up copied the file list for every file. Page count of 5,000 files: 1.29 s to 0.24 s on 4 threads | done |
+| S7 | Draw, OCR and split pages on all threads | `pdf_render`, `pdf_ocr` and `pdf_split` used one. 40 pages drawn: 17.2 s to 1.24 s, half of it from writing the PNG ourselves instead of through a temporary file | done |
+| S8 | Hold one picture or attachment in memory, not all of a file, and count files against `memory_limit` | `pdf_objects` collected every row first | done |
 
 ## 3. Accuracy
 
@@ -145,6 +154,8 @@ inside formulas and labels in figures.
 | R4 | Markdown from the shared layout and table code | It is a separate 430-line engine that takes no BLOB, password or page range | done (five-word runs in order 0.736 to 0.875, table F1 0.480 to 0.920; pymupdf4llm 0.808 and 0.899) |
 | R5 | Remove stale files and names | `pr.md` described a merged pull request and is gone; some errors still name retired functions | done |
 | R6 | Build without downloading from GitLab | Poppler and FreeType come from gitlab.freedesktop.org and libtiff from gitlab.com. Each answers 429 (too many requests) to GitHub's machines now and then, which fails a build that has nothing wrong. `vcpkg_ports` holds the three ports with other addresses: the release archives of Poppler and libtiff, and FreeType's GitHub mirror, whose archive has the same SHA512 | done |
+| R7 | One writer for pages | libharu wrote Western European letters only and qpdf did the rest. qpdf now writes all pages, with Latin, Greek and Cyrillic letters, and libharu is gone | done |
+| R8 | One row reader for the kinds of `pdf_objects` and one bind for `pdf_render` | Each kind had its own copy of the file loop, and only some had `ignore_errors` | done |
 
 ## 5. Features
 

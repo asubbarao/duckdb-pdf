@@ -1,0 +1,161 @@
+# name: test/sql/argument_errors.test
+# description: an error about an argument says what would be right
+# group: [sql]
+
+require pdf
+
+# ── Files ────────────────────────────────────────────────────────────────────
+
+foreach function read_pdf read_pdf_words pdf_info pdf_check pdf_render
+
+statement error
+FROM {function}('test/data/nope.pdf');
+----
+file 'test/data/nope.pdf' does not exist
+
+statement error
+FROM {function}('test/data/nope*.pdf');
+----
+no files match 'test/data/nope*.pdf'
+
+statement error
+FROM {function}('test/data/mixed_glob');
+----
+'test/data/mixed_glob' is a directory; to read the files in it, use
+
+# This returned no rows.
+statement error
+FROM {function}('');
+----
+the path is an empty string
+
+endloop
+
+statement error
+FROM read_pdf(['test/data/hello.pdf', '']);
+----
+read_pdf: the path is an empty string
+
+# A file whose name looks like a glob.
+statement ok
+COPY (SELECT content FROM read_blob('test/data/hello.pdf')) TO '{TEST_DIR}/report[1].pdf' (FORMAT blob);
+
+query I
+SELECT text FROM read_pdf('{TEST_DIR}/report[1].pdf');
+----
+Hello DuckDB
+
+# ── Selectors and named options ──────────────────────────────────────────────
+
+statement error
+FROM read_pdf('test/data/hello.pdf', grain := 'words');
+----
+read_pdf: unsupported grain 'words'; it must be one of 'page', 'line', 'element', 'chunk', 'table'. For words, use read_pdf_words
+
+statement error
+FROM pdf_objects('test/data/hello.pdf');
+----
+pdf_objects: option 'kind' is required: 'outline',
+
+statement error
+FROM pdf_objects('test/data/hello.pdf', kind := 'fonts', first_page := 1);
+----
+pdf_objects: option 'first_page' is not supported for kind 'fonts', only for 'structure'
+
+# Only pages compare the text layer with OCR; the others ignored these two.
+foreach option ocr_verify_layer:=true ocr_layer_agreement:=0.9
+
+statement error
+FROM read_pdf('test/data/hello.pdf', grain := 'line', {option});
+----
+is not supported for grain 'line', only for 'page'
+
+statement error
+FROM read_pdf_words('test/data/hello.pdf', {option});
+----
+Invalid named parameter
+
+statement error
+FROM pdf_ocr('test/data/hello.pdf', '{TEST_DIR}/x.pdf', {option});
+----
+Invalid named parameter
+
+endloop
+
+# ── Options of scalar functions ──────────────────────────────────────────────
+
+statement error
+SELECT pdf_text('test/data/hello.pdf', {forma: 'markdown'});
+----
+pdf_text: unknown option 'forma'; the options are 'format', 'layout', 'first_page', 'last_page', 'auto_ocr', 'password'
+
+statement error
+SELECT pdf_text('test/data/hello.pdf', 'markdown');
+----
+pdf_text: options must be a STRUCT, such as {format: ...}, not VARCHAR
+
+statement error
+SELECT pdf_text('test/data/hello.pdf', {format: 'md'});
+----
+pdf_text: unknown format 'md'; it must be one of 'text', 'markdown', 'html', 'xml', 'json'
+
+statement error
+SELECT pdf_text('test/data/hello.pdf', {format: 'html', layout: 'raw'});
+----
+pdf_text: inapplicable option 'layout': it is for format 'text', not 'html'
+
+statement error
+SELECT pdf_text('test/data/hello.pdf', {first_page: 'one'});
+----
+pdf_text: option 'first_page' must be numeric, not VARCHAR
+
+statement error
+SELECT pdf_stamp('test/data/hello.pdf', '{TEST_DIR}/x.pdf', {text: 'DRAFT'});
+----
+pdf_stamp: option 'mode' is required: 'watermark', 'bates'
+
+statement error
+SELECT pdf_rewrite('test/data/hello.pdf', '{TEST_DIR}/x.pdf', {mode: 'shrink'});
+----
+pdf_rewrite: unknown mode 'shrink'; it must be one of 'compress', 'repair', 'encrypt', 'decrypt'
+
+# Both formats check the resolution the same way; SVG had no upper limit.
+foreach format png svg
+
+statement error
+SELECT pdf_render('test/data/hello.pdf', 1, {format: '{format}', dpi: 2401});
+----
+pdf_render: dpi must be between 1 and 2400 (got 2401)
+
+endloop
+
+# ── ocr_image takes the same options as a scalar and as a table function ─────
+
+foreach option language:'eng' lang:'eng' ocr_language:'eng' psm:3 ocr_psm:3 ocr_oem:3 ocr_dpi:300 ocr_preprocess:true smooth:0 ocr_smooth:0 ocr_backend:'tesseract' ocr_config:'' format:'text' ocr_vars:MAP{'user_defined_dpi':'150'}
+
+query I
+SELECT contains(ocr_image(pdf_render('test/data/hello.pdf', 1), {{option}}), 'Hello');
+----
+true
+
+endloop
+
+query I
+SELECT contains(text, 'Hello') FROM ocr_image(pdf_render('test/data/hello.pdf', 1), smooth := 0, ocr_psm := 3);
+----
+true
+
+statement error
+SELECT ocr_image(pdf_render('test/data/hello.pdf', 1), {ocr_psm: 99});
+----
+ocr_image: psm must be between 0 and 13 (got 99)
+
+# ── to_pdf does not replace its input ────────────────────────────────────────
+
+statement ok
+COPY (SELECT content FROM read_blob('test/data/hello.pdf')) TO '{TEST_DIR}/input.pdf' (FORMAT blob);
+
+statement error
+SELECT to_pdf('{TEST_DIR}/input.pdf');
+----
+to_pdf: output path must differ from input path

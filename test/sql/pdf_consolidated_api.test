@@ -42,7 +42,7 @@ unsupported grain
 statement error
 SELECT * FROM pdf_objects('test/data/hello.pdf');
 ----
-unsupported kind
+pdf_objects: option 'kind' is required
 
 statement error
 SELECT * FROM pdf_objects('test/data/hello.pdf', kind := 'unknown');
@@ -98,11 +98,6 @@ not supported
 
 statement error
 SELECT * FROM pdf_objects('test/data/hello.pdf', kind := 'fonts', first_page := 1);
-----
-not supported
-
-statement error
-SELECT * FROM pdf_info('test/data/hello.pdf', detail := 'qpdf', ignore_errors := true);
 ----
 not supported
 

@@ -10,7 +10,6 @@
     },
     "tesseract",
     "leptonica",
-    "libharu",
     {
       "name": "qpdf",
       "default-features": false
@@ -18,6 +17,10 @@
     "openssl",
     {
       "name": "freetype",
+      "default-features": false
+    },
+    {
+      "name": "libpng",
       "default-features": false
     },
     {

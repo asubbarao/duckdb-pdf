@@ -1,5 +1,5 @@
 # name: test/sql/copy_to_pdf.test
-# description: COPY ... TO (FORMAT pdf) using the native pdf CopyFunction (row text lines -> libharu PDF)
+# description: COPY ... TO (FORMAT pdf) using the native pdf CopyFunction (row text lines -> PDF)
 # group: [sql]
 
 require pdf

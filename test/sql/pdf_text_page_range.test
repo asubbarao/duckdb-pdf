@@ -1,0 +1,56 @@
+# name: test/sql/pdf_text_page_range.test
+# description: page ranges of pdf_text, and the size of a rotated page in HTML, XML and SVG
+# group: [sql]
+
+require pdf
+
+# Each format returns the asked pages only.
+foreach format text html xml markdown
+
+query II
+SELECT contains(p, 'one'), contains(p, 'two')
+FROM (SELECT lower(pdf_text('{TEST_DIR}/three.pdf', {format: '{format}', first_page: 2, last_page: 2})) AS p
+      FROM (SELECT pdf_merge([write_pdf('page one'), write_pdf('page two'), write_pdf('page three')], '{TEST_DIR}/three.pdf') AS made)
+      WHERE made IS NOT NULL);
+----
+false	true
+
+endloop
+
+# Pages keep their numbers.
+query I
+SELECT contains(pdf_text('{TEST_DIR}/three.pdf', {format: 'xml', first_page: 3}), '<page number="3"');
+----
+true
+
+query I
+SELECT pdf_text('{TEST_DIR}/three.pdf', {last_page: 99}) = pdf_text('{TEST_DIR}/three.pdf');
+----
+true
+
+query I
+SELECT pdf_text('{TEST_DIR}/three.pdf', {first_page: 4});
+----
+(empty)
+
+statement error
+SELECT pdf_text('{TEST_DIR}/three.pdf', {first_page: 0});
+----
+pdf_text: first_page must be >= 1 (got 0)
+
+# A page that is shown sideways is as wide as it is shown. The three formats had the size
+# before the rotation, so words stood outside the page and the picture was squeezed.
+statement ok
+SELECT pdf_pages('test/data/hello.pdf', '{TEST_DIR}/sideways.pdf', {rotate: 90});
+
+query III
+SELECT contains(pdf_text('{TEST_DIR}/sideways.pdf', {format: 'xml'}), 'width="841.89" height="595.'),
+       contains(pdf_text('{TEST_DIR}/sideways.pdf', {format: 'html'}), 'width:841.89px;height:595.'),
+       contains(decode(pdf_render('{TEST_DIR}/sideways.pdf', 1, {format: 'svg', dpi: 20})), 'viewBox="0 0 841.89 595.');
+----
+true	true	true
+
+query I
+SELECT contains(svg, 'viewBox="0 0 841.89 595.') FROM pdf_render('{TEST_DIR}/sideways.pdf', format := 'svg', dpi := 20);
+----
+true

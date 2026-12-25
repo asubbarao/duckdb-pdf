@@ -28,8 +28,8 @@ struct ReadPdfGlobalState : public PdfPageScan {
 static unique_ptr<FunctionData> ReadPdfBind(ClientContext &context, TableFunctionBindInput &input,
                                             vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<ReadPdfBindData>();
-	result->files = ResolveFiles(context, input);
 	ParseNamed(input, result->opt);
+	result->files = ResolveFiles(context, input);
 	PdfCheckOcrPaths(context, result->opt);
 
 	// has_text_layer: true when the native embedded text layer is non-blank.
@@ -47,15 +47,7 @@ static unique_ptr<FunctionData> ReadPdfBind(ClientContext &context, TableFunctio
 
 static unique_ptr<GlobalTableFunctionState> ReadPdfInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<ReadPdfBindData>();
-	unique_ptr<ReadPdfGlobalState> g;
-	try {
-		g = make_uniq<ReadPdfGlobalState>(context, bind.files[0], bind.opt);
-	} catch (const std::exception &) {
-		if (!bind.opt.ignore_errors) {
-			throw;
-		}
-		g = make_uniq<ReadPdfGlobalState>(bind.files[0]);
-	}
+	auto g = make_uniq<ReadPdfGlobalState>(context, bind.files[0], bind.opt);
 	g->column_ids = input.column_ids;
 	for (auto column_id : g->column_ids) {
 		g->needs_ocr =
@@ -221,14 +213,12 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 void RegisterReadPages(PdfRegistry &registry) {
 	TableFunction read_pdf("read_pdf", {LogicalType::VARCHAR}, ReadPdfScan, ReadPdfBind, ReadPdfInitGlobal);
 	read_pdf.projection_pushdown = true;
-	AddCommonNamedParams(read_pdf);
-	// layout is registered per function rather than in AddCommonNamedParams, so a
-	// reader that works off word geometry does not advertise a knob it ignores
-	// (the same reason ignore_errors is registered here and not there).
+	AddOcrNamedParams(read_pdf);
 	AddNamedParameter(read_pdf, "layout", LogicalType::VARCHAR);
-	// Registered individually (not in AddCommonNamedParams) so it is only
-	// advertised on functions that actually implement the skip behavior.
 	AddNamedParameter(read_pdf, "ignore_errors", LogicalType::BOOLEAN);
+	// Only this grain compares the text layer with OCR.
+	AddNamedParameter(read_pdf, "ocr_verify_layer", LogicalType::BOOLEAN);
+	AddNamedParameter(read_pdf, "ocr_layer_agreement", LogicalType::DOUBLE);
 	registry.readers.AddReader("page", NativePdfReader<ReadPdfBindData, PdfPageLane>(read_pdf));
 }
 

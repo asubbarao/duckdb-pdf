@@ -194,4 +194,4 @@ true
 statement error
 SELECT * FROM read_pdf('/no/such/file.pdf', auto_ocr := false);
 ----
-Cannot open file
+read_pdf: file '/no/such/file.pdf' does not exist

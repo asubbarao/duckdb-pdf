@@ -20,11 +20,14 @@
 
 namespace duckdb {
 
-// Idempotent. Safe to call under PopplerMutex. No-ops until poppler has created
+// Idempotent. No-ops until poppler has created
 // globalParams (first document open). Retries until registration succeeds.
 void EnsurePdfBase14Fonts();
 
-// Called after a successful open under PopplerMutex.
+// The bundled font (binary PFB) that stands in for a base-14 font, such as "Helvetica"; empty for other names.
+std::string Base14FontProgram(const std::string &base14_name);
+
+// Called after every successful open; does its work once.
 void PreparePopplerForRendering();
 
 // Called once when the extension loads. Poppler's messages then set the

@@ -196,62 +196,28 @@ struct SignatureInfo {
 // unreadable document surfaces via the error contract (thrown std::exception).
 std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const std::string &password);
 
-// One entry per embedded image XObject per page (the actual stored raster, not a
-// page render). `image_index` is 1-based within its page; `name` is the resource
-// name ('Im0'). `colorspace` is the raw PDF colorspace name ('DeviceRGB',
-// 'ICCBased', 'Indexed', ...). `format` and `data` are paired:
-//   'jpeg' — /DCTDecode terminal filter; `data` is the raw JPEG (JFIF) bytes,
-//            passthrough (any earlier generalized filter such as /FlateDecode is
-//            undone first, the DCT layer is preserved).
-//   'jp2'  — /JPXDecode terminal filter; `data` is the raw JPEG-2000 codestream.
-//   'ccitt'— /CCITTFaxDecode terminal filter (qpdf cannot decode it); `data` is
-//            the raw fax-encoded bytes.
-//   'png'  — everything else (Flate/RunLength/LZW/none) fully decoded to raw
-//            samples and re-wrapped as a PNG so `data` is directly usable. Only
-//            DeviceGray/CalGray 1- or 8-bit and DeviceRGB/CalRGB 8-bit are
-//            wrapped as PNG.
-//   'raw'  — decoded samples that we do not know how to wrap losslessly as PNG
-//            (DeviceCMYK, Indexed, ICCBased, DeviceN, image masks, exotic
-//            bit depths, ...); `data` is the decoded sample bytes as-is.
-struct EmbeddedImage {
-	int page = 0;        // 1-based
-	int image_index = 0; // 1-based within page
-	std::string name;    // resource name ('Im0')
-	int width = 0;
-	int height = 0;
-	int bits_per_component = 0;
-	std::string colorspace; // raw PDF colorspace name
-	std::string format;     // 'jpeg' | 'jp2' | 'ccitt' | 'png' | 'raw'
-	std::string data;       // encoded/wrapped bytes per `format`
-};
-// `password` may be empty (unencrypted / owner-open). A wrong password or
-// unreadable document surfaces via the error contract (thrown std::exception).
-// A single image whose stream data cannot be extracted is skipped rather than
-// aborting the whole document.
-std::vector<EmbeddedImage> ReadImages(const std::string &pdf_bytes, const std::string &password);
-
 // Stamps `text` as a large diagonal (45°) gray watermark centered on every
 // page, on TOP of existing content (a fresh Helvetica text run appended to each
 // page's content stream, drawn through an ExtGState alpha). Because extractors
 // cannot regroup glyphs laid along a 45° baseline, an invisible (render mode 3)
 // horizontal copy of the same text is also stamped so the watermark round-trips
 // through the extracted text layer. `opacity` is the fill/stroke alpha
-// (0 < opacity <= 1, validated by the caller). Each page is sized from its own
-// MediaBox so mixed-size documents stamp correctly.
+// (0 < opacity <= 1, validated by the caller). Each page is stamped as it is
+// shown: cropped, turned and in its own size.
 void Watermark(const std::string &input, const std::string &output, const std::string &text, double opacity,
                const std::string &password);
 
 // Bates numbering: stamps `prefix` followed by a zero-padded (min 6 digits)
 // sequential number (start_number, start_number+1, ...) at the bottom-right of
-// each page as real Helvetica text. Each page is positioned from its own MediaBox.
+// each page as real Helvetica text.
 void Bates(const std::string &input, const std::string &output, const std::string &prefix, long long start_number,
            const std::string &password);
 
 //===--------------------------------------------------------------------===//
 // pdf_sign — create a PKCS#7/CMS detached digital signature (the inverse of
 // ReadSignatures). qpdf builds an AcroForm /Sig field with a /ByteRange and a
-// fixed-width /Contents hex placeholder and writes the document deterministically
-// to an in-memory buffer; the ByteRange is then patched in place, the two spans
+// fixed-width /Contents hex placeholder and writes the document to an in-memory
+// buffer; the ByteRange is then patched in place, the two spans
 // are hashed and signed with OpenSSL CMS_sign (detached, DER, PEM cert+key), and
 // the DER is hex-encoded into the /Contents hole before the final bytes are
 // written to `output`. The result verifies through ReadSignatures with
@@ -322,7 +288,7 @@ struct RebuiltPage {
 // page count (the caller enforces this). `password` may be empty (unencrypted / owner-open). The caller validates paths
 // and that input != output; a bad password or unreadable file surfaces via the error contract (thrown std::exception).
 // When a page cannot be redacted with TEXT, nothing is written, and all such pages are
-// returned with the reason. Runs under QpdfMutex.
+// returned with the reason.
 struct PageFailure {
 	size_t page = 0; // from 0
 	std::string reason;
@@ -333,7 +299,7 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 //===--------------------------------------------------------------------===//
 // Structure / encryption / repair / JSON — high-value qpdf inspection surface
 // that poppler-cpp does not expose (xref table, encryption method bits, object
-// counts, linearization check, JSON structure dump, content-normalization
+// counts, linearization check, JSON structure dump,
 // repair). Plain-std types only; caller maps to DuckDB columns.
 //===--------------------------------------------------------------------===//
 
@@ -386,9 +352,9 @@ DocumentStats InspectDocument(const std::string &pdf_bytes, const std::string &p
 // be empty. Throws on open/write failure.
 std::string WriteJson(const std::string &pdf_bytes, const std::string &password, int json_version = 2);
 
-// Best-effort structural repair: fix dangling references, content-stream
-// normalization, stream recompression. Writes a new file at `output`. Does not
-// attempt OCR or raster rebuilds. Password may be empty.
+// Best-effort structural repair: a new table of objects, and no references to
+// objects that do not exist. Writes a new file at `output`. Does not attempt OCR
+// or raster rebuilds. Password may be empty.
 void Repair(const std::string &input, const std::string &output, const std::string &password);
 
 } // namespace pdf_qpdf

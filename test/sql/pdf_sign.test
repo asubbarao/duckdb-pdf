@@ -124,3 +124,42 @@ SELECT * FROM pdf_sign('__TEST_DIR__/signed_basic.pdf', '__TEST_DIR__/signed_twi
                        'test/data/sign_cert.pem', 'test/data/sign_key.pem', field_name := 'SecondSig');
 ----
 already-signed
+
+# An empty signature field of the name is the one that gets signed, and shows who signed.
+statement ok
+SELECT * FROM pdf_sign('test/data/form.pdf', '__TEST_DIR__/signed_field.pdf', 'test/data/sign_cert.pem',
+                       'test/data/sign_key.pem', field_name := 'signature', signer_name := 'Ada Łuk', reason := 'ok');
+
+query IIII
+SELECT count(*), any_value(field_name), any_value(verified),
+       pdf_text(pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/signed_flat.pdf', MAP {'terms': 'true'}, {flatten: true})) IS NOT NULL
+FROM pdf_objects('__TEST_DIR__/signed_field.pdf', kind := 'signatures');
+----
+1	signature	true	true
+
+statement error
+SELECT * FROM pdf_sign('test/data/form.pdf', '__TEST_DIR__/signed_bad.pdf', 'test/data/sign_cert.pem',
+                       'test/data/sign_key.pem', field_name := 'notes');
+----
+the field 'notes' is not a signature field
+
+# An encrypted document stays encrypted.
+statement ok
+SELECT pdf_rewrite('test/data/hello.pdf', '__TEST_DIR__/sign_locked.pdf', {mode: 'encrypt', password: 'reader'});
+
+statement ok
+SELECT * FROM pdf_sign('__TEST_DIR__/sign_locked.pdf', '__TEST_DIR__/signed_locked.pdf', 'test/data/sign_cert.pem',
+                       'test/data/sign_key.pem', password := 'reader');
+
+query II
+SELECT is_encrypted, (SELECT covers_whole_file AND verified
+                      FROM pdf_objects('__TEST_DIR__/signed_locked.pdf', kind := 'signatures', password := 'reader'))
+FROM pdf_info('__TEST_DIR__/signed_locked.pdf', password := 'reader');
+----
+true	true
+
+statement error
+SELECT * FROM pdf_sign('test/data/hello.pdf', '__TEST_DIR__/signed_bad.pdf', 'test/data/sign_cert.pem',
+                       'test/data/signed_fixture_key.pem');
+----
+the private key does not belong to the certificate

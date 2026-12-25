@@ -10,7 +10,7 @@
 // boundary: plain std types in, plain std types out — no tesseract types, no
 // leptonica types, no duckdb types, no poppler types.
 //
-// The caller (pdf_page_ocr.cpp) owns poppler rendering under PopplerMutex
+// The caller (pdf_page_ocr.cpp) owns poppler rendering under PopplerDocGuard
 // and feeds the resulting ARGB32/RGB24 bitmap here. OCR never shells out to
 // the tesseract CLI; everything is in-process via TessBaseAPI for the default
 // backend.

@@ -7,6 +7,19 @@
 namespace duckdb {
 namespace pdf {
 
+// The modes of a family, or those that take an option.
+static vector<string> ModesWith(const PdfTableFamilyInfo &info, const Identifier *option) {
+	vector<string> modes;
+	for (auto &variant : info.variants) {
+		auto options = variant.second.GetSignature().GetTypedKwargs();
+		if (option && (!options || !options->Find(*option)))
+			continue;
+		if (std::find(modes.begin(), modes.end(), variant.first) == modes.end()) // once for a path, once for a list
+			modes.push_back(variant.first);
+	}
+	return modes;
+}
+
 static unique_ptr<FunctionData> PdfTableFamilyBind(ClientContext &context, TableFunctionBindInput &input,
                                                    vector<LogicalType> &types, vector<Identifier> &names) {
 	CheckNoNullArguments(input);
@@ -39,9 +52,9 @@ static unique_ptr<FunctionData> PdfTableFamilyBind(ClientContext &context, Table
 		auto options = function.GetSignature().GetTypedKwargs();
 		for (auto &parameter : parameters) {
 			if (!options || !options->Find(parameter.first))
-				throw BinderException("%s: option '%s' is not supported for %s '%s'", info.name,
-				                      parameter.first.GetIdentifierName(),
-				                      info.selector.empty() ? "mode" : info.selector, mode);
+				throw BinderException("%s: option '%s' is not supported for %s '%s', only for %s", info.name,
+				                      parameter.first.GetIdentifierName(), info.selector, mode,
+				                      QuotedList(ModesWith(info, &parameter.first)));
 		}
 		function.name = Identifier(info.name);
 		input.table_function = BoundTableFunction(function);
@@ -52,8 +65,14 @@ static unique_ptr<FunctionData> PdfTableFamilyBind(ClientContext &context, Table
 		delegated.multi_file_input = input.multi_file_input;
 		return function.bind(context, delegated, types, names);
 	}
-	throw BinderException("%s: unsupported %s '%s' for input type %s", info.name,
-	                      info.selector.empty() ? "mode" : info.selector, mode, inputs[0].type().ToString());
+	const auto modes = QuotedList(ModesWith(info, nullptr));
+	if (mode.empty()) {
+		throw BinderException("%s: option '%s' is required: %s", info.name, info.selector, modes);
+	}
+	// Words have more columns than the grains and a function of their own.
+	const bool words = info.name == "read_pdf" && (mode == "word" || mode == "words");
+	throw BinderException("%s: unsupported %s '%s'; it must be one of %s%s", info.name, info.selector, mode, modes,
+	                      words ? ". For words, use read_pdf_words" : "");
 }
 
 TableFunction WithFileList(TableFunction function) {
@@ -87,31 +106,34 @@ TableFunction PdfTableFamily::Function(const vector<LogicalType> &arguments) con
 	return function;
 }
 
+// Every pdf scalar works through whole documents, so it stops when the query is cancelled.
+static void MakeInterruptible(ScalarFunction &function) {
+	auto call = function.GetFunctionCallback();
+	function.SetFunctionCallback([call](DataChunk &args, ExpressionState &state, Vector &result) {
+		InterruptScope interrupt(state.GetContext());
+		call(args, state, result);
+	});
+}
+
 // DuckDB 2.0 turns an exception from a scalar that is not marked fallible into an INTERNAL
 // error. Every pdf scalar reads a path or blob that can be bad, so all of them are fallible.
 void PdfRegistry::RegisterFunction(ScalarFunction function) {
-	if (function.GetSignature().GetParameterCount() > 0 &&
-	    function.GetSignature().GetParameter(0).GetType() == LogicalType::VARCHAR &&
-	    function.name.GetIdentifierName().compare(0, 7, "pdf_to_") == 0) {
-		function.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
-	}
 	function.SetFallible();
 	CreateScalarFunctionInfo info(std::move(function));
-	info.functions.ApplyToFunctions([&](ScalarFunction &overload) { AddPdfFunctionDocs(overload, info); });
+	info.functions.ApplyToFunctions([&](ScalarFunction &overload) {
+		MakeInterruptible(overload);
+		AddPdfFunctionDocs(overload, info);
+	});
 	loader.RegisterFunction(std::move(info));
 }
 
 void PdfRegistry::RegisterFunction(ScalarFunctionSet functions) {
-	const bool path_converter = functions.name.GetIdentifierName().compare(0, 7, "pdf_to_") == 0;
-	functions.ApplyToFunctions([path_converter](ScalarFunction &function) {
-		if (path_converter && function.GetSignature().GetParameterCount() > 0 &&
-		    function.GetSignature().GetParameter(0).GetType() == LogicalType::VARCHAR) {
-			function.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
-		}
-	});
 	functions.SetFallible();
 	CreateScalarFunctionInfo info(std::move(functions));
-	info.functions.ApplyToFunctions([&](ScalarFunction &overload) { AddPdfFunctionDocs(overload, info); });
+	info.functions.ApplyToFunctions([&](ScalarFunction &overload) {
+		MakeInterruptible(overload);
+		AddPdfFunctionDocs(overload, info);
+	});
 	loader.RegisterFunction(std::move(info));
 }
 

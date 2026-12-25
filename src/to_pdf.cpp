@@ -488,6 +488,7 @@ static void ConvertWithMacApplication(const pdf_office::Application &app, const 
 #endif
 
 static string ConvertToPdf(const string &input_path, const string &output_path) {
+	PdfOpsCheckInOut("to_pdf", input_path, output_path);
 #ifdef __APPLE__
 	struct stat info;
 	if (stat(input_path.c_str(), &info) != 0)

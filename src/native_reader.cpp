@@ -1,12 +1,14 @@
 // DuckDB's multi-file scan around one per-file decoder.
 #include "native_reader.hpp"
+#include "memory_reservation.hpp"
 #include "pdf_input.hpp"
 
 namespace duckdb {
 namespace pdf {
 
-idx_t PdfScanLanes(ClientContext &context) {
-	return 4 * MaxValue<idx_t>(1, TaskScheduler::GetScheduler(context).NumberOfThreads());
+idx_t PdfScanLanes(ClientContext &context, idx_t file_size) {
+	const idx_t lanes = 4 * MaxValue<idx_t>(1, TaskScheduler::GetScheduler(context).NumberOfThreads());
+	return MinValue<idx_t>(lanes, 1 + file_size / 1024);
 }
 
 struct PdfNativeBindData : public TableFunctionData {
@@ -14,12 +16,14 @@ struct PdfNativeBindData : public TableFunctionData {
 	unique_ptr<FunctionData> decode_bind;
 	vector<LogicalType> types;
 	vector<Identifier> names;
+	bool ignore_errors;
 	PdfNativeBindData(const PdfNativeFunctionInfo &info, unique_ptr<FunctionData> bind, vector<LogicalType> types,
-	                  vector<Identifier> names)
-	    : info(info), decode_bind(std::move(bind)), types(std::move(types)), names(std::move(names)) {
+	                  vector<Identifier> names, bool ignore_errors)
+	    : info(info), decode_bind(std::move(bind)), types(std::move(types)), names(std::move(names)),
+	      ignore_errors(ignore_errors) {
 	}
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<PdfNativeBindData>(info, info.clone_bind(*decode_bind, string()), types, names);
+		return make_uniq<PdfNativeBindData>(info, info.clone_bind(*decode_bind, string()), types, names, ignore_errors);
 	}
 };
 
@@ -32,8 +36,7 @@ struct PdfNativeLocalState : public LocalTableFunctionState {
 class PdfNativeFileReader : public BaseFileReader {
 public:
 	PdfNativeFileReader(ClientContext &context, const OpenFileInfo &file, const PdfNativeBindData &bind)
-	    : BaseFileReader(file), bind(bind), decode_bind(bind.info.clone_bind(*bind.decode_bind, file.path)),
-	      lanes(bind.info.new_local ? PdfScanLanes(context) : 1) {
+	    : BaseFileReader(file), bind(bind), decode_bind(bind.info.clone_bind(*bind.decode_bind, file.path)), lanes(1) {
 		columns = MultiFileColumnDefinition::ColumnsFromNamesAndTypes(bind.names, bind.types);
 		input.context = &context;
 		input.path = file.path;
@@ -41,28 +44,34 @@ public:
 			auto &fs = FileSystem::GetFileSystem(context);
 			handle = fs.OpenFile(file.path, FileFlags::FILE_FLAGS_READ);
 			file_size = fs.GetFileSize(*handle);
+			if (handle->OnDiskFile()) {
+				// Read-ahead can hold hundreds of files, more than a process may have open.
+				handle.reset();
+			}
+			if (bind.info.new_local) {
+				lanes = PdfScanLanes(context, static_cast<idx_t>(MaxValue<int64_t>(0, file_size)));
+			}
 		} catch (...) {
-			// Extraction keeps its existing strict/ignore_errors policy.
+			// Raised by the scan, which may skip the file instead.
 			input.error = std::current_exception();
 			// Do not begin another blocking filesystem request after the caller's
 			// native deadline or interruption has already ended the query.
 			context.BlockingInterruptCheck();
-			// qpdf readers distinguish a missing file from another open failure.
-			// Resolve that on the open-ahead task too, never with a second HEAD
-			// request on the CPU decoding thread after the file is ready.
-			try {
-				input.file_exists = FileSystem::GetFileSystem(context).FileExists(file.path);
-			} catch (...) {
-				// Preserve the original open error when even existence cannot be checked.
-			}
 		}
 	}
 	AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &, LocalTableFunctionState &) override {
 		vector<unique_ptr<AsyncTask>> tasks;
-		auto self = shared_from_this();
+		// The scheduler can destroy a finished task after the query, and even after the database,
+		// which the reader needs to give its memory back. So the task does not own the reader.
+		weak_ptr<BaseFileReader> weak_reader = shared_from_this();
 		const auto charge = io_scheduled.exchange(true) ? 0 : MaxValue<int64_t>(0, file_size);
 		tasks.push_back(make_uniq<CallbackAsyncTask>(
-		    [self, &context]() { self->Cast<PdfNativeFileReader>().LoadInput(context); }, charge));
+		    [weak_reader, &context]() {
+			    if (auto reader = weak_reader.lock()) {
+				    reader->Cast<PdfNativeFileReader>().LoadInput(context);
+			    }
+		    },
+		    charge));
 		return AsyncResult::FromTasks(std::move(tasks), TaskSchedulerType::ASYNC);
 	}
 	bool TryInitializeScan(ClientContext &, GlobalTableFunctionState &, LocalTableFunctionState &local_p) override {
@@ -86,6 +95,7 @@ public:
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &, LocalTableFunctionState &local_p,
 	                 DataChunk &output) override {
 		context.BlockingInterruptCheck();
+		InterruptScope interrupt(context);
 		auto &local = local_p.Cast<PdfNativeLocalState>();
 		// The synchronous path (async_threads=0 or read_ahead_depth=0) uses the
 		// same read operation. Read-ahead has already completed it before Scan.
@@ -108,8 +118,16 @@ public:
 				}
 				vector<idx_t> no_projection;
 				TableFunctionInitInput init(decode_bind.get(), std::move(decode_columns), no_projection, nullptr);
-				decode_global = bind.info.decode.init_global ? bind.info.decode.init_global(context, init)
-				                                             : make_uniq<GlobalTableFunctionState>();
+				try {
+					decode_global = bind.info.decode.init_global(context, init);
+				} catch (const std::exception &) {
+					context.BlockingInterruptCheck();
+					if (!bind.ignore_errors) {
+						throw;
+					}
+					skipped = true;
+					decode_global = make_uniq<GlobalTableFunctionState>();
+				}
 				lanes = MinValue<idx_t>(lanes, decode_global->MaxThreads());
 			}
 		}
@@ -126,7 +144,9 @@ public:
 		}
 		local.chunk.Reset();
 		TableFunctionInput decode(decode_bind.get(), local.decode_local.get(), decode_global.get());
-		bind.info.decode.function(context, decode, local.chunk);
+		if (!skipped) {
+			bind.info.decode.function(context, decode, local.chunk);
+		}
 		if (bind.info.decode.projection_pushdown) {
 			output.Reference(local.chunk);
 		} else {
@@ -146,10 +166,15 @@ private:
 			return;
 		}
 		if (!input.error) {
+			// Not an error of the file, so ignore_errors does not skip it.
+			input_memory.Reserve(context, static_cast<idx_t>(MaxValue<int64_t>(0, file_size)));
 			try {
 				if (bind.info.decode.name == "read_pdf" && file_size > NumericLimits<int32_t>::Maximum()) {
 					throw IOException("read_pdf: '%s' is too large (%lld bytes; max ~2 GiB)", input.path,
 					                  (long long)file_size);
+				}
+				if (!handle) {
+					handle = FileSystem::GetFileSystem(context).OpenFile(input.path, FileFlags::FILE_FLAGS_READ);
 				}
 				ReadPdfHandleBytes(context, *handle, input.path, file_size, input.bytes);
 			} catch (...) {
@@ -163,6 +188,7 @@ private:
 	const PdfNativeBindData &bind;
 	unique_ptr<FunctionData> decode_bind;
 	PdfNativeInput input;
+	MemoryReservation input_memory; // for input.bytes
 	unique_ptr<FileHandle> handle;
 	int64_t file_size = 0;
 	std::mutex input_mutex;
@@ -170,6 +196,7 @@ private:
 	std::atomic<bool> io_scheduled {false};
 	std::mutex init_mutex;
 	unique_ptr<GlobalTableFunctionState> decode_global;
+	bool skipped = false;     // the file could not be opened and ignore_errors is set
 	std::atomic<idx_t> lanes; // lowered once the file is open and its page count is known
 	std::atomic<idx_t> claimed {0};
 };
@@ -177,14 +204,15 @@ private:
 class PdfNativeMultiFileInfo : public MultiFileReaderInterface {
 public:
 	PdfNativeMultiFileInfo(const PdfNativeFunctionInfo &info, unique_ptr<FunctionData> bind, vector<LogicalType> types,
-	                       vector<Identifier> names)
-	    : info(info), decode_bind(std::move(bind)), types(std::move(types)), names(std::move(names)) {
+	                       vector<Identifier> names, bool ignore_errors)
+	    : info(info), decode_bind(std::move(bind)), types(std::move(types)), names(std::move(names)),
+	      ignore_errors(ignore_errors) {
 	}
 	static unique_ptr<MultiFileReaderInterface> CreateInterface(ClientContext &) {
 		throw InternalException("PDF multi-file binding requires its extraction descriptor");
 	}
 	unique_ptr<MultiFileReaderInterface> Copy() override {
-		return make_uniq<PdfNativeMultiFileInfo>(info, nullptr, types, names);
+		return make_uniq<PdfNativeMultiFileInfo>(info, nullptr, types, names, ignore_errors);
 	}
 	unique_ptr<BaseFileReaderOptions> InitializeOptions(ClientContext &, optional_ptr<TableFunctionInfo>) override {
 		return make_uniq<BaseFileReaderOptions>();
@@ -198,7 +226,7 @@ public:
 		return true;
 	}
 	unique_ptr<TableFunctionData> InitializeBindData(MultiFileBindData &, unique_ptr<BaseFileReaderOptions>) override {
-		return make_uniq<PdfNativeBindData>(info, std::move(decode_bind), types, names);
+		return make_uniq<PdfNativeBindData>(info, std::move(decode_bind), types, names, ignore_errors);
 	}
 	void BindReader(ClientContext &, vector<LogicalType> &return_types, vector<Identifier> &return_names,
 	                MultiFileBindData &) override {
@@ -233,6 +261,7 @@ private:
 	unique_ptr<FunctionData> decode_bind;
 	vector<LogicalType> types;
 	vector<Identifier> names;
+	bool ignore_errors;
 };
 
 TableFunction MakeNativePdfReader(shared_ptr<PdfNativeFunctionInfo> info) {
@@ -246,10 +275,11 @@ TableFunction MakeNativePdfReader(shared_ptr<PdfNativeFunctionInfo> info) {
 		auto &info = input.info->Cast<PdfNativeFunctionInfo>();
 		auto decode_bind = info.decode.bind(context, input, types, names);
 		vector<OpenFileInfo> paths;
-		for (auto &path : info.files(*decode_bind)) {
-			paths.emplace_back(path);
+		for (auto &path : info.take_files(*decode_bind)) {
+			paths.emplace_back(std::move(path));
 		}
-		auto multi_file_interface = make_uniq<PdfNativeMultiFileInfo>(info, std::move(decode_bind), types, names);
+		auto multi_file_interface =
+		    make_uniq<PdfNativeMultiFileInfo>(info, std::move(decode_bind), types, names, IgnoresErrors(input));
 		MultiFileOptions options;
 		options.auto_detect_hive_partitioning = false;
 		return MultiFileFunction<PdfNativeMultiFileInfo>::MultiFileBindInternal(
