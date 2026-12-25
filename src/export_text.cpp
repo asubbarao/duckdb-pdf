@@ -6,13 +6,18 @@
 namespace duckdb {
 namespace pdf {
 
-string DocToText(const PdfDocument &doc, const string &layout_str) {
+// The end, exclusive and 0-based, of the pages that were asked for.
+static int EndPage(const PdfDocument &doc, const PdfOptions &opt) {
+	return opt.last_page < 0 ? doc->pages() : MinValue<int>(opt.last_page, doc->pages());
+}
+
+string DocToText(const PdfDocument &doc, const PdfOptions &opt) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
-	const bool auto_layout = LayoutIsAuto(layout_str);
-	auto layout = LayoutFromString(layout_str, false, "pdf_text");
+	const bool auto_layout = LayoutIsAuto(opt.layout);
+	auto layout = LayoutFromString(opt.layout, false, opt.function);
 	string out;
-	int n = doc->pages();
-	for (int p = 0; p < n; p++) {
+	const int end = EndPage(doc, opt);
+	for (int p = opt.first_page - 1; p < end; p++) {
 		auto page = doc.Page(p);
 		if (!page) {
 			continue;
@@ -64,18 +69,18 @@ string FmtCoord(double v) {
 	return string(buf);
 }
 
-string DocToXml(const PdfDocument &doc) {
+string DocToXml(const PdfDocument &doc, const PdfOptions &opt) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
 	string out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<pdf2xml>\n";
-	int n = doc->pages();
-	for (int p = 0; p < n; p++) {
+	const int end = EndPage(doc, opt);
+	for (int p = opt.first_page - 1; p < end; p++) {
 		auto page = doc.Page(p);
 		if (!page) {
 			continue;
 		}
-		auto rect = page->page_rect();
-		out += "  <page number=\"" + std::to_string(p + 1) + "\" width=\"" + FmtCoord(rect.width()) + "\" height=\"" +
-		       FmtCoord(rect.height()) + "\">\n";
+		auto size = PageDisplayDimensions(*page);
+		out += "  <page number=\"" + std::to_string(p + 1) + "\" width=\"" + FmtCoord(size.first) + "\" height=\"" +
+		       FmtCoord(size.second) + "\">\n";
 		for (auto &b : MergeSpacelessBoxes(page.Words())) {
 			out += "    <word xMin=\"" + FmtCoord(b.x0) + "\" yMin=\"" + FmtCoord(b.y0) + "\" xMax=\"" +
 			       FmtCoord(b.x1) + "\" yMax=\"" + FmtCoord(b.y1) + "\">";
@@ -88,20 +93,20 @@ string DocToXml(const PdfDocument &doc) {
 	return out;
 }
 
-string DocToHtml(const PdfDocument &doc) {
+string DocToHtml(const PdfDocument &doc, const PdfOptions &opt) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
 	string out = "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\"/>\n"
 	             "<style>.page{position:relative;border:1px solid #ccc;margin:8px auto;}"
 	             ".page span{position:absolute;white-space:pre;}</style>\n</head>\n<body>\n";
-	int n = doc->pages();
-	for (int p = 0; p < n; p++) {
+	const int end = EndPage(doc, opt);
+	for (int p = opt.first_page - 1; p < end; p++) {
 		auto page = doc.Page(p);
 		if (!page) {
 			continue;
 		}
-		auto rect = page->page_rect();
-		out += "<div class=\"page\" id=\"page" + std::to_string(p + 1) + "\" style=\"width:" + FmtCoord(rect.width()) +
-		       "px;height:" + FmtCoord(rect.height()) + "px;\">\n";
+		auto size = PageDisplayDimensions(*page);
+		out += "<div class=\"page\" id=\"page" + std::to_string(p + 1) + "\" style=\"width:" + FmtCoord(size.first) +
+		       "px;height:" + FmtCoord(size.second) + "px;\">\n";
 		for (auto &b : MergeSpacelessBoxes(page.Words())) {
 			double fs = b.has_font ? b.font_size : (b.y1 - b.y0 > 0 ? b.y1 - b.y0 : 10.0);
 			out += "<span style=\"left:" + FmtCoord(b.x0) + "px;top:" + FmtCoord(b.y0) +

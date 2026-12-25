@@ -6,9 +6,9 @@
 namespace duckdb {
 namespace pdf {
 
-string DocToSvg(poppler::document &doc, int32_t page_no, int32_t dpi);
-
-string DocToPng(poppler::document &doc, int32_t page_no, int32_t dpi);
+// One page, counted from 1, as PNG bytes or as an SVG that embeds them. Throws for a page,
+// resolution or format that does not exist.
+string RenderPage(poppler::document &doc, int32_t page_no, int32_t dpi, const string &format);
 
 } // namespace pdf
 } // namespace duckdb
