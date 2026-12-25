@@ -740,6 +740,9 @@ std::vector<Word> PageReader::Words(int page_index) {
 					known = styles.emplace(font, StyleOf(*font)).first;
 				}
 				word.style = known->second;
+				// The letters of Chinese, Japanese and Korean have one width in every font.
+				const Unicode character = *source.getChar(letter);
+				word.style.monospaced = word.style.monospaced && !(character >= 0x2E80 && character < 0xE000);
 			}
 		}
 		words.push_back(std::move(word));
