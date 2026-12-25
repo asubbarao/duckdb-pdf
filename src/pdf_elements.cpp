@@ -787,6 +787,8 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 			box.x1 = b.upright.x1;
 			box.y1 = b.upright.y1;
 			box.space_drawn_after = true; // Tesseract splits words at spaces only
+			box.right_to_left = b.right_to_left;
+			box.turned_run = b.turned_run;
 			ElemWord w(std::move(box));
 			w.on_page = {b.x0, b.y0, b.x1, b.y1};
 			w.size_signal = b.upright.y1 - b.upright.y0;
