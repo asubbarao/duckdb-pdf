@@ -1,4 +1,4 @@
--- Digest a long document: its contents, section by section (COOKBOOK.md recipe 10).
+-- Digest a long document: its contents, section by section (COOKBOOK.md, "The contents of a long document").
 -- Change the path (or URL); the document needs bookmarks. No bookmarks -> no rows: anchor on the
 -- headings of read_pdf(..., grain := 'element') instead.
 -- Result: one row per bookmark in document order:

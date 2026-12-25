@@ -1,166 +1,260 @@
 # duckdb-pdf
 
-**Everything PDF, in SQL.** A DuckDB community extension (`pdf`) that turns PDFs into tables and tables into PDFs: read text at every grain (page, line, word, layout element, retrieval chunk), inspect metadata / outlines / attachments / form fields / annotations / revisions / digital signatures, and do the everyday document operations people open Adobe Acrobat for — merge, split, rotate, compress, encrypt, decrypt, extract pages, write new PDFs. Built on [Poppler](https://poppler.freedesktop.org/) (parsing/rendering), [Tesseract](https://github.com/tesseract-ocr/tesseract) (OCR for scanned documents; on macOS, Apple Vision is a second OCR engine and also reads barcodes and QR codes), [qpdf](https://qpdf.sourceforge.io/) (document surgery), and [libharu](https://github.com/libharu/libharu) (native PDF writing) — in the DuckDB process. Office conversion through `to_pdf` uses installed Microsoft or Apple apps on macOS, with LibreOffice as a fallback.
+A DuckDB extension that reads, searches, checks, changes and writes PDF files in SQL.
+Scanned pages are read through OCR. Everything runs inside the DuckDB process and on your
+machine.
 
-The API is **22 functions**, listed below. Two deprecated aliases,
-`read_pdf_elements` and `pdf_to_text`, remain until callers have moved.
-Other retired names are removed. The community registry and released binaries
-may lag this source tree.
+- [Quick start](#quick-start): install, read, search, get a table out, write.
+- [Functions](#functions): the list.
+- [Cookbook](COOKBOOK.md): longer recipes, such as search indexes, redaction and scans.
+
+## Quick start
+
+Install the extension and load it:
 
 ```sql
 INSTALL pdf FROM community;
 LOAD pdf;
-
-SELECT filename, page, text FROM read_pdf('docs/*.pdf');
-SELECT * FROM read_pdf('report.pdf', grain := 'table');
-SELECT * FROM pdf_objects('report.pdf', kind := 'outline');
-SELECT pdf_text('report.pdf', {format: 'markdown'});
-SELECT pdf_render('report.pdf', 1, {format: 'png', dpi: 150});
-SELECT page, png FROM pdf_render('report.pdf', first_page := 1, last_page := 2);
 ```
 
-See [COOKBOOK.md](COOKBOOK.md) for complete task recipes.
+This page describes the source in this repository. The published build can be older; see
+[Building](#building) for the newest one.
 
-## Public API
+Make a small PDF to try things on. This writes the result of a query as a table:
 
-Selectors on table functions are constant named arguments, resolved at bind time.
-They select a typed schema before planning. Unknown selectors and options that do
-not apply to the selected mode fail rather than being silently ignored.
-Scalar options are dynamically shaped STRUCTs: the binder checks recognized field
-names and field types, and execution checks which fields apply to the mode.
+```sql
+COPY (SELECT * FROM (VALUES (1, 'Tea', 4.50), (2, 'Coffee', 7.25), (3, 'Sugar', 1.20)) AS t(id, item, price))
+TO 'orders.pdf' (FORMAT pdf, LAYOUT 'table');
+```
 
-| Name | Form | Purpose |
+**Read** it. You get one row per page:
+
+```sql
+SELECT filename, page, text FROM read_pdf('orders.pdf');
+```
+
+**Search** all PDFs in a folder. With `grain := 'line'` you get one row per line:
+
+```sql
+SELECT filename, page, text
+FROM read_pdf('*.pdf', grain := 'line')
+WHERE text ILIKE '%coffee%';
+```
+
+```text
+┌────────────┬──────┬───────────────┐
+│  filename  │ page │     text      │
+├────────────┼──────┼───────────────┤
+│ orders.pdf │ 1    │ 2 Coffee 7.25 │
+└────────────┴──────┴───────────────┘
+```
+
+**Get a table out.** With `grain := 'table'` you get one row per table row, and the cells
+as a list of text. Row 0 is the first row of the table, here its column names:
+
+```sql
+SELECT cells[1]::INTEGER AS id, cells[2] AS item, cells[3]::DECIMAL(9, 2) AS price
+FROM read_pdf('orders.pdf', grain := 'table')
+WHERE row_index > 0;
+```
+
+```text
+┌────┬────────┬───────┐
+│ id │  item  │ price │
+├────┼────────┼───────┤
+│ 1  │ Tea    │ 4.50  │
+│ 2  │ Coffee │ 7.25  │
+│ 3  │ Sugar  │ 1.20  │
+└────┴────────┴───────┘
+```
+
+**Convert or change** a file. Functions that write a file return its path:
+
+```sql
+SELECT pdf_text('orders.pdf', {format: 'markdown'});
+SELECT pdf_merge(['orders.pdf', 'orders.pdf'], 'twice.pdf');
+SELECT pdf_stamp('twice.pdf', 'draft.pdf', {mode: 'watermark', text: 'DRAFT'});
+```
+
+DuckDB can tell you about every function, with an example:
+
+```sql
+SELECT function_name, parameters, description, examples
+FROM duckdb_functions()
+WHERE function_name = 'read_pdf';
+```
+
+## Functions
+
+| Name | Used in | What it does |
 |---|---|---|
-| `read_pdf` | Table | Page, line, element, table or chunk grain. |
-| `read_pdf_words` | Table | Positioned words and OCR provenance. |
-| `pdf_info` | Table | Basic metadata/permissions or detailed qpdf statistics. |
-| `pdf_objects` | Table | Eleven kinds of typed document objects. |
-| `pdf_check` | Table | What breaks PDF/A, one row per broken requirement. |
-| `pdf_text` | Scalar | Text, Markdown, HTML, XML or qpdf JSON. |
-| `pdf_render` | Scalar and table | One encoded page, streamed pages, or page-image export. |
-| `pdf_merge` | Scalar | Concatenate documents in list order. |
-| `pdf_pages` | Scalar | Extract/reorder pages or rotate a document. |
-| `pdf_split` | Table | Split by page or blank separator. |
-| `pdf_stamp` | Scalar | Watermark or Bates numbering. |
-| `pdf_fill_form` | Scalar | Fill form fields, and optionally flatten them. |
-| `pdf_rewrite` | Scalar | Compress, repair, encrypt or decrypt. |
-| `pdf_redact` | Table | Redaction with constant boxes and named options: removes the text, or makes the page a picture. |
-| `pdf_redact_lateral` | In-out table | Raster redaction with per-row inputs. |
-| `pdf_sign` | Table | Apply a detached CMS signature. |
-| `write_pdf` | Scalar | Native text-to-PDF writer. |
-| `to_pdf` | Scalar | Office conversion through installed desktop apps or LibreOffice. |
-| `ocr_image` | Scalar and table | Image OCR as text or a row with confidence. |
-| `image_barcodes` | Scalar | Barcodes and QR codes in an image, through Apple Vision (macOS). |
-| `pdf_ocr` | Table | Persist searchable OCR layers. |
-| `poppler_version` | Scalar | Linked Poppler version. |
+| **Read** | | |
+| `read_pdf` | `FROM` | Pages, lines, elements, chunks or tables. |
+| `read_pdf_words` | `FROM` | Words with their boxes and fonts. |
+| `pdf_text` | `SELECT` | A whole file as text, Markdown, HTML, XML or JSON. |
+| `pdf_render` | both | Pictures of pages, as PNG or SVG. |
+| **Look inside** | | |
+| `pdf_info` | `FROM` | Title, dates, page count, encryption, permissions. |
+| `pdf_objects` | `FROM` | Bookmarks, tags, fonts, form fields, links, attachments, pictures, signatures and more. |
+| `pdf_check` | `FROM` | What breaks the archive format PDF/A. |
+| **Change** | | |
+| `pdf_merge` | `SELECT` | Join files. |
+| `pdf_pages` | `SELECT` | Take pages out, reorder or rotate them. |
+| `pdf_split` | `FROM` | One file per page, or per document in a scanned batch. |
+| `pdf_stamp` | `SELECT` | Watermark or page numbers. |
+| `pdf_fill_form` | `SELECT` | Fill in a form. |
+| `pdf_rewrite` | `SELECT` | Compress, repair, encrypt or decrypt. |
+| `pdf_redact`, `pdf_redact_lateral` | `FROM` | Remove what is under a box. |
+| `pdf_sign` | `FROM` | Sign with a certificate. |
+| **Write** | | |
+| `COPY ... (FORMAT pdf)` | | A query result as a PDF. |
+| `write_pdf` | `SELECT` | Text as a PDF. |
+| `to_pdf` | `SELECT` | An Office document as a PDF. |
+| **OCR** | | |
+| `ocr_image` | both | Text in a picture. |
+| `pdf_ocr` | `FROM` | A copy of a scan that can be searched. |
+| `image_barcodes` | `SELECT` | Barcodes and QR codes in a picture (macOS). |
+| `poppler_version` | `SELECT` | The version of the library that reads PDFs. |
 
-`COPY ... TO ... (FORMAT pdf)` remains available in addition to these names; with
-`LAYOUT 'table'` it writes a query result as a typeset table.
+`read_pdf_elements` and `pdf_to_text` are [old names](#migration).
 
-## Reading
+## Files
 
-`read_pdf(files, grain := 'page', ...)` accepts a path, a glob or a list of them, through
-DuckDB filesystems and secrets, as every function here that takes `files` does. The default page schema and `first_page`/`last_page`
-contract remain intact. Existing grain-specific column names are preserved;
-this consolidation does not silently rename `file` to `filename` or
-`page_number` to `page`.
+`files` is a path, a glob or a list of them. Paths go through DuckDB, so `https://` and
+`s3://` work with the `httpfs` extension and your secrets.
 
-| Selection | Columns |
-|---|---|
-| `page` | `filename` VARCHAR, `page` INTEGER, `page_count` INTEGER, `text` VARCHAR, `width` DOUBLE, `height` DOUBLE, `has_text_layer` BOOLEAN, `used_ocr` BOOLEAN, `ocr_confidence` DOUBLE, `label` VARCHAR, `ocr_dpi_used` INTEGER, `layer_agreement` DOUBLE |
-| `line` | `filename` VARCHAR, `page` INTEGER, `line` INTEGER, `text` VARCHAR, `label` VARCHAR |
-| `element` | `file` VARCHAR, `page_number` INTEGER, `element_idx` INTEGER, `element_type` VARCHAR, `text` VARCHAR, `font_size` DOUBLE, `bbox_x0` DOUBLE, `bbox_y0` DOUBLE, `bbox_x1` DOUBLE, `bbox_y1` DOUBLE, `font_name` VARCHAR |
-| `table` | `filename` VARCHAR, `page` INTEGER, `table_index` INTEGER, `row_index` INTEGER, `cells` VARCHAR[] |
-| `chunk` | `file` VARCHAR, `chunk_idx` INTEGER, `text` VARCHAR, `page_start` INTEGER, `page_end` INTEGER, `n_chars` INTEGER, `heading` VARCHAR |
-| `words` | `filename` VARCHAR, `page` INTEGER, `word` VARCHAR, `x0` DOUBLE, `y0` DOUBLE, `x1` DOUBLE, `y1` DOUBLE, `font_name` VARCHAR, `font_size` DOUBLE, `source` VARCHAR, `confidence` DOUBLE, `line` INTEGER, `column_index` INTEGER, `page_width` DOUBLE, `page_height` DOUBLE, `label` VARCHAR |
+```sql
+SELECT count(*) FROM read_pdf('docs/*.pdf');
+SELECT count(*) FROM read_pdf(['a.pdf', 'b.pdf'], ignore_errors := true);
+SELECT title FROM pdf_info('locked.pdf', password := 'secret');
+```
 
-The `words` row above belongs to the separate `read_pdf_words(files, ...)`
-function. Its boxes use displayed-page points with a top-left origin; its
-`line` and `column_index` fields group words geometrically. `label` is a
-printed page label, which can be NULL.
-
-### Reading order with `layout := 'auto'`
-
-The default layout reads a page the way a person does, from its geometry:
-
-- **Columns.** It finds the whitespace gutters a page actually has, assigns each
-  word a `column_index`, and reads each column top to bottom before the next.
-  A line that spans the gutter, such as a title, is one line and divides the
-  columns above it from those below.
-- **Full-width figures and captions.** Figure labels and captions that cross
-  the gutter do not turn a two-column page into one. When 20–50% of the
-  page's words sit on lines crossing a candidate gutter, it still splits there
-  if both sides look like reading columns: similar width (narrower ≥ 0.8 of
-  wider), dense lines on both sides (median ≥ 5 words per line), both sides
-  filled (the side with fewer lines has at least half the other's), and words
-  rather than figures on both sides (at least half of each side's words are
-  alphabetic). Tables with a narrow name column and a wide description column,
-  and loss-run style tables of policy numbers, dates and amounts, stay one
-  column, so each row reads across.
-- **Rotated text.** Words set sideways, such as arXiv's vertical margin stamp
-  or a rotated axis title, form their own lines. They are read in the direction
-  the text runs and come after the page's upright text, so they never merge
-  with the lines beside them.
-
-Ordering a rotated line's words by `x0` does not give its reading order. Use
-`read_pdf(..., grain := 'line')` for the text of such lines.
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `password` | VARCHAR | — | Password for encrypted files. |
-| `first_page` / `last_page` | INTEGER | full document | 1-based inclusive page range. |
-| `layout` | VARCHAR | `'auto'` | page/line grains only: geometry-based `'auto'`, or Poppler `'reading'`, `'physical'` (column-preserving), or `'raw'` (content-stream order). |
-| `parse_tables` | BOOLEAN | false | On `read_pdf`, select physical layout. Accepted for compatibility but ignored by other readers. Use `read_pdf(..., grain := 'table')` for table cells. |
-| `force` | BOOLEAN | false | table grain only: return whitespace grids that fail its confidence gate. |
-| `ocr` | BOOLEAN | false | Force OCR on every page, even pages with a text layer. |
-| `auto_ocr` | BOOLEAN | true | OCR pages that have no extractable text layer. |
-| `ocr_language` | VARCHAR | `'eng'` | Tesseract model or `+`-separated model combination, such as `'eng+fra'`; all selected models must exist in the resolved model directory. |
-| `ocr_dpi` | INTEGER or INTEGER[] | 300 | Render DPI for the OCR raster (1–2400). A list of 1–5 resolutions runs OCR at each and keeps the highest-confidence result; ties keep the first. `ocr_retry` is skipped when a list is supplied. |
-| `ocr_verify_layer` | BOOLEAN | false | Also OCR text layers with at least 10 alphanumeric tokens of 3 or more characters; replace the layer when its token agreement with OCR is below `ocr_layer_agreement`. |
-| `ocr_layer_agreement` | DOUBLE | 0.5 | Minimum share of layer tokens (lower-case alphanumeric tokens of at least 3 characters) that must also occur in OCR to retain the layer; range 0–1. |
-| `ocr_psm` / `ocr_oem` | INTEGER | 3 / 3 | Page segmentation mode (automatic) / OCR engine mode (default). |
-| `ocr_smooth` | DOUBLE | 0 | Before thresholding, smooth halftone screens with a block convolution. Units are tenths of a block-convolution radius pixel at 300 DPI (10 = 1 px radius at 300 DPI); scales with DPI and must be 0–50. Radius rounds to the nearest pixel, so the smallest effective value is 1500 / DPI (5 at 300 DPI, about 20.83 at 72 DPI). Only applies when preprocessing is enabled. |
-| `ocr_backend` | VARCHAR | `'tesseract'` | `'tesseract'`, `'vision'` (Apple Vision, macOS only; see [OCR](#ocr)) or `'external'`; external requires a plugin. Persisted `pdf_ocr` requires Tesseract. |
-| `ocr_plugin` | VARCHAR | — | External OCR shared library implementing the C ABI in `src/include/ocr_ops.hpp`. |
-| `ocr_endpoint` | VARCHAR | — | Reserved; does not send HTTP requests. |
-| `ocr_preprocess` | BOOLEAN | true | Run the Leptonica preprocessing pipeline (grayscale → deskew → clear the paper between the letters) on the rendered page before OCR. |
-| `ocr_retry` | BOOLEAN | true | Re-render low-confidence pages (mean confidence < 55) at 2× DPI when the render was below 400 DPI, keeping whichever pass scores higher. |
-| `tessdata_dir` | VARCHAR | auto-detected | Explicit Tesseract model directory (see [OCR](#ocr)). |
-| `ocr_vars` | MAP(VARCHAR, VARCHAR) | — | Tess `SetVariable` key/values for this OCR call (same surface as CLI `-c name=value`). Tesseract `classify` and `textord` parameters can be process-global; those calls are serialized and prior values restored before returning. |
-| `ocr_config` | VARCHAR | — | Path or tessdata config name. Settings apply for one OCR call, before `ocr_vars`. |
-| `ignore_errors` | BOOLEAN | false | page grain, basic census, outline and structure kinds: skip files that fail their reader's guarded load/extraction stage. |
-
-Element and chunk grains accept the OCR options above, plus `password`, `first_page`, and `last_page` (chunk grain also has `chunk_size` / `overlap`).
-
-An argument or option that is NULL is an error; leave the option out for its default.
-The arguments of a table function are constants, so files that a query finds go through
-a variable:
+- **Files that cannot be read.** A damaged, locked or missing file is an error. With
+  `ignore_errors := true` it is skipped. `read_pdf`, `read_pdf_words`, `pdf_info`,
+  `pdf_objects` and the table form of `pdf_render` take it. `pdf_check` does not, because
+  no rows from it means no findings.
+- **Encrypted files.** Every function that reads a PDF takes `password`, except `pdf_redact_lateral`.
+- **Order.** Rows come in the order of the list, a glob is sorted by name, and each file is
+  read from its first page to its last. Use `ORDER BY` when a query groups, joins or aggregates.
+- **Files that a query finds.** The arguments of a table function are constants. Put the
+  list in a variable:
 
 ```sql
 SET VARIABLE papers = (SELECT list(file) FROM glob('docs/*.pdf') WHERE NOT contains(file, 'draft'));
 SELECT filename, page, text FROM read_pdf(getvariable('papers'));
 ```
 
-Every grain reads pages without a text layer through OCR by default; `auto_ocr := false`
-reads only the text layer.
-`chunk_size` (default 1200) and `overlap` (default 150) are byte budgets;
-`n_chars` counts UTF-8 codepoints. Table extraction combines ruling-line and
-word-spacing heuristics; `force` bypasses its whitespace-table confidence gate.
-Element types are heading, paragraph, list_item and other.
+Options are named arguments (`grain := 'line'`) in functions used in `FROM`, and fields of
+a STRUCT (`{format: 'html'}`) in functions used in `SELECT`. An unknown option, or one that
+does not belong to the chosen grain, kind, format or mode, is an error. NULL as an option of
+a table function is an error too; leave the option out. In a scalar function a NULL argument
+or option gives NULL, except that `ocr_image` takes its default for a NULL option.
 
-The DuckDB 2.0 native multi-file scan opens and reads files through async
-read-ahead, then decodes on query workers. Every text grain reads the pages of
-one file on all threads and returns them in document order. Projection on the
-page and word readers and the basic census skips unnecessary work. `async_threads = 0` or
-`read_ahead_depth = 0` selects synchronous reading. Interrupted reads check the
-native deadline between bounded byte reads; an in-flight HTTP request follows
-its transport timeout and retries. Windows serializes Poppler critical sections.
+## Reading text
 
-## Inspection
+### `read_pdf(files, grain := 'page', ...)`
 
-`pdf_info(files, detail := 'basic', password := '', ignore_errors := false)`
-returns the 33-column census. Missing metadata is NULL, and basic projection
-only inspects requested fields:
+| `grain` | One row per | Columns |
+|---|---|---|
+| `page` | page | `filename` VARCHAR, `page` INTEGER, `page_count` INTEGER, `text` VARCHAR, `width` DOUBLE, `height` DOUBLE, `has_text_layer` BOOLEAN, `used_ocr` BOOLEAN, `ocr_confidence` DOUBLE, `label` VARCHAR, `ocr_dpi_used` INTEGER, `layer_agreement` DOUBLE |
+| `line` | line | `filename` VARCHAR, `page` INTEGER, `line` INTEGER, `text` VARCHAR, `label` VARCHAR |
+| `element` | heading, paragraph or list item | `file` VARCHAR, `page_number` INTEGER, `element_idx` INTEGER, `element_type` VARCHAR, `text` VARCHAR, `font_size` DOUBLE, `bbox_x0` DOUBLE, `bbox_y0` DOUBLE, `bbox_x1` DOUBLE, `bbox_y1` DOUBLE, `font_name` VARCHAR |
+| `chunk` | piece of text | `file` VARCHAR, `chunk_idx` INTEGER, `text` VARCHAR, `page_start` INTEGER, `page_end` INTEGER, `n_chars` INTEGER, `heading` VARCHAR |
+| `table` | table row | `filename` VARCHAR, `page` INTEGER, `table_index` INTEGER, `row_index` INTEGER, `cells` VARCHAR[] |
+
+- `text` of a page has its lines in reading order. `has_text_layer` says that the page holds
+  text, `used_ocr` that the text comes from OCR, `ocr_confidence` is 0 to 100.
+- `width` and `height` are the size of the page as displayed, in points (1/72 inch).
+- `label` is the page number that a viewer shows, such as `iv`, or NULL.
+- `element_type` is `heading`, `paragraph`, `list_item` or `other`. Its box is in points from the top left corner
+  of the page.
+- `table_index` counts from 0 through the whole file and `row_index` from 0 in each table.
+  Tables are found by their lines or by the space between columns. Merged cells, and tables
+  that have neither, are not reliable.
+- A chunk is a piece of text for search or a language model. It keeps paragraphs together,
+  carries the `heading` above it and repeats the end of the chunk before it. `chunk_size`
+  and `overlap` count bytes, `n_chars` counts characters.
+
+### `read_pdf_words(files, ...)`
+
+One row per word: `filename`, `page`, `word`, `x0`, `y0`, `x1`, `y1`, `font_name`,
+`font_size`, `source` (`text` or `ocr`), `confidence` (OCR only), `line`, `column_index`,
+`page_width`, `page_height`, `label`. Boxes are in points from the **top left** corner of the
+page as displayed. `line` numbers the lines of a page in reading order.
+
+### Options
+
+| Option | Default | For | Meaning |
+|---|---|---|---|
+| `first_page`, `last_page` | all | all | Pages to read, from 1. Pages after the last one give no rows. |
+| `password` | | all | Opens an encrypted file. |
+| `ignore_errors` | false | all | Skip files that cannot be read. |
+| `layout` | `'auto'` | page, line | `'auto'` finds the reading order. `'physical'` keeps columns side by side with spaces, `'reading'` is Poppler's own order, `'raw'` the order in the file. |
+| `chunk_size`, `overlap` | 1200, 150 | chunk | Size of a chunk and of the repeated part, in bytes. `overlap` has to be smaller than `chunk_size`. |
+| `force` | false | table | Also return tables without lines that look doubtful. |
+| `auto_ocr` | true | all | Read pages without a text layer through OCR. |
+| `ocr` | false | all | Read every page through OCR. |
+
+The [OCR options](#ocr) work with every grain and with `read_pdf_words`. `parse_tables` is an old
+option of the page grain: it selects `layout := 'physical'`, and the others ignore it.
+
+### Reading order
+
+`layout := 'auto'` finds the columns of a page and reads each from top to bottom. A line across
+the columns, such as a title, divides them. A figure or caption across two columns does not join
+them. A table with a narrow first column stays one column, so that its rows read across. Text
+that is set sideways comes after the upright text of the page, as lines of its own; use
+`grain := 'line'` for it, because the order of its words is not the order of their `x0`.
+
+### `pdf_text(input [, options])`
+
+Returns a whole file as one VARCHAR. `input` is a path or a BLOB.
+
+```sql
+SELECT pdf_text('document.pdf');
+SELECT pdf_text('document.pdf', {format: 'markdown', first_page: 1, last_page: 2});
+SELECT pdf_text(content, {layout: 'physical'}) FROM read_blob('document.pdf');
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `format` | `'text'` | `'text'`, `'markdown'`, `'html'`, `'xml'` (words with boxes) or `'json'` (the objects of the file, by qpdf). |
+| `first_page`, `last_page` | all | Not for `'json'`. |
+| `layout` | `'auto'` | Only for `'text'`; the values are those of `read_pdf`. |
+| `auto_ocr` | true | Only for `'markdown'`: read pages without a text layer through OCR. |
+| `password` | | Opens an encrypted file. |
+
+Only Markdown reads scans. The other formats return no text for them; use `read_pdf`.
+
+Markdown is GitHub-flavored: headings, paragraphs, bold, italic, lists, tables and code.
+Links keep their text without the address, and pictures are left out. Characters such as `*`
+and `<` are escaped only in tables, so sanitize the result before you show it as HTML when you
+do not trust the file.
+
+### `pdf_render`
+
+In `SELECT` it draws one page and returns a BLOB. In `FROM` it draws all pages:
+
+```sql
+SELECT pdf_render('document.pdf', 1, {dpi: 200});
+SELECT decode(pdf_render('document.pdf', 1, {format: 'svg'}));
+SELECT page, png FROM pdf_render('docs/*.pdf', dpi := 100, last_page := 1);
+SELECT page, out_path FROM pdf_render('document.pdf', output_dir := 'previews');
+```
+
+`format` is `'png'` (default) or `'svg'`, `dpi` is 1 to 2400 (default 150). An SVG holds a
+picture of the page, not its lines and letters.
+
+The table form returns `file`, `page`, `page_count`, `dpi`, `width`, `height` and `png` (BLOB) or
+`svg` (VARCHAR); width and height are pixels. With `output_dir` it writes
+`<output_dir>/<file name>/p1.png` and so on, makes the directories it needs, and returns `file`,
+`page`, `out_path`, `width`, `height` and `bytes`. Two input files with the same name are an error.
+
+## Looking inside
+
+### `pdf_info(files, detail := 'basic')`
+
+One row per file. The columns are:
 
 ```text
 file, title, author, subject, keywords, creator, producer, creation_date, mod_date,
@@ -170,28 +264,25 @@ perm_change, perm_copy, perm_add_notes, perm_fill_forms, perm_accessibility,
 perm_assemble, has_javascript, form_type, page_mode, page_layout, permanent_id, update_id
 ```
 
-`detail := 'qpdf'` returns qpdf's document statistics: page/object/xref counts,
-encryption methods and permission flags, password match flags, linearization
-checks and warning count. It accepts `password`; it rejects `ignore_errors`,
-which this implementation does not support.
+What a file does not say is NULL. `width` and `height` are those of the first page, before
+rotation. `pdfa_part` is what the file claims; `pdf_check` says whether that is true.
 
-The qpdf schema is:
+`detail := 'qpdf'` returns other columns, about the structure and the encryption of the file:
 
 ```text
-file VARCHAR, is_linearized BOOLEAN, linearized_ok BOOLEAN, page_count INTEGER,
-object_count BIGINT, xref_total BIGINT, xref_free BIGINT, xref_uncompressed BIGINT,
-xref_compressed BIGINT, is_encrypted BOOLEAN, enc_R INTEGER, enc_P INTEGER, enc_V INTEGER,
-stream_method VARCHAR, string_method VARCHAR, file_method VARCHAR, owner_password_matched BOOLEAN, user_password_matched BOOLEAN,
-allow_accessibility BOOLEAN, allow_extract BOOLEAN, allow_print_low BOOLEAN,
-allow_print_high BOOLEAN, allow_modify_assembly BOOLEAN, allow_modify_form BOOLEAN,
-allow_modify_annotation BOOLEAN, allow_modify_other BOOLEAN, allow_modify_all BOOLEAN,
-warning_count BIGINT
+file, is_linearized, linearized_ok, page_count, object_count, xref_total, xref_free,
+xref_uncompressed, xref_compressed, is_encrypted, enc_R, enc_P, enc_V, stream_method,
+string_method, file_method, owner_password_matched, user_password_matched,
+allow_accessibility, allow_extract, allow_print_low, allow_print_high,
+allow_modify_assembly, allow_modify_form, allow_modify_annotation,
+allow_modify_other, allow_modify_all, warning_count
 ```
 
-`pdf_objects(files, kind := ...)` requires one of the following kinds.
-All use native file scheduling and retain the prior object-specific schema:
+### `pdf_objects(files, kind := ...)`
 
-| Selection | Columns |
+`kind` is required. Each kind has its own columns:
+
+| `kind` | Columns |
 |---|---|
 | `outline` | `file` VARCHAR, `ord` INTEGER, `depth` INTEGER, `title` VARCHAR, `page` INTEGER |
 | `structure` | `file` VARCHAR, `ord` INTEGER, `depth` INTEGER, `parent_ord` INTEGER, `tag` VARCHAR, `role` VARCHAR, `page` INTEGER, `alt` VARCHAR, `actual_text` VARCHAR, `lang` VARCHAR, `mcids` INTEGER[] |
@@ -205,313 +296,238 @@ All use native file scheduling and retain the prior object-specific schema:
 | `revisions` | `revision_index` INTEGER, `startxref_offset` BIGINT, `eof_offset` BIGINT, `size_bytes` BIGINT, `is_incremental` BOOLEAN, `filename` VARCHAR |
 | `pages` | `file` VARCHAR, `page` INTEGER, `page_count` INTEGER, `width` DOUBLE, `height` DOUBLE, `media_width` DOUBLE, `media_height` DOUBLE, `crop_width` DOUBLE, `crop_height` DOUBLE, `rotation` INTEGER, `orientation` VARCHAR, `label` VARCHAR, `duration` DOUBLE |
 
-Every kind accepts `password`. Outline and structure accept `ignore_errors`;
-structure also accepts page bounds. A missing form value or widget page is NULL. Form fields come one
-row per field in form order; the value of a check box or radio group is its state, such
-as `Yes` or `Off`, and that of a choice is its export value.
-`verified` checks CMS integrity, not certificate trust; whole-file coverage is
-reported separately. Revisions run oldest first. Image `format` describes the
-encoded or raw `data`; page rendering is a different operation.
+- `structure` also takes `first_page` and `last_page`.
+- `annotations` and `destinations` have positions in points from the **bottom left** corner, as in the PDF format.
+- `pages`: `width` and `height` are before `rotation`, unlike those of `read_pdf`.
+- `form_fields` has one row per field. The value of a check box or radio button is its state, such as
+  `Yes` or `Off`.
+- `images` returns the pictures as they are stored. `format` says how to read `data`.
+- `signatures`: `verified` says that the signed bytes are unchanged. It does not say that the
+  certificate can be trusted. `covers_whole_file` is false when something was added after signing.
+- `revisions` has one row per save that was appended to the file, oldest first.
 
-`pdf_check(files, standard := 'pdfa', password := '')` checks files against PDF/A, the
-archive format (ISO 19005). It returns one row per broken requirement, page and object,
-and none for a file without findings:
+### `pdf_check(files, standard := 'pdfa')`
+
+Checks files against PDF/A, the archive format (ISO 19005). One row per broken requirement, page
+and object; no rows for a file without findings:
 
 ```sql
 SELECT file, clause, requirement, page, detail
 FROM pdf_check('archive/*.pdf', standard := 'pdfa-2b');
 ```
 
-| Column | Meaning |
-|---|---|
-| `file`, `standard` | The file, and the level it was checked against, such as `PDF/A-2b`. |
-| `clause`, `requirement` | The clause of the standard, and what it asks for in a few words. |
-| `page`, `object_id` | Where, NULL when it concerns the file as a whole. |
-| `detail` | What was found there. |
+The columns are `file`, `standard`, `clause`, `requirement`, `page`, `object_id` and `detail`. `page`
+and `object_id` are NULL when a finding is about the whole file.
 
-`standard` is `pdfa-1b`, `pdfa-2b`, `pdfa-2u`, `pdfa-3b` or `pdfa-3u`. The default `pdfa`
-takes the level that the file's metadata says, and 2b when it says none. Level A is level
-U (level B in part 1) plus tags; the tags are not checked, so a file that claims level A
-is checked as the lower level. PDF/A-4 is not covered.
+`standard` is `pdfa-1b`, `pdfa-2b`, `pdfa-2u`, `pdfa-3b` or `pdfa-3u`. The default `pdfa` takes the
+level that the file claims, and 2b when it claims none. Tags are not checked, so a file that claims
+level A is checked as the level below it. PDF/A-4 is not covered.
 
-It agrees with every one of the 1,878 public test files for these levels (veraPDF,
-Isartor and TWG, `bench/pdfa.py`): no rows for the 704 good files and at least one for
-each of the 1,174 broken ones. The rules were written with those files at hand; on the 85
-TWG files, which came last, 78 were right before any change. No rows is therefore strong
+The result is right for all 1,878 public test files of these levels (veraPDF, Isartor and TWG,
+`bench/pdfa.py`). The rules were written with those files at hand, so no rows is strong
 evidence and not a certificate.
 
-## Scalar conversion and rendering
+## Changing files
 
-```sql
-SELECT pdf_text('document.pdf');
-SELECT pdf_text(content, {format: 'text', layout: 'physical'}) FROM read_blob('document.pdf');
-SELECT pdf_text('document.pdf', {format: 'markdown'});
-SELECT pdf_text('document.pdf', {format: 'json', password: 'secret'});
-SELECT pdf_render('document.pdf', 1, {dpi: 200});
-SELECT decode(pdf_render('document.pdf', 1, {format: 'svg'}));
-```
-
-`pdf_text(input [, options]) -> VARCHAR` accepts paths and BLOBs. The default
-format is text, with layout auto. Text layout accepts auto, reading, physical
-or raw. Every format accepts password; layout is text-only. Markdown also takes
-`first_page`, `last_page` and `auto_ocr` (default true: a page without a text layer is
-read through OCR, else it is left out).
-
-Markdown output is GitHub-flavored, in reading order: headings by type size, then
-by bold type; paragraphs with hyphenated line ends joined; bold, italic and nested
-lists; tables with a header row where they stand on the page; and code in
-typewriter type. Links keep their text without the address, and pictures are left
-out. Characters that Markdown gives a meaning, such as `*` and `<`, are not
-escaped outside tables, so sanitize the output before rendering it as HTML when the
-document is not trusted.
-
-`pdf_render(input, page [, options]) -> BLOB` accepts paths or BLOBs. Pages are
-one-based; options are `format` (png or svg, default png), `dpi` (1–2400,
-default 150) and `password`. Both formats return encoded bytes. SVG embeds a raster PNG rather
-than vector page operators; `decode(...)` turns those UTF-8 SVG bytes into text.
-
-The table form uses the same public name:
-
-```sql
-SELECT page, png FROM pdf_render('docs/*.pdf', dpi := 150);
-SELECT page, svg FROM pdf_render('document.pdf', format := 'svg');
-SELECT * FROM pdf_render(['a.pdf', 'b.pdf'], output_dir := 'previews', format := 'png');
-```
-
-In-memory rows contain `file, page, page_count, dpi, width, height, png`
-(`png BLOB`), or a final `svg VARCHAR` column for SVG. Page bounds and
-password are supported. Projection skips rendering if only page metadata is
-selected, and rendered rows stream one page at a time.
-
-With `output_dir`, rows are `file, page, out_path, width, height, bytes`.
-Output is written beneath `output_dir/<stem>/pN.png` or `pN.svg`; missing
-directories are created and duplicate input stems are rejected. Export side effects run during execution, so
-EXPLAIN does not write files. Width/height report raster pixels.
-
-## Document operations
-
-Writers act on local paths, check external-access permissions and publish each
-output atomically for text and COPY authoring, qpdf document operations, redaction, signing and persisted
-OCR. Required NULL scalar arguments propagate NULL. A scalar
-option field set to NULL also propagates NULL after its name/mode is checked,
-except image OCR optional NULL fields retain their default behavior.
+These functions read a local file and write a new one. The output replaces a file of that name, but
+only when it is complete. It cannot be the input. Its directory has to exist.
 
 ```sql
 SELECT pdf_merge(['a.pdf', 'b.pdf'], 'merged.pdf');
-SELECT pdf_pages('merged.pdf', 'excerpt.pdf', '1-3,7');
+SELECT pdf_pages('document.pdf', 'excerpt.pdf', '1-2');
+SELECT pdf_pages('document.pdf', 'reversed.pdf', 'z-1');
 SELECT pdf_pages('document.pdf', 'rotated.pdf', {rotate: 90});
-SELECT pdf_pages('document.pdf', 'part.pdf', '1-3', {rotate: 90, rotate_pages: '1'});
-SELECT * FROM pdf_split('document.pdf', 'pages');
-SELECT * FROM pdf_split('batch.pdf', 'parts', mode := 'blank', blank_threshold := 0.995);
 SELECT pdf_stamp('document.pdf', 'draft.pdf', {mode: 'watermark', text: 'DRAFT', opacity: 0.3});
 SELECT pdf_stamp('document.pdf', 'numbered.pdf', {mode: 'bates', prefix: 'DOC-', start: 1});
 SELECT pdf_rewrite('document.pdf', 'small.pdf', {mode: 'compress'});
-SELECT pdf_rewrite('document.pdf', 'locked.pdf', {mode: 'encrypt', password: 'reader', owner_password: 'owner'});
-SELECT pdf_rewrite('locked.pdf', 'plain.pdf', {mode: 'decrypt', password: 'reader'});
 SELECT pdf_rewrite('damaged.pdf', 'repaired.pdf', {mode: 'repair'});
-SELECT pdf_pages('locked.pdf', 'first.pdf', '1', {password: 'reader'});
+SELECT pdf_rewrite('document.pdf', 'closed.pdf', {mode: 'encrypt', password: 'reader', owner_password: 'owner'});
+SELECT pdf_rewrite('closed.pdf', 'open.pdf', {mode: 'decrypt', password: 'reader'});
 ```
 
-Each of them takes a `password` for an encrypted input: as an option field, for `pdf_split`
-as a named argument, and for `pdf_merge` as `{password: ...}` for all its inputs. The
-output is encrypted like the input (a merged file like the first encrypted one), except after
-`decrypt`, `repair` and redaction.
+- **`password`** opens an encrypted input: a field of the options, or a named argument in table
+  functions. The output is encrypted like the input, and a merged file like the first encrypted one.
+  `decrypt`, `repair` and redaction return an open file.
+- **`pdf_pages`** takes ranges such as `'1-3,7'`. `z` is the last page, `r2` the last but one, and
+  `'z-1'` reverses the file. `rotate` is a multiple of 90. `rotate_pages` says which pages to turn. With
+  ranges it counts pages of the output. Without ranges all pages, bookmarks and metadata stay.
+- **`pdf_stamp`** with `bates` prints the prefix and a number of at least six digits, such as
+  `DOC-000001`, on each page.
+- **`pdf_rewrite`** with `compress` loses nothing: pictures stay as they are. `encrypt` uses AES-256.
 
-`pdf_fill_form(input, output, fields [, options])` fills an AcroForm from a STRUCT or a
-MAP of field name to value and returns the output path:
+### `pdf_split(input, output_dir, mode := 'page')`
 
 ```sql
-SELECT pdf_fill_form('form.pdf', 'filled.pdf', {name: 'Ada', born: DATE '1815-12-10', subscribe: true});
-SELECT pdf_fill_form('form.pdf', 'final.pdf', MAP {'applicant.name': 'Ada', 'size': 'Large'}, {flatten: true});
-SELECT pdf_fill_form('form.pdf', 'letters/' || id || '.pdf', {name: name, city: city}) FROM customers;
+SELECT page, file FROM pdf_split('document.pdf', 'parts');
+SELECT document, first_page, last_page, file FROM pdf_split('batch.pdf', 'parts', mode := 'blank');
 ```
 
-Names are the full names that `pdf_objects(..., kind := 'form_fields')` lists. A check box
-takes true, false or its state name, a radio group one of its state names, and a choice an
-export or display value. NULL or an empty string clears a field; fields that are not named
-stay as they are. An unknown name or value is an error that lists the valid ones, and a
-signed document is refused. The function draws each value into the page, with alignment,
-wrapping, comb fields and automatic font size, so viewers that do not draw forms show it
-too. Text prints in WinAnsiEncoding (cp1252), in the field's own font when its widths are
-known and otherwise in Helvetica. Scripts in the form do not run, so calculated fields have
-to be filled as well. `flatten` (default false) turns all fields into page content, and
-keeps links and comments. `password` opens an encrypted input; the output stays encrypted.
+`page` writes one file per page and returns `page` and `file`. `blank` starts a new file after each
+blank page, leaves the blank pages out, and returns `document`, `first_page`, `last_page`, `page_count`
+and `file`. `blank_threshold`, up to 1 (default 0.995), is how white a blank page has to be.
 
-Whole-document `pdf_pages(input, output, {rotate: ...})` preserves the original
-document catalog, metadata and bookmarks. Optional `rotate_pages` defaults to
-all. The ranges overload extracts/reorders pages and then applies any rotation
-in the extracted output's page coordinates. Rotation must be a multiple of 90.
-Ranges use qpdf syntax, including `z` for the last page and `r2` for the
-second-to-last page.
+### `pdf_fill_form(input, output, fields [, options])`
 
-Page splitting returns `page, file`; blank splitting omits separators and
-returns `document, first_page, last_page, page_count, file`. The output
-directory must exist. Blank threshold must be in (0, 1].
-Compression is structural, without image downsampling. Encryption uses AES-256.
-Watermark opacity defaults to 0.30 and must
-be in (0, 1]. Bates identifiers use a prefix and at least six decimal digits.
+```sql
+SELECT field_name, field_type, value FROM pdf_objects('form.pdf', kind := 'form_fields');
+SELECT pdf_fill_form('form.pdf', 'filled.pdf', {notes: 'Call first', terms: true});
+SELECT pdf_fill_form('form.pdf', 'final.pdf', MAP {'applicant.name': 'Ada', 'applicant.city': 'London'}, {flatten: true});
+```
 
-`pdf_redact(input, output, redactions, dpi := 200, password := '', method := 'image')`
-accepts a list of `{page, x, y, w, h}` boxes in original PDF user-space points with a
-bottom-left origin. This differs from word-reader coordinates. With `method := 'image'`
-every page with a box becomes a picture with the boxes painted black. With
-`method := 'text'` the glyphs under the boxes are taken out of the page, and the rest
-stays sharp and searchable. The written page is read back to check that nothing is left
-under a box and that no other glyph moved. A page where that fails, or that has a
-picture, a drawing or hidden text under or beside the box, becomes a picture after
-all; the `method` column says which. The gap keeps the width of the words taken out.
-Any redaction also drops forms, annotations, attachments, encryption and document
-metadata. `pdf_redact_lateral` supports per-row inputs with fixed dpi 200, method
-`image` and empty password. Both return per-page rows. Their columns are `page
-INTEGER, redacted BOOLEAN, boxes_applied INTEGER, method VARCHAR`.
+`fields` is a STRUCT or a MAP from the full name of a field to its value. A check box takes true, false
+or the name of its state; a radio button or a choice takes one of its values. NULL or an empty text
+clears a field, and fields that you do not name stay. An unknown name or value is an error that lists the
+valid ones. A signed file is refused. Scripts in the form do not run, so fill in calculated fields too.
 
-`pdf_sign(input, output, certificate, key, ...)` uses PEM files and supports
-`key_password, reason, location, signer_name, field_name, password`. Existing
-signed documents are rejected because incremental signing is not implemented.
-It returns `output VARCHAR, field_name VARCHAR`.
+`flatten: true` turns the fields into page content. Text prints in WinAnsiEncoding (cp1252).
 
-`write_pdf(content [, output_path])` typesets text in-process with libharu;
-without a path it returns a temporary file path.
+### `pdf_redact(input, output, boxes, method := 'image', dpi := 200)`
 
-`COPY (query) TO 'file.pdf' (FORMAT pdf, ...)` writes query rows, each option as below.
+```sql
+SELECT * FROM pdf_redact('document.pdf', 'redacted.pdf',
+                         [{page: 1, x: 50, y: 700, w: 200, h: 20}], method := 'text');
+```
+
+Boxes are in points from the **bottom left** corner of the page, as in the PDF format. The boxes of
+`read_pdf_words` count from the top left: on an upright page `y` is `page_height - y1`.
+
+`image` turns every page that has a box into a picture with the box painted black. `text` takes out the
+characters under the box and leaves the rest of the page as text. It then reads the page back. When
+something is left, or when a picture or drawing touches the box, that page becomes a picture after
+all. There is one row per page: `page`, `redacted`, `boxes_applied` and `method`, which says what was done.
+
+Forms, comments, attachments, encryption and metadata are removed from the output.
+
+`pdf_redact_lateral(input, output, boxes)` does the same with `image` and 200 dpi, and its arguments can
+be columns: `FROM jobs, pdf_redact_lateral(jobs.input, jobs.output, jobs.boxes)`.
+
+### `pdf_sign(input, output, certificate, key)`
+
+Signs with a certificate and a key in PEM files. Options: `key_password`, `reason`, `location`,
+`signer_name`, `field_name` and `password`. A file that is signed already is refused. Returns `output` and
+`field_name`.
+
+## Writing PDFs
+
+### `COPY (query) TO 'file.pdf' (FORMAT pdf, ...)`
+
+```sql
+COPY (SELECT file, page_count, file_size FROM pdf_info('docs/*.pdf') ORDER BY file)
+TO 'census.pdf' (FORMAT pdf, LAYOUT 'table', HEADER 'Census', FOOTER 'page {page}', ORIENTATION 'landscape');
+```
 
 | Option | Default | Meaning |
 |---|---|---|
-| `LAYOUT` | `'text'` | `'text'` writes one line of text per row, `'table'` a ruled table. |
+| `LAYOUT` | `'text'` | `'text'` writes one line per row, `'table'` a table with lines and column names. |
 | `PAGE_SIZE` | `'letter'` | `'letter'`, `'a4'` or `'legal'`. |
 | `ORIENTATION` | `'portrait'` | `'portrait'` or `'landscape'`. |
 | `MARGIN` | 54 | Points, 0 to 216; at least 24 with a header or footer. |
-| `FONT_SIZE` | 10 | Points, 4 to 72. A table that is too wide shrinks below it. |
-| `HEADER`, `FOOTER` | none | One centered line on every page; `{page}` in the footer is the page number. |
-| `TITLE`, `AUTHOR` | none | Document properties; they are not printed on the page. |
+| `FONT_SIZE` | 10 | Points, 4 to 72. |
+| `HEADER`, `FOOTER` | none | One line on every page; `{page}` in the footer is the page number. |
+| `TITLE`, `AUTHOR` | none | Properties of the file; they are not printed. |
 
-```sql
-COPY (FROM orders ORDER BY id) TO 'orders.pdf'
-(FORMAT pdf, LAYOUT 'table', HEADER 'Orders', FOOTER 'page {page}', ORIENTATION 'landscape');
-```
+A table repeats its column names on every page, puts numbers on the right and wraps long text. When it is
+too wide, the font gets smaller, down to 5 points; a table that still does not fit is an error. NULL is an
+empty cell. All rows are collected before the file is written.
 
-The table layout repeats the column names on every page, fits the columns to their
-content, aligns numbers right and wraps long text. NULL prints as an empty cell. When
-the table is too wide, long text wraps first, then the font shrinks, down to 5 points;
-a table that still does not fit is an error. A row stays on one page unless it is taller
-than a page. `read_pdf(..., grain := 'table')` reads the cells back. Widths depend on
-every row, so rows are collected first; DuckDB spills them to disk when memory is short,
-and the finished pages stay in memory until the file is written.
+### `write_pdf(content [, output_path])`
 
-`to_pdf(input_path [, output_path])` converts through installed applications,
-without a shell. On macOS it tries Excel → Numbers → LibreOffice for spreadsheets,
-Word → Pages → LibreOffice for documents, and PowerPoint → Keynote → LibreOffice
-for presentations. Native `.numbers`, `.pages` and `.key` inputs go directly to
-their Apple application before LibreOffice; other formats and other platforms use
-LibreOffice. Missing applications and failed exports advance to the next backend.
-If all attempts fail, the error retains each backend's failure.
+Writes text to a PDF and returns its path. Without a path it writes a temporary file.
 
-macOS discovers apps by bundle identifier through Launch Services. Desktop export
-uses AppleScript and may require Automation permission and an interactive login.
-It opens a private input copy, closes only that copy, and never quits the app.
-Each native export has a 110-second AppleScript timeout and the converter process
-has a 120-second timeout. A valid PDF header is required before atomic publication.
-Omitted output replaces the input suffix with .pdf. PDF reading, rendering and
-native PDF writing do not require an Office application.
+`write_pdf` and `COPY` print in Helvetica with WinAnsiEncoding (cp1252), which covers Western European
+languages. Another character is an error. For other scripts, convert a document with `to_pdf`.
+
+### `to_pdf(input_path [, output_path])`
+
+Converts an Office document, such as docx, xlsx, pptx or odt. Without an output path the ending
+changes to `.pdf`. It needs an Office application:
+
+- LibreOffice on every platform;
+- on macOS first Microsoft Office, then Numbers, Pages or Keynote. macOS asks once for permission to control
+  them. A conversion ends after two minutes.
 
 ## OCR
 
-`ocr_image(image_blob [, options]) -> VARCHAR` is the scalar form for per-row
-OCR. Options are language (eng), psm, oem, tessdata_dir, preprocess (true), vars
-(a MAP(VARCHAR,VARCHAR)), config, dpi (300), format (text, hocr or tsv), and
-backend (tesseract or vision).
-The table form `ocr_image(image_blob, language := 'eng', ...)` returns one row
-`text, confidence, format` and accepts named options, including its existing
-lang/ocr_language and ocr_* spellings. Its input must be foldable; use the scalar
-form when the BLOB comes from a row.
+`read_pdf`, `read_pdf_words` and `pdf_text` with Markdown read pages without a text layer through
+[Tesseract](https://github.com/tesseract-ocr/tesseract). OCR takes about a second per page, so for files
+that you read more than once, write a copy with a text layer first:
 
 ```sql
-SELECT ocr_image(content, {language: 'eng', psm: 6}) FROM read_blob('scan.png');
-SELECT * FROM pdf_ocr('scan.pdf', 'searchable.pdf', first_page := 2, last_page := 5);
+FROM pdf_ocr('scan.pdf', 'searchable.pdf');
+SELECT page, text FROM read_pdf('searchable.pdf');
+SELECT ocr_image(content, {language: 'eng'}) FROM read_blob('scan.png');
 ```
+
+The model for English is built in. For another language install its Tesseract model (Debian:
+`tesseract-ocr-deu`, Homebrew: `tesseract-lang`) and name it: `ocr_language := 'deu'`, or `'deu+eng'` for
+both. Models are looked for in `tessdata_dir`, then `TESSDATA_PREFIX`, then the usual directories, and
+English at last in the extension.
+
+A wrong or missing model is an error in `pdf_ocr`, `ocr_image` and with `ocr := true`. When a reader turns to
+OCR by itself, it returns no text for the page instead, and `used_ocr` is false.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `ocr_language` | `'eng'` | Model, or several joined with `+`. |
+| `ocr_dpi` | 300 | Resolution for reading a page, 1 to 2400. A list of up to five tries each and keeps the best. |
+| `ocr_retry` | true | Read a page again at twice the resolution when the confidence is under 55. |
+| `ocr_psm`, `ocr_oem` | 3, 3 | Tesseract's page segmentation mode and engine mode. |
+| `ocr_preprocess` | true | Straighten and clean the picture of the page first. |
+| `ocr_smooth` | 0 | 0 to 50. Smooths printed halftones, in tenths of a pixel at 300 dpi. Values under 1500 / dpi do nothing. |
+| `tessdata_dir` | | Directory with Tesseract models. |
+| `ocr_vars` | | Tesseract variables, such as `MAP {'tessedit_char_whitelist': '0123456789'}`. Unknown ones are ignored. |
+| `ocr_config` | | A Tesseract config file, or the name of one in the model directory. `ocr_vars` win over it. |
+| `ocr_verify_layer` | false | Page grain only: read pages with a text layer too, and replace a layer that does not match. |
+| `ocr_layer_agreement` | 0.5 | Page grain only: the share of words, 0 to 1, that has to match for the layer to stay. |
+| `ocr_backend` | `'tesseract'` | `'vision'` for Apple Vision, or `'external'` with `ocr_plugin`. |
+| `ocr_plugin` | | A shared library with the C interface in `src/include/ocr_ops.hpp`. |
+
+`ocr_endpoint` is accepted and does nothing.
+
+**`ocr_image`** takes a picture as a BLOB, such as PNG, JPEG or TIFF. In `SELECT` it returns the text. In `FROM` it takes
+one constant picture and returns `text`, `confidence` and `format`. The options are those above, with or
+without `ocr_` in front: `language`, `dpi`, `psm`, `oem`, `preprocess`, `smooth`, `vars`, `config`, `backend` and
+`tessdata_dir`. `format` is `'text'` (default), `'hocr'` or `'tsv'`.
+
+**`pdf_ocr(input, output)`** adds an invisible text layer to the pages that have none and leaves the
+others as they are. It returns one row per page: `page`, `had_text_layer`, `ocr_applied`, `words`,
+`mean_confidence`, `seconds` and `out_path`. `first_page` and `last_page` limit the pages that are read.
+`force := true` reads pages with text too, whose text is then there twice. It needs Tesseract, and `ocr`,
+`auto_ocr` and `parse_tables` do nothing here.
 
 ### Apple Vision (macOS)
 
-`ocr_backend := 'vision'` on the readers, and `backend: 'vision'` on
-`ocr_image`, use Apple's on-device text recognizer (`VNRecognizeTextRequest`,
-accurate level, language correction on) instead of Tesseract. It needs no model
-files. Vision picks its own compute device (CPU, GPU or Neural Engine), so
-there is no device option.
-
-Speed depends on threads. Vision handles one page at a time per machine, so it
-runs at about 210 ms per page (300 dpi, render included) whatever `threads` is.
-Tesseract is about five times slower per page but scales with threads: in one
-137-page run it took 1,060 ms per page on 1 thread, 329 on 4 and 218 on 15,
-level with Vision. Choose Vision for fast OCR on a few threads, for languages
-without installed Tesseract models, or to leave the cores free for other work.
-Accuracy was similar: Vision found more words (97% against 96%) with slightly
-more character errors (9.5% against 8.5%).
+`ocr_backend := 'vision'` uses the text recognizer of macOS. It needs no models.
 
 ```sql
 SELECT page, text FROM read_pdf('scan.pdf', ocr := true, ocr_backend := 'vision');
-SELECT word, x0, y0, x1, y1, confidence
-FROM read_pdf_words('scan.pdf', ocr := true, ocr_backend := 'vision');
 SELECT ocr_image(content, {backend: 'vision'}) FROM read_blob('photo.jpg');
 ```
 
-- `ocr_language` takes Tesseract codes (`eng`, `fra`, `deu`, `chi_sim`, ...),
-  which map to Vision's languages, or Vision's own names (`en-US`, `fr-FR`);
-  `+` selects several, and `'auto'` lets Vision detect the language (macOS 13+).
-  An unsupported language is an error that lists the ones this system supports.
-- `ocr_vars` (`vars` on `ocr_image`) sets Vision's request options. Any other
-  key is an error:
+Vision reads one page at a time, at about 210 ms per page. Tesseract is about five times slower
+per page and uses all threads: on 137 pages it took 1,060 ms per page on 1 thread, 329 on 4 and 218
+on 15. Both read about equally well: Vision found 97% of the words and Tesseract 96%, with 9.5% and
+8.5% wrong characters.
 
-  | Key | Values | Effect |
-  |---|---|---|
-  | `recognition_level` | `accurate` (default), `fast` | Apple's lighter recognizer. On the 137-page run it was not reliably faster through `read_pdf` (208–256 ms per page against 246–258, run back to back) and found fewer words (93% against 97%), so `accurate` stays the default. |
-  | `language_correction` | `true` (default), `false` | Off returns raw recognition, without dictionary correction. It is 3 to 4 times faster and as accurate on clean pages (both 99% of characters), so it suits tables of numbers and clean scans; on poor scans it loses 5 to 6 points and can add lines of nonsense. |
-  | `custom_words` | comma-separated words | Domain vocabulary preferred over the standard lexicon. |
-  | `minimum_text_height` | 0–1, fraction of image height (default 0) | A speed and memory hint: Vision downscales the image, so smaller text may be misread and word boxes get coarser. It is not a filter. |
+- `ocr_language` takes Tesseract's codes (`eng`, `fra`, `deu`, `chi_sim`) or Vision's own names (`en-US`,
+  `fr-FR`). `'auto'` finds the language (macOS 13). An unknown one is an error that lists the
+  languages of your system.
+- `confidence` is Vision's own, 0 to 100, and not comparable with Tesseract's.
+- `ocr_psm`, `ocr_oem`, `ocr_preprocess`, `ocr_smooth`, `ocr_retry`, `ocr_config` and `tessdata_dir` do nothing.
+  `format` has to be `'text'`.
+- `ocr_vars` takes these keys, and another one is an error:
 
-  ```sql
-  SELECT text FROM read_pdf('claims.pdf', ocr := true, ocr_backend := 'vision',
-                            ocr_vars := MAP {'custom_words': 'subrogation, deductible'});
-  ```
-- Confidence is the mean of Vision's per-line confidence on a 0–100 scale. It is
-  not comparable with Tesseract's, so `ocr_retry` does not re-render Vision pages.
-- `psm`, `oem`, `tessdata_dir`, `ocr_preprocess`, `ocr_smooth` and `ocr_config` are
-  Tesseract settings and have no effect. `format` must be `text`, and
-  `pdf_ocr` (the searchable-PDF writer) needs Tesseract.
-- Image BLOBs are decoded by ImageIO (PNG, JPEG, TIFF, HEIC, ...), and EXIF
-  orientation is honored.
-- On other platforms, choosing `vision` is an error.
+| Key | Default | Meaning |
+|---|---|---|
+| `recognition_level` | `accurate` | `fast` finds fewer words (93% against 97%) and was not reliably faster. |
+| `language_correction` | `true` | `false` is 3 to 4 times faster and as good on clean pages, but worse on poor scans. |
+| `custom_words` | | Words to expect, separated by commas, such as `'subrogation, deductible'`. |
+| `minimum_text_height` | 0 | 0 to 1, a share of the height of the picture. A higher value is faster and can misread smaller text. |
 
-English tessdata is bundled. Resolution is explicit tessdata_dir, then
-TESSDATA_PREFIX, package-manager paths, and bundled English. An invalid explicit
-directory does not fall back. Combined languages such as eng+fra need every
-selected model. Explicit OCR fails when its model is missing; implicit reader
-auto-OCR is best-effort. Other languages need installed models.
+## Barcodes (macOS)
 
-Reader OCR uses preprocessing and a low-confidence retry. Positioned-word and
-persisted text layers avoid deskew so coordinates remain aligned with the page.
-`ocr_smooth` is available on PDF reader functions that accept `ocr_preprocess`,
-on `pdf_ocr`, and on `ocr_image`; it descreens halftone bands before thresholding
-when preprocessing is enabled. Since radius rounds to whole pixels, values below
-`1500 / dpi` have no effect at that DPI. `ocr_vars` takes precedence over
-`ocr_config`. Some Tesseract parameters are process-global, so calls with either
-option are serialized and their prior values
-restored before returning. Unknown variables remain ignored. `ocr_endpoint` is
-reserved and sends no HTTP request.
-
-`pdf_ocr` honors page bounds but returns one status row per document page.
-Existing text pages are skipped unless force is true. Force adds another layer
-alongside original text and can produce duplicated extracted text. It requires
-Tesseract; reader compatibility knobs ocr, auto_ocr and parse_tables do not
-control this writer. Its output is a rewrite, not an incremental byte update.
-Its status schema is `page INTEGER, had_text_layer BOOLEAN, ocr_applied BOOLEAN,
-words INTEGER, mean_confidence DOUBLE, seconds DOUBLE, out_path VARCHAR`.
-
-## Barcodes (Apple Vision, macOS)
-
-`image_barcodes(image_blob [, options])` finds barcodes and 2D codes in an
-encoded image BLOB with Apple's on-device detector (`VNDetectBarcodesRequest`,
-the newest revision the OS offers). It returns one list per image, empty when
-there is no code:
+`image_barcodes(image_blob [, options])` finds barcodes and QR codes in a picture with Apple Vision. It
+returns a list for each picture, empty when there is no code:
 
 ```
 STRUCT(symbology VARCHAR, payload VARCHAR, raw_payload BLOB,
@@ -529,73 +545,18 @@ FROM read_blob('label.jpg');
 SELECT image_barcodes(pdf_render('packing-slip.pdf', 1, {dpi: 200}));
 ```
 
-- `symbology` drops Vision's `VNBarcodeSymbology` prefix: `EAN13`, `EAN8`,
-  `UPCE`, `QR`, `Code128`, `DataMatrix`, `ITF14`, `GS1DataBar`, `PDF417`, ...
-  Vision reports UPC-A as `EAN13` with a leading zero.
-- `payload` is Vision's decoded string, NULL when it has none. `raw_payload` is
-  the symbol data as Vision returns it, not the decoded text: one byte per digit
-  for EAN/UPC, the data codewords (mode, length and padding bits) for QR.
-  `supplemental_payload` carries add-on codes such as EAN-5. These three and
-  `is_gs1` / `color_inverted` need macOS 14.
-- `confidence` is Vision's observation confidence on a 0–100 scale.
-- `x0, y0, x1, y1` are pixels of the upright image (EXIF orientation applied)
-  with a top-left origin. Boxes can extend past the image edge.
-- The only option is `symbologies`, a comma-separated, case-insensitive list
-  that restricts the search. An unknown name is an error listing the
-  symbologies this system supports.
-- A NULL image or options gives NULL; a BLOB ImageIO cannot decode is an error.
-  On other platforms the function is an error.
+- `symbology` is the kind of code, such as `EAN13`, `EAN8`, `UPCE`, `QR`, `Code128`, `DataMatrix`, `ITF14` or
+  `PDF417`. A UPC-A code comes as `EAN13` with a zero in front.
+- `payload` is the decoded text, or NULL. `raw_payload` is the data in the symbol before decoding.
+  `supplemental_payload` is an add-on code, such as EAN-5. The last two, `is_gs1` and `color_inverted` need
+  macOS 14.
+- `x0, y0, x1, y1` are pixels from the top left corner of the upright picture. A box can reach past the edge.
+- The option `symbologies` restricts the search to a list, separated by commas. An unknown name is an error
+  that lists the names your system knows.
 
-## Migration from 48 names
+## Building
 
-`read_pdf_elements(files, ...)` and `pdf_to_text(input [, layout])` are deprecated
-compatibility aliases. The former preserves the element schema, streaming file
-reader, password, page bounds and OCR options; the latter preserves all four
-path/BLOB overloads, the optional layout string and NULL propagation. Both share
-the canonical implementations. Prefer `read_pdf(files, grain := 'element', ...)`
-and `pdf_text(input [, {layout: ...}])` in new code.
-
-These two aliases remain throughout 0.9.x. Removal is planned no earlier than
-1.0, after downstream releases have migrated, and will be announced in that
-release's migration notes. Catalog descriptions mark every overload deprecated.
-
-| Previous names | Replacement |
-|---|---|
-| `read_pdf_lines`, `read_pdf_elements`, `read_pdf_tables`, `pdf_chunks` | `read_pdf(..., grain := 'line'/'element'/'table'/'chunk')` |
-| `pdf_qpdf_info` | `pdf_info(..., detail := 'qpdf')` |
-| `pdf_outline`, `pdf_structure`, `pdf_destinations`, `pdf_fonts`, `pdf_form_fields`, `pdf_annotations`, `pdf_attachments`, `pdf_images`, `pdf_signatures`, `pdf_revisions`, `pdf_pages_info` | `pdf_objects(..., kind := ...)`; see the kind/schema table. |
-| `pdf_to_text`, `pdf_to_markdown`, `pdf_to_html`, `pdf_to_xml`, `pdf_json` | `pdf_text(input, {format: ...})`; BLOB support retained; Markdown gained it. |
-| `pdf_to_png`, `pdf_to_svg` | Scalar `pdf_render(input, page, {format: ... , dpi: ...})`; SVG now returns BLOB bytes, so use decode for VARCHAR. |
-| `pdf_page_images`, `pdf_write_page_images` | Table `pdf_render(files, ...)`; export directory is now the named output_dir option. |
-| `pdf_rotate` | `pdf_pages(input, output, {rotate: degrees, rotate_pages: range})` |
-| `pdf_split_blank` | `pdf_split(..., mode := 'blank')` |
-| `pdf_watermark`, `pdf_bates` | `pdf_stamp(input, output, {mode: ... , ...})` |
-| `pdf_compress`, `pdf_repair`, `pdf_encrypt`, `pdf_decrypt` | `pdf_rewrite(input, output, {mode: ... , ...})` |
-| `tesseract_ocr` | Scalar `ocr_image(blob, {language: ... , ...})` |
-
-The preceding 52-to-48 change also removed read_pdf_layout (use read_pdf_words),
-poppler_render_page (use scalar pdf_render), and read_pdf_meta/pdf_permissions
-(use pdf_info). For read_pdf_meta callers: filename became file, pages became
-page_count, encrypted became is_encrypted, and absent metadata became NULL.
-
-No sniff_pdf or pdf_help was added. Queryable help is already in the catalog:
-
-```sql
-SELECT function_name, function_type, parameters, parameter_types,
-       return_type, description, examples
-FROM duckdb_functions()
-WHERE function_name IN ('read_pdf', 'read_pdf_words', 'pdf_info', 'pdf_objects', 'pdf_check', 'pdf_text', 'pdf_render', 'pdf_merge', 'pdf_pages', 'pdf_split', 'pdf_stamp', 'pdf_fill_form', 'pdf_rewrite', 'pdf_redact', 'pdf_redact_lateral', 'pdf_sign', 'write_pdf', 'to_pdf', 'ocr_image', 'image_barcodes', 'pdf_ocr', 'poppler_version')
-ORDER BY function_name, function_type, len(parameters);
-```
-
-Each registered overload has named positional parameters, descriptions and
-examples. Table options are typed catalog parameters. Scalar STRUCT fields are
-validated but are not expanded into individual catalog parameters.
-
-## Installation and building
-
-Build this tree with **DuckDB v2.0.0**. Signed community artifacts depend on the
-registry's published version and can expose an older API. Unsigned source builds:
+The source needs **DuckDB v2.0.0**.
 
 ```bash
 git clone --recurse-submodules https://github.com/asubbarao/duckdb-pdf.git
@@ -604,31 +565,48 @@ make release
 make test
 ```
 
-The built CLI links `pdf` into the process. When using a separate matching
-DuckDB CLI, enable unsigned extensions at startup and load the build explicitly:
-
-```bash
-duckdb -unsigned
-```
+`build/release/duckdb` has the extension built in. To load it into your own DuckDB 2.0.0, start
+that with `duckdb -unsigned`:
 
 ```sql
 LOAD 'build/release/extension/pdf/pdf.duckdb_extension';
 ```
 
-macOS dependencies: poppler, tesseract, leptonica, libharu, qpdf, openssl.
-Linux packages: libpoppler-dev, libpoppler-cpp-dev, libtesseract-dev,
-libleptonica-dev, libhpdf-dev, libqpdf-dev, libssl-dev. CI distribution builds
-use vcpkg for native dependencies and static linking. Supported build targets
-are linux_amd64/arm64, osx_amd64/arm64 and windows_amd64 (MSVC).
-WebAssembly, mingw/rtools and Windows ARM64 are not supported targets.
+Packages to install first, on macOS: poppler, tesseract, leptonica, libharu, qpdf, openssl. On Linux: libpoppler-dev,
+libpoppler-cpp-dev, libtesseract-dev, libleptonica-dev, libhpdf-dev, libqpdf-dev, libssl-dev. The
+builds are for Linux and macOS (amd64 and arm64) and for Windows (amd64, MSVC). WebAssembly, MinGW and
+Windows on ARM are not supported.
 
-## Scope and license
+## Migration
 
-This extension provides deterministic extraction, rendering, OCR and document
-operations. It does not provide ML layout understanding, reliable merged-cell or
-complex borderless-table reconstruction, checks of PDF/A tags (level A) or PDF/A-4, or
-redaction inside pictures. `pdfa_part` in `pdf_info` is what the file claims; use
-`pdf_check` to see whether that is true.
+`read_pdf_elements` and `pdf_to_text` still work and stay through 0.9.x. They will be removed no
+earlier than 1.0. The other old names are gone:
 
-GPL-2.0-or-later. Distribution of binaries linked with Poppler must provide the
-corresponding source. See [LICENSE](LICENSE).
+| Previous names | Replacement |
+|---|---|
+| `read_pdf_lines`, `read_pdf_elements`, `read_pdf_tables`, `pdf_chunks` | `read_pdf(..., grain := 'line'/'element'/'table'/'chunk')` |
+| `pdf_qpdf_info` | `pdf_info(..., detail := 'qpdf')` |
+| `pdf_outline`, `pdf_structure`, `pdf_destinations`, `pdf_fonts`, `pdf_form_fields`, `pdf_annotations`, `pdf_attachments`, `pdf_images`, `pdf_signatures`, `pdf_revisions`, `pdf_pages_info` | `pdf_objects(..., kind := ...)` |
+| `pdf_to_text`, `pdf_to_markdown`, `pdf_to_html`, `pdf_to_xml`, `pdf_json` | `pdf_text(input, {format: ...})` |
+| `pdf_to_png`, `pdf_to_svg` | Scalar `pdf_render(input, page, {format: ..., dpi: ...})`. SVG is now a BLOB; `decode` makes it text. |
+| `pdf_page_images`, `pdf_write_page_images` | Table `pdf_render(files, ...)`. The directory is now the option `output_dir`. |
+| `pdf_rotate` | `pdf_pages(input, output, {rotate: degrees, rotate_pages: range})` |
+| `pdf_split_blank` | `pdf_split(..., mode := 'blank')` |
+| `pdf_watermark`, `pdf_bates` | `pdf_stamp(input, output, {mode: ..., ...})` |
+| `pdf_compress`, `pdf_repair`, `pdf_encrypt`, `pdf_decrypt` | `pdf_rewrite(input, output, {mode: ..., ...})` |
+| `tesseract_ocr` | Scalar `ocr_image(blob, {language: ..., ...})` |
+| `read_pdf_layout` | `read_pdf_words` |
+| `poppler_render_page` | Scalar `pdf_render`. |
+| `read_pdf_meta`, `pdf_permissions` | `pdf_info`. `filename` is now `file`, `pages` is `page_count`, `encrypted` is `is_encrypted`, and missing metadata is NULL. |
+
+## Limits and license
+
+No language or layout model reads the pages: columns, headings and tables are found from the geometry of
+the page, so an unusual layout can come out wrong. It does not check PDF/A tags or PDF/A-4.
+
+It is built on [Poppler](https://poppler.freedesktop.org/) (reading and drawing),
+[qpdf](https://qpdf.sourceforge.io/) (changing files), [libharu](https://github.com/libharu/libharu)
+(writing) and Tesseract (OCR).
+
+GPL-2.0-or-later. Who distributes binaries linked with Poppler has to provide the source.
+See [LICENSE](LICENSE).
