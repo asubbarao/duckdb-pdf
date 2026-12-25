@@ -14,6 +14,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	pdf_qpdf::DiscardQpdfMessages();
 	pdf::PdfRegistry registry(loader);
 	pdf::RegisterReadPages(registry);
+	pdf::RegisterReadByName(registry);
 	pdf::RegisterReadWords(registry);
 	pdf::RegisterReadLines(registry);
 	pdf::RegisterReadElements(registry);

@@ -67,6 +67,7 @@ struct PdfRegistry {
 };
 
 void RegisterReadPages(PdfRegistry &registry);
+void RegisterReadByName(PdfRegistry &registry);
 void RegisterReadWords(PdfRegistry &registry);
 void RegisterReadLines(PdfRegistry &registry);
 void RegisterReadElements(PdfRegistry &registry);

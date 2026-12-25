@@ -106,6 +106,7 @@ set(EXTENSION_SOURCES
     src/pdf_table_grid.cpp
     src/pdf_page_ocr.cpp
     src/read_pages.cpp
+    src/read_by_name.cpp
     src/read_words.cpp
     src/read_lines.cpp
     src/pdf_elements.cpp
