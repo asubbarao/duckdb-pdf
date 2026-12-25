@@ -38,6 +38,7 @@ void RenderTextToPdf(const string &content, const string &output_path, const Pdf
 }
 
 static string WritePdfImpl(const string &content, const string &output_path) {
+	PdfOpsCheckOutputFile("write_pdf", output_path);
 	AtomicPdfOutput staged(output_path);
 	RenderTextToPdf(content, staged.TempPath());
 	staged.Commit();

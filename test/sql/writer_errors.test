@@ -160,3 +160,22 @@ FROM pdf_sign('', '{TEST_DIR}/we.pdf', 'test/data/sign_cert.pem', 'test/data/sig
 ----
 Invalid Input Error: pdf_sign: the input path is empty
 
+statement error
+COPY (SELECT 1) TO 'no/such/dir/x.pdf' (FORMAT pdf);
+----
+COPY TO (FORMAT pdf): output directory 'no/such/dir' does not exist
+
+statement error
+SELECT write_pdf('x', 'no/such/dir/x.pdf');
+----
+Invalid Input Error: write_pdf: output directory 'no/such/dir' does not exist
+
+statement error
+SELECT write_pdf('x', '');
+----
+Invalid Input Error: write_pdf: the output path is empty
+
+statement error
+FROM pdf_sign('test/data/hello.pdf', '{TEST_DIR}/we.pdf', '', 'test/data/sign_key.pem');
+----
+Invalid Input Error: pdf_sign: the path of the certificate or of the key is empty
