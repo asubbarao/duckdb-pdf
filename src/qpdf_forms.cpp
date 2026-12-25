@@ -580,12 +580,12 @@ void DrawValue(QPDF &doc, DocumentFonts &fonts, const Field &field, QPDFObjectHa
 	widget.removeKey("/AS");
 }
 
-// A check box without appearances cannot be drawn as checked, so it gets a plain check mark.
-void DrawCheckMark(QPDF &doc, QPDFObjectHandle widget) {
+// Gives the widget a plain check mark for `state`.
+void DrawCheckMark(QPDF &doc, QPDFObjectHandle widget, const std::string &state) {
 	const auto box = WidgetBox(widget);
 	const double w = box.width, h = box.height;
 	auto states = QPDFObjectHandle::newDictionary();
-	states.replaceKey("/Yes",
+	states.replaceKey(state,
 	                  AppearanceStream(doc, box,
 	                                   box.background + "q 0 G " + Num(std::min(w, h) / 8) + " w " + Num(w * 0.22) +
 	                                       " " + Num(h * 0.5) + " m " + Num(w * 0.42) + " " + Num(h * 0.27) + " l " +
@@ -594,6 +594,27 @@ void DrawCheckMark(QPDF &doc, QPDFObjectHandle widget) {
 	auto appearance = QPDFObjectHandle::newDictionary();
 	appearance.replaceKey("/N", states);
 	widget.replaceKey("/AP", appearance);
+}
+
+// A button whose states have no appearance cannot be shown as checked. Some writers leave a check box without any, or
+// only name its state.
+void DrawMissingStates(QPDF &doc, const Field &field) {
+	for (auto &widget : field.widgets) {
+		auto normal = widget.getKey("/AP").getKeyIfDict("/N");
+		std::string state;
+		if (normal.isDictionary()) {
+			for (auto &key : normal.getKeys()) {
+				state = key == "/Off" ? state : key;
+			}
+		}
+		if (state.empty() && field.Helper().isCheckbox()) {
+			const auto value = field.Helper().getValue();
+			state = value.isName() && value.getName() != "/Off" ? value.getName() : "/Yes";
+		}
+		if (!state.empty() && !normal.getKeyIfDict(state).isStream()) {
+			DrawCheckMark(doc, widget, state);
+		}
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -619,14 +640,8 @@ void ShowState(const Field &field, const std::string &state) {
 }
 
 void FillButton(QPDF &doc, Field &field, const FormValue &value) {
-	const bool radio = field.Helper().isRadioButton();
-	auto states = ButtonStates(field);
-	if (states.empty() && !radio) {
-		for (auto &widget : field.widgets) {
-			DrawCheckMark(doc, widget);
-		}
-		states = ButtonStates(field);
-	}
+	DrawMissingStates(doc, field);
+	const auto states = ButtonStates(field);
 	std::string state;
 	for (auto &option : states) {
 		if (option.label == value.text || NameText(option.stored) == value.text) {
@@ -704,21 +719,32 @@ void FillField(QPDF &doc, DocumentFonts &fonts, Field &field, const FormValue &v
 	}
 }
 
-// Makes the widgets part of the page. Comments, links and other annotations stay as they are.
-void Flatten(QPDF &doc, DocumentFonts &fonts, QPDFAcroFormDocumentHelper &acroform, const std::vector<Field> &fields) {
-	const bool stale = acroform.getNeedAppearances();
+// Draws the fields that have no appearance, and all of them when the form leaves drawing to the viewer.
+void DrawMissing(QPDF &doc, DocumentFonts &fonts, bool redraw_all, const std::vector<Field> &fields, bool must_fit) {
 	for (auto &field : fields) {
 		auto helper = field.Helper();
 		if (helper.isText() || helper.isChoice()) {
 			for (auto &widget : field.widgets) {
-				if (stale || !widget.getKey("/AP").getKeyIfDict("/N").isStream()) {
-					DrawValue(doc, fonts, field, widget, true);
+				if (redraw_all || !widget.getKey("/AP").getKeyIfDict("/N").isStream()) {
+					DrawValue(doc, fonts, field, widget, must_fit);
 				}
 			}
-		} else if (stale && (helper.isCheckbox() || helper.isRadioButton()) && helper.getValue().isName()) {
-			ShowState(field, helper.getValue().getName());
+			continue;
+		}
+		if (!helper.isCheckbox() && !helper.isRadioButton()) {
+			continue;
+		}
+		DrawMissingStates(doc, field);
+		const auto value = helper.getValue();
+		if ((redraw_all && value.isName()) || !field.widgets.front().getKey("/AS").isName()) {
+			ShowState(field, value.isName() ? value.getName() : "/Off");
 		}
 	}
+}
+
+// Makes the widgets part of the page. Comments, links and other annotations stay as they are.
+void Flatten(QPDF &doc, DocumentFonts &fonts, QPDFAcroFormDocumentHelper &acroform, const std::vector<Field> &fields) {
+	DrawMissing(doc, fonts, acroform.getNeedAppearances(), fields, true);
 	// Otherwise qpdf keeps the widgets, and the viewer would redraw them.
 	acroform.setNeedAppearances(false);
 
@@ -833,6 +859,14 @@ void FillForm(const std::string &input, const std::string &output, const std::ve
 	}
 	if (flatten) {
 		Flatten(doc, fonts, acroform, fields);
+	} else if (acroform.getNeedAppearances()) {
+		// The viewer would draw every field anew, in its own way, or not at all if it cannot.
+		try {
+			DrawMissing(doc, fonts, true, fields, false);
+			acroform.setNeedAppearances(false);
+		} catch (const std::runtime_error &) {
+			// A field that nobody asked to fill has a value that the built-in font lacks: the viewer has to draw it.
+		}
 	}
 	fonts.Finish();
 	WriteDocument(doc, output);
