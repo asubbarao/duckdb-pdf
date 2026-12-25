@@ -446,6 +446,19 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 				line.x1 = MaxValue<double>(line.x1, w.x1);
 				line.y1 = MaxValue<double>(line.y1, w.y1);
 			}
+			if (k == 0 && w.bullet_x1 > w.bullet_x0) {
+				ElemWord bullet(w);
+				bullet.text = "\xE2\x80\xA2";
+				bullet.x0 = bullet.on_page.x0 = w.bullet_x0;
+				bullet.x1 = bullet.on_page.x1 = w.bullet_x1;
+				bullet.style = pdf_page::FontStyle();
+				ElemExtend(line.on_page, bullet.on_page);
+				line.x0 = MinValue<double>(line.x0, bullet.x0);
+				line.x1 = MaxValue<double>(line.x1, bullet.x1);
+				line.text = bullet.text + " ";
+				line.words.push_back(std::move(bullet));
+				w.space_before = true;
+			}
 			if (k > 0 && LayoutSpaceBetween(geom[idxs[k - 1]], geom[idxs[k]])) {
 				line.text += " ";
 				w.space_before = true;
@@ -467,15 +480,19 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 		line.has_font = !line_hist.empty();
 	}
 	// Lines across the columns make up a column of their own, numbered -1.
-	std::map<int32_t, double> column_x1;
+	std::map<int32_t, std::pair<double, double>> columns;
 	for (size_t li = 0; li < lines.size(); li++) {
 		if (lines[li].table < 0) {
-			auto &reached = column_x1.emplace(members[li].band, lines[li].reading_x1).first->second;
-			reached = MaxValue<double>(reached, lines[li].reading_x1);
+			auto &line = lines[li];
+			auto &column =
+			    columns.emplace(members[li].band, std::make_pair(line.reading_x0, line.reading_x1)).first->second;
+			column.first = MinValue<double>(column.first, line.reading_x0);
+			column.second = MaxValue<double>(column.second, line.reading_x1);
 		}
 	}
 	for (size_t li = 0; li < lines.size(); li++) {
-		lines[li].column_x1 = column_x1[members[li].band];
+		lines[li].column_x0 = columns[members[li].band].first;
+		lines[li].column_x1 = columns[members[li].band].second;
 	}
 	return lines;
 }
@@ -776,15 +793,14 @@ static std::vector<PageTable> ElemTakeOutTables(std::vector<ElemWord> &words, co
 	return tables;
 }
 
-// Puts a bullet where the page draws one as a shape instead of a letter: a dot no larger
-// than one, beside the start of a line and with room on its other side. One alone may be
+// Finds the bullets that the page draws as shapes and not as letters: a dot no larger than
+// one, beside the start of a line and with room on its other side. One alone may be
 // anything, so there must be another right above or below.
-static void ElemAddDrawnBullets(std::vector<ElemWord> &words, const std::vector<pdf_page::Dot> &dots) {
-	std::vector<std::pair<ElemWord, const pdf_page::Dot *>> bullets;
-	std::set<std::pair<long long, long long>> places; // a disc may be both filled and stroked
+static void ElemFindDrawnBullets(std::vector<ElemWord> &words, const std::vector<pdf_page::Dot> &dots) {
+	std::vector<std::pair<ElemWord *, const pdf_page::Dot *>> bullets;
 	for (auto &dot : dots) {
 		const double middle = 0.5 * (dot.y0 + dot.y1);
-		const ElemWord *right = nullptr, *left = nullptr;
+		ElemWord *right = nullptr, *left = nullptr;
 		for (auto &word : words) {
 			if (word.table >= 0 || word.rotation != 0 || word.y0 > middle || word.y1 < middle) {
 				continue;
@@ -795,7 +811,7 @@ static void ElemAddDrawnBullets(std::vector<ElemWord> &words, const std::vector<
 				left = &word;
 			}
 		}
-		const ElemWord *beside = right, *behind = left;
+		ElemWord *beside = right, *behind = left;
 		if (left && left->right_to_left) {
 			std::swap(beside, behind);
 		}
@@ -806,31 +822,19 @@ static void ElemAddDrawnBullets(std::vector<ElemWord> &words, const std::vector<
 			return word.x0 >= dot.x1 - 0.5 ? word.x0 - dot.x1 : dot.x0 - word.x1;
 		};
 		const double size = beside->font_size;
-		if (dot.x1 - dot.x0 > 0.6 * size || distance(*beside) > 3.0 * size ||
-		    (behind && distance(*behind) < 1.5 * size) || ElemIsListMarkerLine(beside->text + " ") ||
-		    !places.emplace(std::llround(dot.x0 / 2.0), std::llround(middle / 2.0)).second) {
-			continue;
+		if (dot.x1 - dot.x0 <= 0.6 * size && distance(*beside) <= 3.0 * size &&
+		    !(behind && distance(*behind) < 1.5 * size) && !ElemIsListMarkerLine(beside->text + " ")) {
+			bullets.emplace_back(beside, &dot);
 		}
-		ElemWord bullet(*beside);
-		bullet.text = "\xE2\x80\xA2";
-		bullet.x0 = dot.x0;
-		bullet.x1 = dot.x1;
-		bullet.on_page.x0 = dot.x0;
-		bullet.on_page.x1 = dot.x1;
-		bullet.style = pdf_page::FontStyle();
-		bullet.space_drawn_after = true;
-		bullet.space_drawn_before = true;
-		bullet.has_space_after = true;
-		bullet.turned_run = -1;
-		bullets.emplace_back(std::move(bullet), &dot);
 	}
 	for (auto &bullet : bullets) {
 		auto &dot = *bullet.second;
-		if (std::any_of(bullets.begin(), bullets.end(), [&](const std::pair<ElemWord, const pdf_page::Dot *> &other) {
-			    return other.second != &dot && std::fabs(other.second->x0 - dot.x0) < 1.0 &&
-			           std::fabs(other.second->y0 - dot.y0) < 12.0 * bullet.first.font_size;
+		if (std::any_of(bullets.begin(), bullets.end(), [&](const std::pair<ElemWord *, const pdf_page::Dot *> &other) {
+			    return other.first != bullet.first && std::fabs(other.second->x0 - dot.x0) < 1.0 &&
+			           std::fabs(other.second->y0 - dot.y0) < 12.0 * bullet.first->font_size;
 		    })) {
-			words.push_back(bullet.first);
+			bullet.first->bullet_x0 = dot.x0;
+			bullet.first->bullet_x1 = dot.x1;
 		}
 	}
 }
@@ -878,7 +882,7 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 		out.tables = ElemTakeOutTables(words, page.Rules(), dimensions.first, dimensions.second);
 	}
 	if (!out.is_ocr) {
-		ElemAddDrawnBullets(words, page.Dots());
+		ElemFindDrawnBullets(words, page.Dots());
 	}
 	if (!words.empty()) {
 		out.lines = ElemBuildLines(std::move(words), dimensions.first, dimensions.second);

@@ -133,7 +133,7 @@ string StyledText(std::vector<Span> words) {
 	}
 	string out;
 	for (auto &span : spans) {
-		string mark;
+		string mark, after;
 		if (span.style.monospaced && spans.size() == 1 && !HasLetter(span.text)) {
 			mark = ""; // a page number
 		} else if (span.style.monospaced) {
@@ -141,7 +141,12 @@ string StyledText(std::vector<Span> words) {
 		} else if (span.style.bold || span.style.italic) {
 			mark = span.style.bold && span.style.italic ? "***" : span.style.bold ? "**" : "*";
 		}
-		out += (span.space_before && !out.empty() ? " " : "") + mark + span.text + mark;
+		// A word is one piece here, so a comma after the last bold one seems bold as well.
+		while (!mark.empty() && spans.size() > 1 && span.text.size() > 1 && strchr(",.;:", span.text.back())) {
+			after.insert(after.begin(), span.text.back());
+			span.text.pop_back();
+		}
+		out += (span.space_before && !out.empty() ? " " : "") + mark + span.text + mark + after;
 	}
 	return out;
 }
@@ -329,6 +334,9 @@ bool HadRoomFor(const ElemLine &line, const ElemLine &next, double left, double 
 		++last;
 	}
 	double needed = last->x1 - next.words.front().x0 + 0.6 * (line.y1 - line.y0);
+	if (!LayoutLinesNeedSpace(line.text, next.text)) {
+		needed = 2.5 * next.words.front().font_size; // Chinese and Japanese break between any two letters
+	}
 	// Within a sentence the margin may just be a little narrower here than elsewhere.
 	if (strchr(".:;!?", line.text.back()) == nullptr) {
 		needed += 0.1 * (right - left);
@@ -368,9 +376,47 @@ bool TypeChanges(const ElemLine &line, const ElemLine &next) {
 	                    : !next.words.front().style.bold && !StartsLowerCase(next.words.front().text);
 }
 
+// Right-to-left lines start at the right. Their mirror image can be read like any other.
+ElemLine Mirrored(ElemLine line) {
+	auto mirror = [](double &x0, double &x1) {
+		std::swap(x0, x1);
+		x0 = -x0;
+		x1 = -x1;
+	};
+	mirror(line.x0, line.x1);
+	mirror(line.column_x0, line.column_x1);
+	for (auto &word : line.words) {
+		mirror(word.x0, word.x1);
+	}
+	return line;
+}
+
+bool IsRightToLeft(const ElemLine &line) {
+	return line.words.back().right_to_left;
+}
+
+// How far in a line starts, from the side it is read from.
+double StartOf(const ElemLine &line) {
+	return IsRightToLeft(line) ? -line.x1 : line.x0;
+}
+
 // Where the paragraphs of a block start. The block ends at a gap; many documents have none
 // between paragraphs, but indent the first line or just end the last one early.
-std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end) {
+std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end, bool is_item) {
+	if (IsRightToLeft(*begin)) {
+		std::vector<ElemLine> mirrored;
+		std::transform(begin, end, std::back_inserter(mirrored), Mirrored);
+		for (auto &line : mirrored) {
+			for (auto &word : line.words) {
+				word.right_to_left = false;
+			}
+		}
+		std::vector<LineIterator> starts;
+		for (auto &start : ParagraphStarts(mirrored.begin(), mirrored.end(), is_item)) {
+			starts.push_back(begin + (start - mirrored.cbegin()));
+		}
+		return starts;
+	}
 	std::vector<LineIterator> starts {begin};
 	for (auto column = begin; column != end;) {
 		auto column_end = column + 1;
@@ -378,6 +424,13 @@ std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end) 
 		while (column_end != end && column_end->reading_y0 > (column_end - 1)->reading_y0) {
 			left = MinValue(left, column_end->x0);
 			++column_end;
+		}
+		if (is_item && column == begin && column_end - column > 1) {
+			// The lines after the first hang under its text and not under its marker.
+			left = NumericLimits<double>::Maximum();
+			for (auto line = column + 1; line != column_end; ++line) {
+				left = MinValue(left, line->x0);
+			}
 		}
 		if (column->words.front().rotation != 0) {
 			column = column_end; // x does not run along these lines
@@ -540,11 +593,12 @@ public:
 		page = page_number;
 		previous_y0 = line.reading_y0;
 		const double tolerance = 0.7 * (line.y1 - line.y0);
-		while (!lefts.empty() && line.x0 < lefts.back() - tolerance) {
+		const double left = StartOf(line);
+		while (!lefts.empty() && left < lefts.back() - tolerance) {
 			lefts.pop_back();
 		}
-		if (lefts.empty() || line.x0 > lefts.back() + tolerance) {
-			lefts.push_back(line.x0);
+		if (lefts.empty() || left > lefts.back() + tolerance) {
+			lefts.push_back(left);
 		}
 		return lefts.size() - 1;
 	}
@@ -823,7 +877,7 @@ string ToMarkdown(std::vector<PdfElementPage> &pages) {
 			add_heading(element->relative_size, begin, end);
 			continue;
 		}
-		auto starts = ParagraphStarts(begin, end);
+		auto starts = ParagraphStarts(begin, end, element->element_type == "list_item");
 		starts.push_back(end);
 		const double body_size = element->font_size / element->relative_size;
 		// A title with a number in front looks like an item of a list, but text follows it and not
@@ -841,7 +895,7 @@ string ToMarkdown(std::vector<PdfElementPage> &pages) {
 				add_heading(1.0, from, to);
 			} else {
 				// A paragraph set in from the marker belongs to its item.
-				const bool in_item = is_list_item && from->x0 - begin->x0 > 0.7 * (begin->y1 - begin->y0);
+				const bool in_item = is_list_item && StartOf(*from) - StartOf(*begin) > 0.7 * (begin->y1 - begin->y0);
 				add((in_item ? indent + "    " : "") + ParagraphToMarkdown(from, to), StartsWithLetterMarker(*from));
 			}
 		}
