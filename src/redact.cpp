@@ -330,9 +330,8 @@ static std::vector<int> BrokenTextRedactions(ClientContext &context, const strin
 	for (const auto &plan : plans) {
 		planned.push_back(plan.first);
 	}
-	string written;
-	ReadAllBytes(context, output_path, written);
-	const auto drawings = DrawingsOf(written, "", planned);
+	FileBytes written;
+	const auto drawings = DrawingsOf(BorrowAllBytes(context, output_path, written), "", planned);
 	std::vector<int> broken;
 	for (idx_t i = 0; i < planned.size(); i++) {
 		if (!TextRedactionHolds(plans.at(planned[i]), drawings[i], pages[planned[i]].bars)) {
@@ -356,8 +355,8 @@ static void PdfRedactExecuteFile(ClientContext &context, const string &input_pat
 		throw InvalidInputException("pdf_redact: output path must differ from input path '%s'", input_path);
 	}
 
-	string bytes;
-	ReadAllBytes(context, input_path, bytes);
+	FileBytes storage;
+	const auto &bytes = BorrowAllBytes(context, input_path, storage);
 	auto doc = LoadDoc("pdf_redact", bytes, password, input_path);
 	const int page_count = doc->pages();
 

@@ -1,5 +1,6 @@
 // PDF/A rules about how the file is written: they concern bytes that a PDF library hides.
 #include "pdfa_internal.hpp"
+#include "qpdf_guard.hpp"
 #include "pdfa_lexer.hpp"
 
 #include <qpdf/QPDFXRefEntry.hh>
@@ -262,9 +263,8 @@ static void CheckObjectStream(Checker &checker, QPDFObjectHandle stream) {
 	if (!stream.isStream() || !stream.getDict().getKey("/First").isInteger()) {
 		return;
 	}
-	const auto buffer = stream.getStreamData(qpdf_dl_generalized);
-	const std::string data(reinterpret_cast<const char *>(buffer->getBuffer()), buffer->getSize());
-	Lexer lexer(data, static_cast<size_t>(stream.getDict().getKey("/First").getIntValue()));
+	const pdf_qpdf::StreamData data(stream);
+	Lexer lexer(data.Bytes(), static_cast<size_t>(stream.getDict().getKey("/First").getIntValue()));
 	CheckValue(checker, lexer, ObjectId(stream));
 }
 

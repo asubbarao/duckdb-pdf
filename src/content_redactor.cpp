@@ -1,5 +1,6 @@
 // Takes glyphs out of a page's content streams (C++17 TU, no duckdb headers).
 #include "content_redactor.hpp"
+#include "qpdf_guard.hpp"
 #include "qpdf_internal.hpp"
 
 #include <qpdf/Pl_String.hh>
@@ -319,6 +320,7 @@ struct RedactedStream {
 RedactedStream RedactStream(QPDF &doc, QPDFPageObjectHelper &page_or_form, QPDFObjectHandle resources,
                             StringCursor &cursor, int depth) {
 	const auto start = cursor.next;
+	const ContentMemory content_memory(page_or_form);
 	SpokenPassages silenced;
 	for (bool is_first = true;; is_first = false) {
 		cursor.next = start;

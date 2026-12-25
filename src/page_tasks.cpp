@@ -18,6 +18,7 @@ public:
 				throw InterruptException();
 			}
 		});
+		MemoryScope memory(context);
 		work();
 	}
 

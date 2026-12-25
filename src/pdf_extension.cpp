@@ -12,6 +12,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.SetDescription("PDF text, layout, OCR, inspection, rendering and document operations.");
 	HandlePopplerMessages();
 	pdf_qpdf::DiscardQpdfMessages();
+	pdf_qpdf::LimitQpdf();
 	pdf::PdfRegistry registry(loader);
 	pdf::RegisterReadPages(registry);
 	pdf::RegisterReadWords(registry);

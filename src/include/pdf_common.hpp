@@ -24,6 +24,7 @@
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parallel/callback_async_task.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 // poppler-cpp — text extraction + page rendering + metadata
 #include <poppler-document.h>
@@ -49,6 +50,7 @@
 // visible here; NO qpdf header may be included in this file.
 #include "qpdf_ops.hpp"
 #include "pdf_interrupt.hpp"
+#include "pdf_memory.hpp"
 
 // tesseract + leptonica — OCR for scanned / image-only PDFs. Isolated into
 // ocr_ops.cpp (mirrors the qpdf TU isolation): this file never includes
@@ -129,11 +131,24 @@ struct PopplerDocGuard {
 #endif
 };
 
-// Makes pdf_interrupt::Check on this thread stop when the query of `context` is cancelled.
+// Counts what the sources without DuckDB reserve on this thread against the memory limit.
+struct MemoryScope : public pdf_memory::Scope {
+	explicit MemoryScope(ClientContext &context)
+	    : pdf_memory::Scope(
+	          [&context](size_t size) { BufferManager::GetBufferManager(context).ReserveMemory(size); },
+	          [&context](size_t size) { BufferManager::GetBufferManager(context).FreeReservedMemory(size); }) {
+	}
+};
+
+// Makes pdf_interrupt::Check on this thread stop when the query of `context` is cancelled,
+// and counts memory for that query.
 struct InterruptScope : public pdf_interrupt::Scope {
 	explicit InterruptScope(ClientContext &context)
-	    : pdf_interrupt::Scope([&context]() { context.BlockingInterruptCheck(); }) {
+	    : pdf_interrupt::Scope([&context]() { context.BlockingInterruptCheck(); }), memory(context) {
 	}
+
+private:
+	MemoryScope memory;
 };
 
 string UStringToUtf8(const poppler::ustring &u);

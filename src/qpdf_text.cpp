@@ -1,5 +1,7 @@
 // Text in Helvetica in a qpdf document, and drawing on top of its pages; see qpdf_text.hpp.
 #include "qpdf_text.hpp"
+#include "pdf_interrupt.hpp"
+#include "qpdf_guard.hpp"
 #include "qpdf_internal.hpp"
 #include "winansi.hpp"
 
@@ -258,6 +260,9 @@ namespace {
 class BalanceFilter : public QPDFObjectHandle::TokenFilter {
 public:
 	void handleToken(const QPDFTokenizer::Token &token) override {
+		if (++tokens % 65536 == 0) {
+			pdf_interrupt::Check();
+		}
 		if (token.getType() == QPDFTokenizer::tt_bad) {
 			// Such as a string without an end, which would take in whatever follows it.
 			dropped = true;
@@ -281,6 +286,8 @@ public:
 	bool dropped = false;
 
 private:
+	size_t tokens = 0; // read so far
+
 	bool Drops(const std::string &op) {
 		if (op == "q" || op == "BT" || op == "BMC" || op == "BDC") {
 			opened.push_back(op == "q" ? 'q' : op == "BT" ? 'B' : 'M');
@@ -306,11 +313,13 @@ private:
 
 void BalanceContent(QPDF &doc, QPDFPageObjectHelper &page) {
 	BalanceFilter filter;
+	const ContentMemory content_memory(page);
 	Pl_Buffer balanced("balanced content");
 	try {
 		page.filterContents(&filter, &balanced);
 	} catch (const std::exception &) {
-		return; // content that cannot be decoded is not drawn either
+		pdf_interrupt::Check(); // a cancelled query looks like damage
+		return;                 // content that cannot be decoded is not drawn either
 	}
 	const auto closing = filter.Closing();
 	if (filter.dropped) {

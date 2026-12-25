@@ -1,0 +1,176 @@
+# name: test/sql/pdf_hostile.test
+# description: files made to exhaust memory or the stack get an error or are read up to a limit, and the database goes on
+# group: [sql]
+
+require pdf
+
+# 4 KB, with page content and XMP that each unpack to 1.2 GB (test/data/gen_unpacks_large.py).
+statement error
+SELECT * FROM pdf_check('test/data/unpacks_large.pdf', standard := 'pdfa-2b');
+----
+pdf_check: cannot process 'test/data/unpacks_large.pdf': it has a stream that unpacks to more than 512 MB
+
+statement error
+SELECT pdf_stamp('test/data/unpacks_large.pdf', '{TEST_DIR}/stamped.pdf', {mode: 'watermark', text: 'x'});
+----
+pdf_stamp: cannot process 'test/data/unpacks_large.pdf': it has a stream that unpacks to more than 512 MB
+
+# What needs no unpacked copy keeps the streams as they are.
+query I
+SELECT pdf_rewrite('test/data/unpacks_large.pdf', '{TEST_DIR}/repaired.pdf', {mode: 'repair'}) IS NOT NULL;
+----
+true
+
+query I
+SELECT file_size < 10000 FROM pdf_info('{TEST_DIR}/repaired.pdf');
+----
+true
+
+# Unpacking counts against the memory limit.
+statement ok
+SET memory_limit = '100MB';
+
+statement error
+SELECT * FROM pdf_check('test/data/unpacks_large.pdf', standard := 'pdfa-2b');
+----
+Out of Memory Error: pdf_check: 'test/data/unpacks_large.pdf' needs more memory
+
+# So do the files that scalar functions read.
+statement ok
+COPY (SELECT string_agg(md5(i::VARCHAR), ' ') AS t FROM range(20000) r(i)) TO '{TEST_DIR}/large.pdf' (FORMAT pdf);
+
+statement ok
+SET memory_limit = '100KB';
+
+statement error
+SELECT length(pdf_text('{TEST_DIR}/large.pdf'));
+----
+Out of Memory
+
+statement ok
+RESET memory_limit;
+
+# A cancelled query stops while a stream is unpacked.
+statement ok
+SET max_execution_time = 200;
+
+statement error
+SELECT pdf_text('test/data/unpacks_large.pdf');
+----
+Query exceeded maximum execution time
+
+statement ok
+RESET max_execution_time;
+
+# Files with 100,000 objects that each lead to the next. They have no table of objects, which is rebuilt.
+statement ok
+CREATE MACRO link(n) AS (n + 100) || ' 0 R';
+
+statement ok
+CREATE MACRO chain(catalog, page, inner_object, last_object) AS TABLE
+SELECT ('%PDF-1.7' || chr(10) ||
+	'1 0 obj <</Type/Catalog/Pages 2 0 R ' || catalog || '>> endobj' || chr(10) ||
+	'2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj' || chr(10) ||
+	'3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R ' || page || '>> endobj' || chr(10) ||
+	'4 0 obj <</Length 43>> stream' || chr(10) || 'BT /F1 12 Tf 72 700 Td (Hello world) Tj ET ' || chr(10) || 'endstream endobj' || chr(10) ||
+	'5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj' || chr(10) ||
+	string_agg((i + 100) || ' 0 obj ' || CASE WHEN i = 99999 THEN last_object ELSE replace(inner_object, 'NEXT', link(i + 1)) END || ' endobj', chr(10) ORDER BY i) ||
+	chr(10) || 'trailer <</Root 1 0 R/Size 100100>>' || chr(10) || '%%EOF')::BLOB AS content
+FROM range(100000) r(i);
+
+statement ok
+COPY (FROM chain('/AcroForm<</Fields[100 0 R]>>', '/Resources<</Font<</F1 5 0 R>>>>', '<</T(a)/Kids[NEXT]>>', '<</T(a)/FT/Tx>>')) TO '{TEST_DIR}/fields.pdf' (FORMAT blob);
+
+statement ok
+COPY (FROM chain('/Names<</Dests 100 0 R/EmbeddedFiles 100 0 R>>/PageLabels 100 0 R', '/Resources<</Font<</F1 5 0 R>>>>', '<</Kids[NEXT]>>', '<</Names[]/Nums[]>>')) TO '{TEST_DIR}/names.pdf' (FORMAT blob);
+
+statement ok
+COPY (FROM chain('/Outlines<</First 100 0 R>>', '/Resources<</Font<</F1 5 0 R>>>>', '<</Title(a)/First NEXT>>', '<</Title(a)>>')) TO '{TEST_DIR}/outline.pdf' (FORMAT blob);
+
+statement ok
+COPY (FROM chain('/StructTreeRoot<</K 100 0 R>>', '/Resources<</Font<</F1 5 0 R>>>>', '<</S/Div/K NEXT>>', '<</S/Div>>')) TO '{TEST_DIR}/tags.pdf' (FORMAT blob);
+
+statement ok
+COPY (FROM chain('', '/Resources<</Font<</F1 5 0 R>>/ExtGState<</G<</HT 100 0 R>>>>>>', '<</HalftoneType 5/Default NEXT>>', '<</HalftoneType 1>>')) TO '{TEST_DIR}/halftones.pdf' (FORMAT blob);
+
+statement ok
+COPY (SELECT replace(decode(content), '2 0 obj <</Type/Pages/Kids[3 0 R]', '2 0 obj <</Type/Pages/Kids[100 0 R]')::BLOB
+	FROM chain('', '/Resources<</Font<</F1 5 0 R>>>>', '<</Type/Pages/Count 1/Kids[NEXT]>>', '<</Type/Pages/Count 1/Kids[3 0 R]>>')) TO '{TEST_DIR}/pages.pdf' (FORMAT blob);
+
+# Reading goes as deep as it is useful, checking and copying without the stack.
+foreach file fields names outline tags halftones
+
+query I
+SELECT trim(pdf_text('{TEST_DIR}/{file}.pdf'));
+----
+Hello world
+
+query I
+SELECT count(*) > 0 FROM pdf_check('{TEST_DIR}/{file}.pdf', standard := 'pdfa-2b');
+----
+true
+
+endloop
+
+query I
+SELECT trim(pdf_text('{TEST_DIR}/pages.pdf'));
+----
+Hello world
+
+# What cannot be done says why and names the file that was read.
+statement error
+SELECT pdf_merge(['{TEST_DIR}/halftones.pdf'], '{TEST_DIR}/merged.pdf');
+----
+halftones.pdf': its objects are nested more than 1000 levels deep
+
+statement error
+SELECT pdf_rewrite('{TEST_DIR}/pages.pdf', '{TEST_DIR}/repaired.pdf', {mode: 'repair'});
+----
+pages.pdf': its objects are nested more than 1000 levels deep
+
+statement error
+SELECT * FROM pdf_split('{TEST_DIR}/fields.pdf', '{TEST_DIR}');
+----
+fields.pdf': its objects are nested more than 1000 levels deep
+
+foreach kind outline structure attachments pages fonts destinations form_fields annotations
+
+foreach file fields names outline tags halftones
+
+statement ok
+SELECT * FROM pdf_objects('{TEST_DIR}/{file}.pdf', kind := '{kind}');
+
+endloop
+
+endloop
+
+# An annotation whose field is its own grandparent.
+statement ok
+COPY (SELECT ('%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Annots[4 0 R]>> endobj
+4 0 obj <</Type/Annot/Subtype/Widget/Rect[0 0 9 9]/AP<</N 4 0 R>>/Parent 5 0 R>> endobj
+5 0 obj <</T(a)/Parent 6 0 R>> endobj
+6 0 obj <</T(b)/Parent 5 0 R>> endobj
+trailer <</Root 1 0 R/Size 7>>
+%%EOF')::BLOB) TO '{TEST_DIR}/cycle.pdf' (FORMAT blob);
+
+query I
+SELECT count(*) > 0 FROM pdf_check('{TEST_DIR}/cycle.pdf', standard := 'pdfa-2b');
+----
+true
+
+# OCR works in DuckDB's directory for temporary files and leaves nothing there.
+statement ok
+SET temp_directory = '{TEST_DIR}/work';
+
+query I
+SELECT count(*) FROM pdf_ocr('test/data/hello.pdf', '{TEST_DIR}/ocr.pdf', force := true);
+----
+1
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/work/*');
+----
+0

@@ -2,6 +2,7 @@
 // (C++17 TU, no duckdb headers).
 #include "content_redactor.hpp"
 #include "pdf_interrupt.hpp"
+#include "qpdf_guard.hpp"
 #include "qpdf_internal.hpp"
 #include "qpdf_ops.hpp"
 
@@ -158,6 +159,7 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 	QPDF clean;
 	clean.emptyPDF();
 	QPDFPageDocumentHelper clean_pages(clean);
+	QPDFObjGen::set copied;
 	for (auto &page_helper : page_helpers) {
 		auto page = page_helper.getObjectHandle();
 		page.removeKey("/Annots");
@@ -167,6 +169,7 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 		page.removeKey("/StructParents");
 		page.removeKey("/Thumb");
 		page.removeKey("/B");
+		CheckNesting(page, copied, input);
 		clean_pages.addPage(page, false);
 	}
 	QPDFWriter writer(clean, output.c_str());
