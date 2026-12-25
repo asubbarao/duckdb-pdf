@@ -81,8 +81,10 @@ by its own evaluator; the other rows are the scores it publishes.
 | markitdown | 0.589 | 0.844 | 0.273 | 0.000 |
 
 OCR of 9 pages, each scanned in 22 ways (`bench/ocr.py --conditions all`): duckdb-pdf finds
-more words than pytesseract in all 22, 0.977 against 0.928 on a plain 200 dpi scan. On a fax,
-pytesseract keeps more characters in order (0.865 against 0.843).
+more words than pytesseract in all 22, 0.976 against 0.927 on a plain 200 dpi scan and 0.921
+against 0.890 on a fax. It keeps more characters in order in 21, and on the fax both keep
+0.865. On 16 other pages it finds 0.929 of the words against 0.871, and keeps 0.735 of the
+characters in order against 0.712.
 
 US documents of ICDAR and odd-numbered documents of opendataloader-bench are the development
 set; EU documents and even numbers are held back, so a gain has to show on files nobody

@@ -317,6 +317,27 @@ public:
 			FlipTextMatrix(*state);
 		}
 	}
+	// Colour gradients hold no text. Poppler otherwise cuts each into thousands of small
+	// polygons and hands them over one by one.
+	bool useShadedFills(int) override {
+		return true;
+	}
+	bool functionShadedFill(GfxState *, GfxFunctionShading *) override {
+		return true;
+	}
+	bool axialShadedFill(GfxState *, GfxAxialShading *, double, double) override {
+		return true;
+	}
+	bool radialShadedFill(GfxState *, GfxRadialShading *, double, double) override {
+		return true;
+	}
+	bool gouraudTriangleShadedFill(GfxState *, GfxGouraudTriangleShading *) override {
+		return true;
+	}
+	bool patchMeshShadedFill(GfxState *, GfxPatchMeshShading *) override {
+		return true;
+	}
+
 	void incCharCount(int count) override {
 		position += count;
 		TextOutputDev::incCharCount(count);
