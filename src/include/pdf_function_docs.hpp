@@ -125,8 +125,8 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
     {"pdf_sign", PdfFunctionForm::TABLE, "input,output,certificate,key",
      "Sign a PDF with a certificate and a key, both PEM files, and write a new PDF. key_password opens the "
      "key; reason, location and signer_name are stored in the signature. An empty signature field called "
-     "field_name is signed visibly; without one the signature is invisible. A PDF that is signed already is "
-     "refused. pdf_objects kind signatures reads signatures.",
+     "field_name is signed visibly; without one the signature is invisible. A PDF that is signed already keeps its "
+     "signatures valid: the new one is appended. pdf_objects kind signatures reads signatures.",
      "SELECT * FROM pdf_sign('document.pdf', 'signed.pdf', 'cert.pem', 'key.pem');"},
     {"write_pdf", PdfFunctionForm::SCALAR, "content,output_path",
      "Write text to a new PDF and return its path. Without output_path the PDF is a temporary file. Text "

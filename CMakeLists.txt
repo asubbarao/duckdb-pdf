@@ -139,6 +139,7 @@ set(EXTENSION_SOURCES
     src/qpdf_ops.cpp
     src/qpdf_forms.cpp
     src/qpdf_images.cpp
+    src/qpdf_incremental.cpp
     src/qpdf_page_writer.cpp
     src/qpdf_signatures.cpp
     src/qpdf_stamp.cpp
@@ -239,6 +240,7 @@ set_source_files_properties(
   src/qpdf_ops.cpp
   src/qpdf_forms.cpp
   src/qpdf_images.cpp
+  src/qpdf_incremental.cpp
   src/qpdf_page_writer.cpp
   src/qpdf_redact.cpp
   src/qpdf_signatures.cpp

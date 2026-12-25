@@ -120,7 +120,7 @@ struct PdfSignBindData : public TableFunctionData {
 	string reason;
 	string location;
 	string signer_name;
-	string field_name = "Signature1";
+	string field_name; // empty for the first free one
 	string password;
 };
 
@@ -151,9 +151,6 @@ static unique_ptr<FunctionData> PdfSignBind(ClientContext &context, TableFunctio
 			result->password = StringValue::Get(kv.second);
 		}
 	}
-	if (result->field_name.empty()) {
-		result->field_name = "Signature1";
-	}
 	return_types = {LogicalType::VARCHAR, LogicalType::VARCHAR};
 	names = {"output", "field_name"};
 	return std::move(result);
@@ -169,17 +166,22 @@ static void PdfSignScan(ClientContext &context, TableFunctionInput &data_p, Data
 		PdfCheckAccess(context, bind.cert_path);
 		PdfCheckAccess(context, bind.key_path);
 		PdfOpsCheckInOut("pdf_sign", bind.input, bind.output);
+		if (bind.cert_path.empty() || bind.key_path.empty()) {
+			throw InvalidInputException("pdf_sign: the path of the certificate or of the key is empty");
+		}
 		PdfOpsCheckInputExists("pdf_sign", bind.cert_path);
 		PdfOpsCheckInputExists("pdf_sign", bind.key_path);
+		string field_name;
 		try {
 			AtomicPdfOutput staged(bind.output);
-			pdf_qpdf::SignDetached(bind.input, staged.TempPath(), bind.cert_path, bind.key_path, bind.key_password,
-			                       bind.reason, bind.location, bind.signer_name, bind.field_name, bind.password);
+			field_name =
+			    pdf_qpdf::SignDetached(bind.input, staged.TempPath(), bind.cert_path, bind.key_path, bind.key_password,
+			                           bind.reason, bind.location, bind.signer_name, bind.field_name, bind.password);
 			staged.Commit();
 		} catch (const std::exception &e) {
 			ThrowPdfError("pdf_sign", bind.input, e);
 		}
-		st.rows.push_back({Value(bind.output), Value(bind.field_name)});
+		st.rows.push_back({Value(bind.output), Value(field_name)});
 		st.executed = true;
 	}
 	PdfQpdfRowsEmit(st, output);
