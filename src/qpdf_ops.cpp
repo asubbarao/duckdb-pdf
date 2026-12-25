@@ -127,36 +127,6 @@ std::vector<QPDFPageObjectHelper> PagesOf(QPDF &doc, const std::string &path) {
 	return pages;
 }
 
-// Writes pages that came from `source`, encrypted as that is.
-static void WriteLikeSource(QPDF &doc, QPDF &source, const std::string &output) {
-	QPDFWriter writer(doc, output.c_str());
-	if (source.isEncrypted()) {
-		writer.copyEncryptionParameters(source);
-	}
-	writer.write();
-}
-
-void Merge(const std::vector<std::string> &inputs, const std::string &output, const std::string &password) {
-	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
-	QPDF merged;
-	merged.emptyPDF();
-	QPDFPageDocumentHelper merged_pages(merged);
-	// Sources must outlive the write: addPage on a foreign page copies
-	// lazily; objects are pulled from the source during QPDFWriter::write.
-	std::vector<std::unique_ptr<QPDF>> sources;
-	for (auto &in_path : inputs) {
-		auto source = std::make_unique<QPDF>();
-		OpenQpdfFile(*source, in_path, password);
-		for (auto &page : PagesOf(*source, in_path)) {
-			merged_pages.addPage(page, false);
-		}
-		sources.push_back(std::move(source));
-	}
-	auto encrypted = std::find_if(sources.begin(), sources.end(),
-	                              [](const std::unique_ptr<QPDF> &source) { return source->isEncrypted(); });
-	WriteLikeSource(merged, encrypted == sources.end() ? *sources.front() : **encrypted, output);
-}
-
 void Rotate(const std::string &input, const std::string &output, int degrees, bool all_pages,
             const std::string &pages_spec, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
@@ -179,69 +149,6 @@ void Rotate(const std::string &input, const std::string &output, int degrees, bo
 	}
 	QPDFWriter writer(doc, output.c_str());
 	writer.write();
-}
-
-// Each split page is staged beside its destination so failed writes do not
-// truncate existing files or a source reached through an alias.
-void Split(const std::string &input, const std::string &output_dir, const std::string &stem,
-           const std::string &password, std::vector<std::pair<int, std::string>> &emitted) {
-	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
-	QPDF doc;
-	OpenQpdfFile(doc, input, password);
-	auto pages = PagesOf(doc, input);
-	auto page_count = static_cast<int>(pages.size());
-	auto pad_width = std::to_string(page_count).size();
-	for (int page_idx = 0; page_idx < page_count; page_idx++) {
-		std::string page_no = std::to_string(page_idx + 1);
-		while (page_no.size() < pad_width) {
-			page_no = "0" + page_no;
-		}
-		std::string out_path = output_dir + "/" + stem + "_p" + page_no + ".pdf";
-		QPDF single;
-		single.emptyPDF();
-		QPDFPageDocumentHelper single_pages(single);
-		single_pages.addPage(pages[page_idx], false);
-		pdf_files::StagedFile staged(out_path);
-		WriteLikeSource(single, doc, staged.TempPath());
-		staged.Commit();
-		emitted.emplace_back(page_idx + 1, out_path);
-	}
-}
-
-void SplitRanges(const std::string &input, const std::string &output_dir, const std::string &stem,
-                 const std::vector<std::pair<int, int>> &ranges, const std::string &password,
-                 std::vector<std::string> &emitted) {
-	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
-	QPDF doc;
-	OpenQpdfFile(doc, input, password);
-	auto pages = PagesOf(doc, input);
-	auto page_count = static_cast<int>(pages.size());
-	auto pad_width = std::to_string(ranges.size()).size();
-	int doc_idx = 0;
-	for (auto &range : ranges) {
-		doc_idx++;
-		int first = range.first;
-		int last = range.second;
-		if (first < 1 || last > page_count || first > last) {
-			throw std::runtime_error("SplitRanges: invalid page range [" + std::to_string(first) + "," +
-			                         std::to_string(last) + "] for a " + std::to_string(page_count) + "-page document");
-		}
-		std::string doc_no = std::to_string(doc_idx);
-		while (doc_no.size() < pad_width) {
-			doc_no = "0" + doc_no;
-		}
-		std::string out_path = output_dir + "/" + stem + "_doc" + doc_no + ".pdf";
-		QPDF single;
-		single.emptyPDF();
-		QPDFPageDocumentHelper single_pages(single);
-		for (int page_no = first; page_no <= last; page_no++) {
-			single_pages.addPage(pages[page_no - 1], false);
-		}
-		pdf_files::StagedFile staged(out_path);
-		WriteLikeSource(single, doc, staged.TempPath());
-		staged.Commit();
-		emitted.push_back(out_path);
-	}
 }
 
 void Compress(const std::string &input, const std::string &output, const std::string &password) {
@@ -353,36 +260,6 @@ void Decrypt(const std::string &input, const std::string &output, const std::str
 	QPDFWriter writer(doc, output.c_str());
 	writer.setPreserveEncryption(false);
 	writer.write();
-}
-
-void Pages(const std::string &input, const std::string &output, const std::string &ranges,
-           const std::string &password) {
-	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
-	QPDF source;
-	OpenQpdfFile(source, input, password);
-	auto pages = PagesOf(source, input);
-	auto page_count = static_cast<int>(pages.size());
-	// qpdf's own CLI range grammar; throws with a descriptive message on
-	// malformed / out-of-range specs.
-	auto selected = QUtil::parse_numrange(ranges.c_str(), page_count);
-	QPDF subset;
-	subset.emptyPDF();
-	QPDFPageDocumentHelper subset_pages(subset);
-	// copyForeignObject caches per source object, so adding the SAME page
-	// twice would insert one object twice (an error); shallow-copy repeats.
-	std::set<QPDFObjGen> seen;
-	for (int page_no : selected) {
-		auto &page = pages[page_no - 1];
-		auto og = page.getObjectHandle().getObjGen();
-		if (seen.count(og)) {
-			subset_pages.addPage(page.shallowCopyPage(), false);
-		} else {
-			subset_pages.addPage(page, false);
-			seen.insert(og);
-		}
-	}
-	// source must outlive the write: foreign pages are pulled lazily.
-	WriteLikeSource(subset, source, output);
 }
 
 std::vector<Annotation> ReadAnnotations(const std::string &pdf_bytes, const std::string &password) {

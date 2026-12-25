@@ -337,6 +337,15 @@ known and otherwise in Helvetica. Scripts in the form do not run, so calculated 
 to be filled as well. `flatten` (default false) turns all fields into page content, and
 keeps links and comments. `password` opens an encrypted input; the output stays encrypted.
 
+`pdf_merge`, `pdf_pages` with ranges and `pdf_split` keep what belongs to the pages they
+take: bookmarks, links, page labels, form fields, tags, layers and named destinations. A
+bookmark or link to a page that is left out goes with it; a heading above bookmarks that
+stay leads to the first of them. Two documents can use the same field name, which would make
+them one field, so the second becomes `name+1`. Title, author, language and viewer settings come
+from the first document, and the attachments of every document are kept, except by `pdf_split`.
+The result is a new document, so a signature stays visible on its page but no longer counts
+as one, and a merged file does not claim PDF/A.
+
 Whole-document `pdf_pages(input, output, {rotate: ...})` preserves the original
 document catalog, metadata and bookmarks. Optional `rotate_pages` defaults to
 all. The ranges overload extracts/reorders pages and then applies any rotation

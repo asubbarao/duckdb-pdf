@@ -143,6 +143,9 @@ set(EXTENSION_SOURCES
     src/scalar_families.cpp
     src/ocr_ops.cpp
     src/ocr_renderer.cpp
+    src/qpdf_assemble.cpp
+    src/qpdf_assemble_forms.cpp
+    src/qpdf_assemble_tags.cpp
     src/qpdf_ops.cpp
     src/qpdf_forms.cpp
     src/poppler_private_ops.cpp
@@ -231,6 +234,9 @@ set(_PDF_CXX17 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++17,-std=c++17>")
 set(_PDF_CXX14 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++14,-std=c++14>")
 set(_PDF_CXX20 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++20,-std=c++20>")
 set_source_files_properties(
+  src/qpdf_assemble.cpp
+  src/qpdf_assemble_forms.cpp
+  src/qpdf_assemble_tags.cpp
   src/qpdf_ops.cpp
   src/qpdf_forms.cpp
   src/qpdf_redact.cpp

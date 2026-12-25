@@ -66,7 +66,8 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "Page bounds, dpi and password are named table options.",
      "SELECT pdf_render('document.pdf', 1, {format: 'png', dpi: 150});"},
     {"pdf_merge", "inputs,output,options",
-     "Merge local input PDFs in list order and atomically publish the output. Optional STRUCT password opens the "
+     "Merge local input PDFs in list order, with their bookmarks, links, page labels, fields and attachments, and "
+     "atomically publish the output. Optional STRUCT password opens the "
      "encrypted inputs; the output is then encrypted like the first of them.",
      "SELECT pdf_merge(['first.pdf', 'second.pdf'], 'merged.pdf');"},
     {"pdf_pages", "input,output,ranges,options",
