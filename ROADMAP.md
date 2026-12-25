@@ -84,7 +84,7 @@ tuned against. The 0.006 to pypdfium2 on GeoTopo is mostly signs that we read co
 the reference text does not: it has `6=` for ≠ and `7→` for ↦. The rest is mostly spacing
 inside formulas and labels in figures.
 
-t never merged
+## 1. Fixes that were finished but never merged
 
 | ID | Item | Status |
 |---|---|---|
@@ -161,6 +161,7 @@ t never merged
 | N6 | OCR benchmark, and better OCR | `bench/ocr.py`: 22 pages drawn as scans, share of words found. At 300 dpi 98.7% became 99.0% (pytesseract 98.1%), at 200 dpi 97.4% became 98.6% (98.0%), at 150 dpi 91.6% became 97.0%. Tesseract now gets the grey picture with clean paper, not a black-and-white one, which costs 10% more time | done |
 | N7 | Apple Vision OCR loses the end of the last word on a line | [Issue 47](https://github.com/asubbarao/duckdb-pdf/issues/47). Not reproduced in 120 test pages on macOS 15.6.1, whose Vision has no Polish; the reported letters look Polish, so a newer model may be the cause. A repair exists and mends the damage when it is put in by hand. It waits for a page that fails | waiting on a failing page |
 | N8 | PDFium as an optional, permissively licensed backend | [Issue 46](https://github.com/asubbarao/duckdb-pdf/issues/46). Also the fastest and most accurate text above. A second engine doubles what must be tested, so S1 and A1 come first The reporter's company offered to write it, with the build, and the offer was accepted: the work is theirs. The license can become MIT once Poppler is gone | waiting on their pull request |
+| N9 | `FROM 'file.pdf'` and `FROM 'docs/*.pdf'` | CSV, Parquet and JSON files are read by name; a PDF gave "No extension found that is capable of reading the file" | done |
 
 ## Not doing
 

@@ -12,12 +12,11 @@ namespace pdf {
 // pdf_merge -> VARCHAR (the output path). Concatenates the inputs' pages in list order.
 string PdfMergeImpl(const vector<string> &inputs, const string &output, const string &password);
 
-// pdf_pages -> VARCHAR (the output path).
-// degrees must be a multiple of 90 (added to each page's existing rotation);
-// pages is 'all' (default) or a qpdf-style numeric range like '1-3,7' /
-// 'z' (last page) / 'r2' (second-to-last).
-string PdfRotateImpl(const string &input, const string &output, int32_t degrees, const string &pages_spec,
-                     const string &password);
+// pdf_pages with rotate -> VARCHAR (the output path). `ranges` selects pages as in
+// PdfPagesImpl; without it all of them are kept. degrees must be a multiple of 90, and is added to
+// each page's existing rotation. pages_spec, 'all' or a range, counts the pages of the output.
+string PdfRotateImpl(const string &input, const string &output, const string *ranges, int32_t degrees,
+                     const string &pages_spec, const string &password);
 
 string PdfCompressImpl(const string &input, const string &output, const string &password);
 

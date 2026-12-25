@@ -25,10 +25,10 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
     {"read_pdf", PdfFunctionForm::TABLE, "files",
      "Read the text of PDF files, one row per page. grain selects other rows: page (default), line, element "
      "(headings, paragraphs and list items), chunk (pieces of text for search, chunk_size bytes with overlap) "
-     "or table (one row per table row, with a list of cells). files is a path, a glob or a list of them. Pages "
-     "without a text layer are read through OCR (auto_ocr, default true); ocr := true reads every page that "
-     "way. ignore_errors skips files that cannot be read. An option that does not belong to the grain is an "
-     "error.",
+     "or table (one row per table row, with a list of cells). files is a path, a glob or a list of them; FROM "
+     "'file.pdf' is short for FROM read_pdf('file.pdf'). Pages without a text layer are read through OCR "
+     "(auto_ocr, default true); ocr := true reads every page that way. ignore_errors skips files that cannot be "
+     "read. An option that does not belong to the grain is an error.",
      "SELECT page, text FROM read_pdf('document.pdf');"},
     {"read_pdf_words", PdfFunctionForm::TABLE, "files",
      "Read the words of PDF files with their box, font, line and column, one row per word. Boxes are in points "
@@ -166,11 +166,11 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "SELECT poppler_version();"},
     {"read_pdf_elements", PdfFunctionForm::TABLE, "files",
      "Deprecated compatibility alias: use read_pdf(files, grain := 'element'), which returns the same rows. "
-     "Stays through 0.9.x.",
+     "Will be removed no earlier than 1.0.",
      "SELECT * FROM read_pdf('document.pdf', grain := 'element');"},
     {"pdf_to_text", PdfFunctionForm::SCALAR, "input,layout",
      "Deprecated compatibility alias: use pdf_text(input) or pdf_text(input, {layout: 'physical'}), which "
-     "return the same text. Stays through 0.9.x.",
+     "return the same text. Will be removed no earlier than 1.0.",
      "SELECT pdf_text('document.pdf', {layout: 'physical'});"},
 };
 

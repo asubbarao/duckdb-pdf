@@ -42,8 +42,8 @@
 
 // qpdf — document-level operations (pdf_merge / pdf_split / pdf_pages).
 // Content-preserving structural transforms; no rasterization, no poppler.
-// The qpdf implementation lives in its own C++17 translation unit
-// (qpdf_ops.cpp) because qpdf headers require C++17 while this TU must build
+// The qpdf implementation lives in C++17 translation units of its own
+// (qpdf_*.cpp) because qpdf headers require C++17 while this TU must build
 // at whatever standard DuckDB drives (C++11 on the Linux registry CI) — see
 // qpdf_ops.hpp for the ODR story. Only the plain-std-types interface is
 // visible here; NO qpdf header may be included in this file.
@@ -144,6 +144,10 @@ string PopplerPageText(const poppler::page &page, poppler::page::text_layout_enu
 // Character measurements count code points: std::string::size() is bytes, which
 // overstates accented, symbol and non-Latin text and shrinks every width ratio.
 int64_t Utf8CodepointCount(const string &text);
+
+// DuckDB requires UTF-8 of a VARCHAR, but names in a PDF, such as those of fonts and tags, can
+// hold any bytes. Those that are not UTF-8 are read as Latin-1, which most of the other writers use.
+string ValidUtf8(const string &text);
 
 // Direct DataChunk writers — allocate strings in DuckDB's vector heap (no Value intermediate).
 void OutString(Vector &v, idx_t row, const string &s);

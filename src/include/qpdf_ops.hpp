@@ -9,9 +9,9 @@
 // archive AND implicitly-inline definitions in a C++17 TU — `ld` then fails
 // with "multiple definition of duckdb::FileFlags::FILE_FLAGS_READ".
 //
-// The fix: qpdf_ops.cpp and qpdf_forms.cpp are the C++17 TUs (pinned in
-// CMakeLists.txt) and include qpdf + the standard library ONLY — no duckdb
-// headers, no poppler.
+// The fix: the sources that use qpdf (qpdf_*.cpp and others, listed in
+// CMakeLists.txt) are C++17 TUs and include qpdf + the standard library ONLY —
+// no duckdb headers, no poppler.
 // This header is the boundary: plain std types in, plain std types out, no
 // qpdf types, no duckdb types. The callers compile at DuckDB's own
 // standard and never see a qpdf header.

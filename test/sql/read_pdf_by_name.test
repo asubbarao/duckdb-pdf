@@ -1,0 +1,114 @@
+# name: test/sql/read_pdf_by_name.test
+# description: SELECT * FROM 'file.pdf' reads the file with read_pdf
+# group: [sql]
+
+require pdf
+
+query III
+SELECT filename, page, text FROM 'test/data/hello.pdf';
+----
+test/data/hello.pdf	1	Hello DuckDB
+
+# The same columns and rows.
+query I
+SELECT count(*) FROM ((FROM 'test/data/odd_pages.pdf') EXCEPT ALL (FROM read_pdf('test/data/odd_pages.pdf')));
+----
+0
+
+query II
+SELECT DISTINCT parse_filename(filename), page_count FROM 'test/data/hel*.pdf';
+----
+hello.pdf	1
+
+# The file's name without the ending is the alias, and an alias of the query's own goes before it.
+query II
+SELECT hello.page, h.page FROM 'test/data/hello.pdf' JOIN 'test/data/hello.pdf' h USING (page);
+----
+1	1
+
+query I
+SELECT first_column FROM 'test/data/hello.pdf' AS t(first_column);
+----
+test/data/hello.pdf
+
+# In any case.
+statement ok
+COPY (SELECT 'upper case') TO '{TEST_DIR}/UPPER.PDF' (FORMAT pdf);
+
+query I
+SELECT text FROM '{TEST_DIR}/UPPER.PDF';
+----
+upper case
+
+# Views, prepared statements and CTEs.
+statement ok
+CREATE VIEW pages AS FROM 'test/data/outline.pdf';
+
+query II
+SELECT count(*), (SELECT count(*) FROM pages) FROM pages;
+----
+3	3
+
+statement ok
+PREPARE read AS SELECT page FROM 'test/data/hello.pdf' WHERE page = ?;
+
+loop i 0 2
+
+query I
+EXECUTE read(1);
+----
+1
+
+endloop
+
+query I
+WITH c AS (FROM 'test/data/hello.pdf') SELECT count(*) FROM c a, c b;
+----
+1
+
+# A table, view or CTE of that name goes before the file.
+statement ok
+CREATE TABLE "test/data/hello.pdf" AS SELECT 42 AS answer;
+
+query I
+FROM 'test/data/hello.pdf';
+----
+42
+
+statement ok
+DROP TABLE "test/data/hello.pdf";
+
+query I
+WITH "test/data/hello.pdf" AS (SELECT 43) FROM "test/data/hello.pdf";
+----
+43
+
+# Errors are those of read_pdf.
+statement error
+FROM 'test/data/no_such_file.pdf';
+----
+read_pdf: file 'test/data/no_such_file.pdf' does not exist
+
+statement error
+FROM 'test/data/no_such_*.pdf';
+----
+read_pdf: no files match 'test/data/no_such_*.pdf'
+
+# Other names are left alone.
+statement error
+FROM 'test/data/gen_odd_pages.py';
+----
+No extension found that is capable of reading the file
+
+statement error
+FROM pdf;
+----
+Table with name pdf does not exist
+
+statement ok
+SET enable_external_access = false;
+
+statement error
+FROM 'test/data/hello.pdf';
+----
+Permission Error

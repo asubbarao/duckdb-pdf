@@ -100,12 +100,14 @@ set(EXTENSION_SOURCES
     src/png_writer.cpp
     src/page_tasks.cpp
     src/page_image.cpp
+    src/pdf_info.cpp
     src/pdf_options.cpp
     src/pdf_layout.cpp
     src/pdf_ruled_tables.cpp
     src/pdf_table_grid.cpp
     src/pdf_page_ocr.cpp
     src/read_pages.cpp
+    src/read_by_name.cpp
     src/read_words.cpp
     src/read_lines.cpp
     src/pdf_elements.cpp
@@ -137,8 +139,10 @@ set(EXTENSION_SOURCES
     src/qpdf_assemble_forms.cpp
     src/qpdf_assemble_tags.cpp
     src/qpdf_ops.cpp
+    src/qpdf_form_draw.cpp
     src/qpdf_forms.cpp
     src/qpdf_images.cpp
+    src/qpdf_inspect.cpp
     src/qpdf_page_writer.cpp
     src/qpdf_signatures.cpp
     src/qpdf_stamp.cpp
@@ -237,8 +241,10 @@ set_source_files_properties(
   src/qpdf_assemble_forms.cpp
   src/qpdf_assemble_tags.cpp
   src/qpdf_ops.cpp
+  src/qpdf_form_draw.cpp
   src/qpdf_forms.cpp
   src/qpdf_images.cpp
+  src/qpdf_inspect.cpp
   src/qpdf_page_writer.cpp
   src/qpdf_redact.cpp
   src/qpdf_signatures.cpp
@@ -450,10 +456,9 @@ if(NOT WIN32)
       ${TESSERACT_INCLUDE_DIRS} ${LEPTONICA_INCLUDE_DIRS}
       ${LIBQPDF_INCLUDE_DIRS} ${OPENSSL_INCLUDE_DIRS})
 
-    # zlib: qpdf_ops.cpp's minimal PNG encoder (pdf_images) calls
-    # crc32/compress2 directly. libqpdf links zlib for itself but does not
-    # re-export it, so we must link it ourselves. It is a system dylib on
-    # macOS/apt.
+    # zlib: cjk_cmaps.cpp unpacks its tables with it. libqpdf links zlib for
+    # itself but does not re-export it, so we must link it ourselves. It is a
+    # system dylib on macOS/apt.
     find_package(ZLIB REQUIRED)
 
     # ${CMAKE_DL_LIBS} is libdl on Linux (needed for the external OCR plugin
