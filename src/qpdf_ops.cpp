@@ -129,6 +129,26 @@ std::vector<QPDFPageObjectHelper> PagesOf(QPDF &doc, const std::string &path) {
 	return pages;
 }
 
+std::vector<int> PageRange(const std::string &range, int page_count) {
+	std::vector<int> numbers;
+	std::string reason = "it selects no page";
+	try {
+		numbers = QUtil::parse_numrange(range.c_str(), page_count);
+	} catch (const std::runtime_error &e) {
+		// "error at * in numeric range 1-3,*7: number 7 out of range"
+		reason = e.what();
+		const auto start = reason.rfind(": ");
+		reason = start == std::string::npos ? reason : reason.substr(start + 2);
+	}
+	if (numbers.empty()) {
+		throw std::runtime_error("'" + range + "' is not a range of the " + std::to_string(page_count) +
+		                         " pages of the document: " + reason +
+		                         ". A range looks like '1-3,7', without spaces; z is the last page, r2 the last but "
+		                         "one, and 'z-1' reverses the document");
+	}
+	return numbers;
+}
+
 void WriteOutput(QPDFWriter &writer) {
 	writer.registerProgressReporter(
 	    std::make_shared<QPDFWriter::FunctionProgressReporter>([](int) { pdf_interrupt::Check(); }));
@@ -156,9 +176,7 @@ void Rotate(const std::string &input, const std::string &output, int degrees, bo
 			selected.push_back(page_no);
 		}
 	} else {
-		// qpdf's own CLI range grammar; throws with a descriptive message
-		// on malformed / out-of-range specs.
-		selected = QUtil::parse_numrange(pages_spec.c_str(), page_count);
+		selected = PageRange(pages_spec, page_count);
 	}
 	for (int page_no : selected) {
 		pages[page_no - 1].rotatePage(degrees, true /* relative to existing rotation */);

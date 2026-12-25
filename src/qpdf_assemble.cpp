@@ -12,7 +12,6 @@
 #include <qpdf/QPDFPageLabelDocumentHelper.hh>
 #include <qpdf/QPDFWriter.hh>
 #include <qpdf/QPDFXRefEntry.hh>
-#include <qpdf/QUtil.hh>
 
 #include <algorithm>
 #include <stdexcept>
@@ -552,8 +551,7 @@ void Pages(const std::string &input, const std::string &output, const std::strin
            const std::string &password) {
 	SourceDocument source(input, password);
 	DocumentAssembler subset;
-	// qpdf's own CLI range grammar; throws with a descriptive message on malformed / out-of-range specs.
-	subset.Add(source, QUtil::parse_numrange(ranges.c_str(), static_cast<int>(source.pages.size())));
+	subset.Add(source, PageRange(ranges, static_cast<int>(source.pages.size())));
 	subset.Write(output);
 }
 

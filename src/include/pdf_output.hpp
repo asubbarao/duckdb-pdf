@@ -72,6 +72,9 @@ void PdfOpsCheckInputExists(const char *fn, const string &path);
 
 void PdfOpsCheckOutputDir(const char *fn, const string &dir);
 
+// The path of a file to write: not empty, not a directory, and in one that exists.
+void PdfOpsCheckOutputFile(const char *fn, const string &path);
+
 // pdf_merge(inputs LIST(VARCHAR), output VARCHAR) -> VARCHAR (the output path).
 // Concatenates the inputs' pages in list order. Build the list in SQL — the
 // glob recipe is: SELECT list(DISTINCT filename ORDER BY filename) FROM

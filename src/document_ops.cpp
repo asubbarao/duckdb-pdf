@@ -27,7 +27,7 @@ string PdfMergeImpl(const vector<string> &inputs, const string &output, const st
 			throw InvalidInputException("pdf_merge: output path must differ from input path '%s'", output);
 		}
 	}
-	PdfOpsCheckOutputDir("pdf_merge", PdfOpsParentDir(output));
+	PdfOpsCheckOutputFile("pdf_merge", output);
 	try {
 		AtomicPdfOutput staged(output);
 		pdf_qpdf::Merge(inputs, staged.TempPath(), password);
@@ -43,12 +43,7 @@ string PdfRotateImpl(const string &input, const string &output, int32_t degrees,
 	if (degrees % 90 != 0) {
 		throw InvalidInputException("pdf_pages: rotate must be a multiple of 90 (got %d)", degrees);
 	}
-	PdfOpsCheckInputExists("pdf_pages", input);
-	PdfOpsCheckOutputDir("pdf_pages", PdfOpsParentDir(output));
-	if (PdfSameFile(input, output)) {
-		// qpdf reads the source lazily during write; writing over it would corrupt.
-		throw InvalidInputException("pdf_pages: output path must differ from input path '%s'", input);
-	}
+	PdfOpsCheckInOut("pdf_pages", input, output);
 	try {
 		// 'all' short-circuits here; anything else is qpdf's own CLI range
 		// grammar, parsed inside pdf_qpdf::Rotate (throws with a descriptive
@@ -88,6 +83,9 @@ string PdfPagesImpl(const string &input, const string &output, const string &ran
 string PdfWatermarkImpl(const string &input, const string &output, const string &text, double opacity,
                         const string &password) {
 	PdfOpsCheckInOut("pdf_stamp", input, output);
+	if (text.find_first_not_of(" \t\r\n") == string::npos) {
+		throw InvalidInputException("pdf_stamp: the text of the watermark is empty");
+	}
 	if (!(opacity > 0.0 && opacity <= 1.0)) {
 		throw InvalidInputException("pdf_stamp: opacity must be in (0, 1] (got %f)", opacity);
 	}

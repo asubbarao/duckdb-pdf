@@ -1,0 +1,162 @@
+# name: test/sql/writer_errors.test
+# description: functions that write a PDF say plainly what is wrong with their arguments
+# group: [sql]
+
+require pdf
+
+# ── page ranges ──
+
+statement error
+SELECT pdf_pages('test/data/two_pages.pdf', '{TEST_DIR}/we.pdf', '');
+----
+Invalid Input Error: pdf_pages: '' is not a range of the 2 pages of the document: it selects no page. A range looks like '1-3,7', without spaces; z is the last page
+
+statement error
+SELECT pdf_pages('test/data/two_pages.pdf', '{TEST_DIR}/we.pdf', '1-2,7');
+----
+Invalid Input Error: pdf_pages: '1-2,7' is not a range of the 2 pages of the document: number 7 out of range.
+
+statement error
+SELECT pdf_pages('test/data/two_pages.pdf', '{TEST_DIR}/we.pdf', '1, 2');
+----
+Invalid Input Error: pdf_pages: '1, 2' is not a range of the 2 pages of the document: invalid range syntax.
+
+statement error
+SELECT pdf_pages('test/data/two_pages.pdf', '{TEST_DIR}/we.pdf', {rotate: 90, rotate_pages: ''});
+----
+Invalid Input Error: pdf_pages: '' is not a range of the 2 pages of the document: it selects no page.
+
+# ── stamps ──
+
+statement error
+SELECT pdf_stamp('test/data/hello.pdf', '{TEST_DIR}/we.pdf', {mode: 'watermark', text: ' '});
+----
+Invalid Input Error: pdf_stamp: the text of the watermark is empty
+
+# ── paths ──
+
+statement error
+SELECT pdf_rewrite('test/data/hello.pdf', '', {mode: 'compress'});
+----
+Invalid Input Error: pdf_rewrite: the output path is empty
+
+statement error
+SELECT pdf_rewrite('test/data/hello.pdf', 'test/data', {mode: 'compress'});
+----
+Invalid Input Error: pdf_rewrite: output 'test/data' is a directory; add a file name
+
+statement error
+SELECT pdf_rewrite('test/data/hello.pdf', 'no/such/dir/x.pdf', {mode: 'compress'});
+----
+Invalid Input Error: pdf_rewrite: output directory 'no/such/dir' does not exist
+
+statement error
+SELECT pdf_rewrite('test/data', '{TEST_DIR}/we.pdf', {mode: 'compress'});
+----
+Invalid Input Error: pdf_rewrite: input 'test/data' is a directory, not a file
+
+statement error
+SELECT pdf_rewrite('', '{TEST_DIR}/we.pdf', {mode: 'compress'});
+----
+Invalid Input Error: pdf_rewrite: the input path is empty
+
+statement error
+SELECT pdf_pages('test/data/hello.pdf', '', '1');
+----
+Invalid Input Error: pdf_pages: the output path is empty
+
+statement error
+SELECT pdf_pages('test/data/hello.pdf', 'test/data', '1');
+----
+Invalid Input Error: pdf_pages: output 'test/data' is a directory; add a file name
+
+statement error
+SELECT pdf_pages('test/data/hello.pdf', 'no/such/dir/x.pdf', '1');
+----
+Invalid Input Error: pdf_pages: output directory 'no/such/dir' does not exist
+
+statement error
+SELECT pdf_pages('test/data', '{TEST_DIR}/we.pdf', '1');
+----
+Invalid Input Error: pdf_pages: input 'test/data' is a directory, not a file
+
+statement error
+SELECT pdf_pages('', '{TEST_DIR}/we.pdf', '1');
+----
+Invalid Input Error: pdf_pages: the input path is empty
+
+statement error
+SELECT pdf_merge(['test/data/hello.pdf'], '');
+----
+Invalid Input Error: pdf_merge: the output path is empty
+
+statement error
+SELECT pdf_merge(['test/data/hello.pdf'], 'test/data');
+----
+Invalid Input Error: pdf_merge: output 'test/data' is a directory; add a file name
+
+statement error
+SELECT pdf_merge(['test/data/hello.pdf'], 'no/such/dir/x.pdf');
+----
+Invalid Input Error: pdf_merge: output directory 'no/such/dir' does not exist
+
+statement error
+SELECT pdf_merge(['test/data'], '{TEST_DIR}/we.pdf');
+----
+Invalid Input Error: pdf_merge: input 'test/data' is a directory, not a file
+
+statement error
+SELECT pdf_merge([''], '{TEST_DIR}/we.pdf');
+----
+Invalid Input Error: pdf_merge: the input path is empty
+
+statement error
+FROM pdf_redact('test/data/hello.pdf', '', [{page: 1, x: 1, y: 1, w: 9, h: 9}]);
+----
+Invalid Input Error: pdf_redact: the output path is empty
+
+statement error
+FROM pdf_redact('test/data/hello.pdf', 'test/data', [{page: 1, x: 1, y: 1, w: 9, h: 9}]);
+----
+Invalid Input Error: pdf_redact: output 'test/data' is a directory; add a file name
+
+statement error
+FROM pdf_redact('test/data/hello.pdf', 'no/such/dir/x.pdf', [{page: 1, x: 1, y: 1, w: 9, h: 9}]);
+----
+Invalid Input Error: pdf_redact: output directory 'no/such/dir' does not exist
+
+statement error
+FROM pdf_redact('test/data', '{TEST_DIR}/we.pdf', [{page: 1, x: 1, y: 1, w: 9, h: 9}]);
+----
+Invalid Input Error: pdf_redact: input 'test/data' is a directory, not a file
+
+statement error
+FROM pdf_redact('', '{TEST_DIR}/we.pdf', [{page: 1, x: 1, y: 1, w: 9, h: 9}]);
+----
+Invalid Input Error: pdf_redact: the input path is empty
+
+statement error
+FROM pdf_sign('test/data/hello.pdf', '', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+----
+Invalid Input Error: pdf_sign: the output path is empty
+
+statement error
+FROM pdf_sign('test/data/hello.pdf', 'test/data', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+----
+Invalid Input Error: pdf_sign: output 'test/data' is a directory; add a file name
+
+statement error
+FROM pdf_sign('test/data/hello.pdf', 'no/such/dir/x.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+----
+Invalid Input Error: pdf_sign: output directory 'no/such/dir' does not exist
+
+statement error
+FROM pdf_sign('test/data', '{TEST_DIR}/we.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+----
+Invalid Input Error: pdf_sign: input 'test/data' is a directory, not a file
+
+statement error
+FROM pdf_sign('', '{TEST_DIR}/we.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+----
+Invalid Input Error: pdf_sign: the input path is empty
+
