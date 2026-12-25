@@ -182,14 +182,6 @@ private:
 	std::string text;
 };
 
-std::string ReadIdentity(const Collection &collection) {
-	ToUnicodeWriter writer;
-	for (size_t glyph = 0; glyph < collection.character_of.size(); glyph++) {
-		writer.Add(static_cast<uint32_t>(glyph), 2, collection.character_of[glyph]);
-	}
-	return writer.Take();
-}
-
 WrittenCMaps Write(const Collection &collection, const std::vector<const PackedCMap *> &cmaps, bool vertical) {
 	const bool by_character = cmaps.back()->name.compare(0, 3, "Uni") == 0;
 	WrittenCMaps written;
@@ -263,7 +255,7 @@ FontCMaps FindFontCMaps(const std::string &collection_name, const std::string &e
 		for (auto &collection : collections) {
 			if (collection.name == collection_name) {
 				collection.Unpack();
-				written[key].reset(new WrittenCMaps {std::string(), ReadIdentity(collection)});
+				written[key].reset(new WrittenCMaps {std::string(), WriteToUnicode(collection.character_of)});
 				known(key);
 			}
 		}
@@ -295,6 +287,14 @@ FontCMaps FindFontCMaps(const std::string &collection_name, const std::string &e
 		}
 	}
 	return result;
+}
+
+std::string WriteToUnicode(const std::vector<uint32_t> &characters) {
+	ToUnicodeWriter writer;
+	for (size_t code = 0; code < characters.size(); code++) {
+		writer.Add(static_cast<uint32_t>(code), 2, characters[code]);
+	}
+	return writer.Take();
 }
 
 } // namespace pdf_page

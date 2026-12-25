@@ -33,6 +33,8 @@ git clone --depth 1 https://github.com/opendataloader-project/opendataloader-ben
 # Tables in some forty styles, printed here with their cells, and pages without a table
 .venv/bin/python bench/make_tables.py tables --seeds 10
 .venv/bin/python bench/tables.py --generated tables --half even --tools duckdb,pymupdf,pdfplumber,camelot-lattice,camelot-stream
+# Any folder of PDFs without known text: letters that pypdfium2 and PyMuPDF agree on and we miss
+.venv/bin/python bench/text.py --agreement pdf.js/test/pdfs --agreement pdfplumber/tests/pdfs --detail
 # pytesseract and pytesseract-osd also need the tesseract program. --conditions all reads
 # each page scanned in 22 ways: resolutions, tilts, turned pages, shadow, dark paper, a fax
 .venv/bin/pip install pytesseract rapidocr_onnxruntime

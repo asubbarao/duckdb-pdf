@@ -487,6 +487,15 @@ bool RunsToTheLeft(uint32_t character) {
 	return IsRightToLeft(static_cast<int32_t>(character));
 }
 
+bool IsUtf8(const std::string &text) {
+	const bool is_ascii = std::all_of(text.begin(), text.end(), [](char c) { return (c & 0x80) == 0; });
+	return is_ascii || !Decode(text).empty();
+}
+
+bool IsMark(uint32_t character) {
+	return DirectionOf(static_cast<int32_t>(character)) == Direction::MARK;
+}
+
 void ToLogicalOrder(std::vector<Word> &words) {
 	// Every right-to-left letter starts with one of these bytes in UTF-8.
 	auto may_turn = [](const Word &word) {

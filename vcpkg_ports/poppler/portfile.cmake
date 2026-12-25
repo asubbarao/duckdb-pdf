@@ -16,6 +16,7 @@ vcpkg_extract_source_archive(SOURCE_PATH
     PATCHES
         export-unofficial-poppler.patch
         private-namespace.patch
+        keep-damaged-pages.patch
 )
 
 set(POPPLER_PC_REQUIRES "freetype2 libjpeg libopenjp2 libpng libtiff-4 poppler-vcpkg-iconv")

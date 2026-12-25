@@ -1,0 +1,24 @@
+--- a/poppler/FlateStream.cc
++++ b/poppler/FlateStream.cc
+@@ -124,8 +124,8 @@
+         }
+ 
+         out_buf_len = sizeof(out_buf) - d_stream.avail_out;
+-        if (status != Z_OK && status != Z_STREAM_END)
+-            return -1;
++        /* what came out before the damage is good: the bytes of this buffer, or of the whole
++         * stream where only its checksum is wrong */
+         if (!out_buf_len)
+             return -1;
+     }
+--- a/poppler/Gfx.cc
++++ b/poppler/Gfx.cc
+@@ -774,7 +774,7 @@
+     if (op->numArgs >= 0) {
+         if (numArgs < op->numArgs) {
+             error(errSyntaxError, getPos(), "Too few ({0:d}) args to '{1:s}' operator", numArgs, name);
+-            commandAborted = true;
++            /* skip this operator, not the rest of the page */
+             return;
+         }
+         if (numArgs > op->numArgs) {
