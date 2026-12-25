@@ -1,0 +1,123 @@
+# name: test/sql/reader_arguments.test
+# description: File lists, NULL, and columns or subqueries as arguments of the table functions
+# group: [sql]
+
+require pdf
+
+# ── Lists of files ───────────────────────────────────────────────────────────
+
+query I
+SELECT list(DISTINCT parse_filename(filename) ORDER BY parse_filename(filename))
+FROM read_pdf(['test/data/hello.pdf', 'test/data/form_*.pdf'], auto_ocr := false);
+----
+[form_annots.pdf, hello.pdf]
+
+foreach grain page line element chunk
+
+query I
+SELECT count(*) > 0 FROM read_pdf(['test/data/hello.pdf'], grain := '${grain}');
+----
+true
+
+endloop
+
+query I
+SELECT count(DISTINCT file) FROM pdf_info(['test/data/hello.pdf', 'test/data/form.pdf']);
+----
+2
+
+query I
+SELECT count(DISTINCT file) FROM pdf_objects(['test/data/form.pdf', 'test/data/form_annots.pdf'], kind := 'form_fields');
+----
+2
+
+query I
+SELECT count(*) > 0 FROM read_pdf_words(['test/data/hello.pdf']);
+----
+true
+
+query I
+SELECT count(*) > 0 FROM pdf_check(['test/data/hello.pdf'], standard := 'pdfa-2b');
+----
+true
+
+query I
+SELECT count(*) > 0 FROM pdf_render(['test/data/hello.pdf'], dpi := 20);
+----
+true
+
+statement error
+FROM read_pdf([]);
+----
+read_pdf: input list is empty
+
+statement error
+FROM read_pdf([NULL]);
+----
+read_pdf: input list contains a NULL path
+
+# ── NULL ─────────────────────────────────────────────────────────────────────
+
+foreach function read_pdf read_pdf_words pdf_info pdf_check pdf_render
+
+statement error
+FROM ${function}(NULL::VARCHAR);
+----
+argument 1 must not be NULL
+
+statement error
+FROM ${function}('test/data/hello.pdf', password := NULL);
+----
+option 'password' must not be NULL
+
+endloop
+
+statement error
+FROM pdf_split(NULL, '{TEST_DIR}');
+----
+argument 1 must not be NULL
+
+statement error
+FROM pdf_ocr('test/data/hello.pdf', NULL);
+----
+argument 2 must not be NULL
+
+statement error
+FROM pdf_sign('test/data/hello.pdf', '{TEST_DIR}/x.pdf', NULL, 'key.pem');
+----
+argument 3 must not be NULL
+
+# A box without a number was drawn at a random place.
+foreach box {page:NULL,x:1,y:1,w:1,h:1} {page:1,x:NULL,y:1,w:1,h:1} {page:1,x:1,y:NULL,w:1,h:1} {page:1,x:1,y:1,w:NULL,h:1} {page:1,x:1,y:1,w:1,h:NULL}
+
+statement error
+FROM pdf_redact('test/data/hello.pdf', '{TEST_DIR}/x.pdf', [${box}]);
+----
+must not be NULL
+
+endloop
+
+# ── Columns and subqueries, which DuckDB does not pass to readers ────────────
+
+foreach function read_pdf read_pdf_words pdf_info pdf_check pdf_render
+
+statement error
+FROM (SELECT 'test/data/hello.pdf' AS path) files, ${function}(files.path);
+----
+does not support lateral join column parameters
+
+statement error
+FROM ${function}((SELECT 'test/data/hello.pdf'));
+----
+cannot contain subqueries
+
+endloop
+
+# The way to read files that a query names.
+statement ok
+SET VARIABLE paths = (SELECT list(file) FROM glob('test/data/hello.pdf'));
+
+query I
+SELECT count(*) > 0 FROM read_pdf(getvariable('paths'));
+----
+true

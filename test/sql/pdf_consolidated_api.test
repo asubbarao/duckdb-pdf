@@ -177,7 +177,7 @@ SELECT pdf_stamp('test/data/hello.pdf', '__TEST_DIR__/bad_stamp.pdf', {mode: 'ba
 inapplicable option
 
 statement error
-SELECT pdf_rewrite('test/data/hello.pdf', '__TEST_DIR__/bad_rewrite.pdf', {mode: 'compress', password: NULL});
+SELECT pdf_rewrite('test/data/hello.pdf', '__TEST_DIR__/bad_rewrite.pdf', {mode: 'compress', owner_password: NULL});
 ----
 inapplicable option
 

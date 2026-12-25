@@ -2,7 +2,6 @@
 #include "document_ops.hpp"
 #include "pdf_input.hpp"
 #include "pdf_output.hpp"
-#include "registry.hpp"
 
 namespace duckdb {
 namespace pdf {
@@ -21,7 +20,7 @@ namespace pdf {
 // with each other, just not with themselves.
 //===--------------------------------------------------------------------===//
 
-static string PdfMergeImpl(const vector<string> &inputs, const string &output) {
+string PdfMergeImpl(const vector<string> &inputs, const string &output, const string &password) {
 	if (inputs.empty()) {
 		throw InvalidInputException("pdf_merge: input list is empty");
 	}
@@ -36,46 +35,16 @@ static string PdfMergeImpl(const vector<string> &inputs, const string &output) {
 	PdfOpsCheckOutputDir("pdf_merge", PdfOpsParentDir(output));
 	try {
 		AtomicPdfOutput staged(output);
-		pdf_qpdf::Merge(inputs, staged.TempPath());
+		pdf_qpdf::Merge(inputs, staged.TempPath(), password);
 		staged.Commit();
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_merge: %s", string(e.what()));
+		ThrowPdfError("pdf_merge", output, e);
 	}
 	return output;
 }
 
-static void PdfMergeFun(DataChunk &args, ExpressionState &state, Vector &result) {
-	for (idx_t row = 0; row < args.size(); ++row) {
-		auto inputs = args.GetValue(0, row), output = args.GetValue(1, row);
-		if (inputs.IsNull() || output.IsNull())
-			continue;
-		PdfCheckAccess(state.GetContext(), StringValue::Get(output));
-		for (const auto &item : ListValue::GetChildren(inputs))
-			if (!item.IsNull())
-				PdfCheckAccess(state.GetContext(), StringValue::Get(item));
-	}
-	// Value-based row loop: this is a file operation executed a handful of
-	// times per query, not a hot path — clarity over vectorized throughput.
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	for (idx_t row = 0; row < args.size(); row++) {
-		Value list_val = args.GetValue(0, row);
-		Value out_val = args.GetValue(1, row);
-		if (list_val.IsNull() || out_val.IsNull()) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		vector<string> inputs;
-		for (auto &child : ListValue::GetChildren(list_val)) {
-			if (child.IsNull()) {
-				throw InvalidInputException("pdf_merge: input list contains a NULL path");
-			}
-			inputs.push_back(StringValue::Get(child));
-		}
-		result.SetValue(row, Value(PdfMergeImpl(inputs, StringValue::Get(out_val))));
-	}
-}
-
-string PdfRotateImpl(const string &input, const string &output, int32_t degrees, const string &pages_spec) {
+string PdfRotateImpl(const string &input, const string &output, int32_t degrees, const string &pages_spec,
+                     const string &password) {
 	if (degrees % 90 != 0) {
 		throw InvalidInputException("pdf_pages: rotate must be a multiple of 90 (got %d)", degrees);
 	}
@@ -91,17 +60,17 @@ string PdfRotateImpl(const string &input, const string &output, int32_t degrees,
 		// message on malformed / out-of-range specs).
 		bool all_pages = StringUtil::Lower(pages_spec) == "all";
 		AtomicPdfOutput staged(output);
-		pdf_qpdf::Rotate(input, staged.TempPath(), degrees, all_pages, pages_spec);
+		pdf_qpdf::Rotate(input, staged.TempPath(), degrees, all_pages, pages_spec, password);
 		staged.Commit();
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_pages: %s", string(e.what()));
+		ThrowPdfError("pdf_pages", input, e);
 	}
 	return output;
 }
 
-string PdfCompressImpl(const string &input, const string &output) {
+string PdfCompressImpl(const string &input, const string &output, const string &password) {
 	return PdfStagedOperation("pdf_rewrite", input, output,
-	                          [&](const string &path) { pdf_qpdf::Compress(input, path); });
+	                          [&](const string &path) { pdf_qpdf::Compress(input, path, password); });
 }
 
 string PdfEncryptImpl(const string &input, const string &output, const string &user_password,
@@ -116,37 +85,32 @@ string PdfDecryptImpl(const string &input, const string &output, const string &p
 	                          [&](const string &path) { pdf_qpdf::Decrypt(input, path, password); });
 }
 
-string PdfPagesImpl(const string &input, const string &output, const string &ranges) {
+string PdfPagesImpl(const string &input, const string &output, const string &ranges, const string &password) {
 	return PdfStagedOperation("pdf_pages", input, output,
-	                          [&](const string &path) { pdf_qpdf::Pages(input, path, ranges); });
+	                          [&](const string &path) { pdf_qpdf::Pages(input, path, ranges, password); });
 }
 
-string PdfWatermarkImpl(const string &input, const string &output, const string &text, double opacity) {
+string PdfWatermarkImpl(const string &input, const string &output, const string &text, double opacity,
+                        const string &password) {
 	PdfOpsCheckInOut("pdf_stamp", input, output);
 	if (!(opacity > 0.0 && opacity <= 1.0)) {
 		throw InvalidInputException("pdf_stamp: opacity must be in (0, 1] (got %f)", opacity);
 	}
 	try {
 		AtomicPdfOutput staged(output);
-		pdf_qpdf::Watermark(input, staged.TempPath(), text, opacity);
+		pdf_qpdf::Watermark(input, staged.TempPath(), text, opacity, password);
 		staged.Commit();
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_stamp: %s", string(e.what()));
+		ThrowPdfError("pdf_stamp", input, e);
 	}
 	return output;
 }
 
-string PdfBatesImpl(const string &input, const string &output, const string &prefix, int64_t start_number) {
+string PdfBatesImpl(const string &input, const string &output, const string &prefix, int64_t start_number,
+                    const string &password) {
 	return PdfStagedOperation("pdf_stamp", input, output, [&](const string &path) {
-		pdf_qpdf::Bates(input, path, prefix, static_cast<long long>(start_number), nullptr);
+		pdf_qpdf::Bates(input, path, prefix, static_cast<long long>(start_number), password);
 	});
-}
-
-void RegisterDocumentOps(PdfRegistry &registry) {
-	// document-level qpdf operations
-	registry.RegisterVolatile(ScalarFunction("pdf_merge",
-	                                         {LogicalType::LIST(LogicalType::VARCHAR), LogicalType::VARCHAR},
-	                                         LogicalType::VARCHAR, PdfMergeFun));
 }
 
 } // namespace pdf

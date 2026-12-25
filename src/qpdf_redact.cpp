@@ -31,33 +31,32 @@ static std::string FlateDeflate(const std::string &raw) {
 std::vector<RedactGeometry> ReadRedactGeometry(const std::string &input, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> guard(QpdfMutex());
 	QPDF doc;
-	doc.processFile(input.c_str(), password.empty() ? nullptr : password.c_str());
-	QPDFPageDocumentHelper helper(doc);
+	OpenQpdfFile(doc, input, password);
 	std::vector<RedactGeometry> result;
-	for (auto &page : helper.getAllPages()) {
+	for (auto &page : PagesOf(doc, input)) {
 		auto crop = page.getCropBox();
 		if (!crop.isArray() || crop.getArrayNItems() != 4)
-			throw std::runtime_error("pdf_redact: invalid CropBox");
+			throw std::runtime_error("invalid CropBox");
 		RedactGeometry g;
 		auto a = crop.getArrayItem(0), b = crop.getArrayItem(1), c = crop.getArrayItem(2), d = crop.getArrayItem(3);
 		if (!a.isNumber() || !b.isNumber() || !c.isNumber() || !d.isNumber())
-			throw std::runtime_error("pdf_redact: nonnumeric CropBox");
+			throw std::runtime_error("nonnumeric CropBox");
 		g.x0 = std::min(a.getNumericValue(), c.getNumericValue());
 		g.x1 = std::max(a.getNumericValue(), c.getNumericValue());
 		g.y0 = std::min(b.getNumericValue(), d.getNumericValue());
 		g.y1 = std::max(b.getNumericValue(), d.getNumericValue());
 		if (!std::isfinite(g.x0) || !std::isfinite(g.y0) || !std::isfinite(g.x1) || !std::isfinite(g.y1) ||
 		    !std::isfinite(g.x1 - g.x0) || !std::isfinite(g.y1 - g.y0) || g.x1 <= g.x0 || g.y1 <= g.y0)
-			throw std::runtime_error("pdf_redact: invalid CropBox");
+			throw std::runtime_error("invalid CropBox");
 		auto rotate = page.getAttribute("/Rotate", false);
 		if (!rotate.isNull() && !rotate.isInteger())
-			throw std::runtime_error("pdf_redact: invalid page rotation");
+			throw std::runtime_error("invalid page rotation");
 		if (rotate.isInteger())
 			g.rotation = static_cast<int>(rotate.getIntValue() % 360);
 		if (g.rotation < 0)
 			g.rotation += 360;
 		if (g.rotation % 90 != 0)
-			throw std::runtime_error("pdf_redact: unsupported page rotation");
+			throw std::runtime_error("unsupported page rotation");
 		result.push_back(g);
 	}
 	return result;
@@ -78,11 +77,11 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 	std::vector<PageFailure> failures;
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
-	doc.processFile(input.c_str(), password.empty() ? nullptr : password.c_str());
+	OpenQpdfFile(doc, input, password);
 	QPDFPageDocumentHelper doc_pages(doc);
 	auto page_helpers = doc_pages.getAllPages();
 	if (page_helpers.size() != pages.size()) {
-		throw std::runtime_error("pdf_redact: internal page-count mismatch (" + std::to_string(page_helpers.size()) +
+		throw std::runtime_error("internal page-count mismatch (" + std::to_string(page_helpers.size()) +
 		                         " document pages vs " + std::to_string(pages.size()) + " rebuilt pages)");
 	}
 	if (std::none_of(pages.begin(), pages.end(), [](const RebuiltPage &p) { return p.redacted; })) {
@@ -107,7 +106,7 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 		}
 		if (rp.width <= 0 || rp.height <= 0 ||
 		    rp.rgb.size() != static_cast<size_t>(rp.width) * static_cast<size_t>(rp.height) * 3) {
-			throw std::runtime_error("pdf_redact: malformed raster for page " + std::to_string(i + 1));
+			throw std::runtime_error("malformed raster for page " + std::to_string(i + 1));
 		}
 
 		// Image XObject: DeviceRGB, 8 bpc, FlateDecode-compressed raster bytes.

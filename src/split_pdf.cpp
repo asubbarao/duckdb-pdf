@@ -13,6 +13,7 @@ namespace pdf {
 struct PdfSplitBindData : public TableFunctionData {
 	string input;
 	string output_dir;
+	string password;
 };
 
 struct PdfSplitState : public GlobalTableFunctionState {
@@ -29,6 +30,11 @@ static unique_ptr<FunctionData> PdfSplitBind(ClientContext &context, TableFuncti
 	auto result = make_uniq<PdfSplitBindData>();
 	result->input = StringValue::Get(input.inputs[0]);
 	result->output_dir = StringValue::Get(input.inputs[1]);
+	for (auto &kv : input.named_parameters) {
+		if (StringUtil::Lower(kv.first.GetIdentifierName()) == "password") {
+			result->password = StringValue::Get(kv.second);
+		}
+	}
 	return_types = {LogicalType::INTEGER, LogicalType::VARCHAR};
 	names = {"page", "file"};
 	return std::move(result);
@@ -38,7 +44,7 @@ static unique_ptr<GlobalTableFunctionState> PdfSplitInit(ClientContext &, TableF
 	return make_uniq<PdfSplitState>();
 }
 
-static void PdfSplitExecute(const string &input, const string &output_dir,
+static void PdfSplitExecute(const string &input, const string &output_dir, const string &password,
                             std::vector<std::pair<int, string>> &emitted) {
 	PdfOpsCheckInputExists("pdf_split", input);
 	{
@@ -48,9 +54,9 @@ static void PdfSplitExecute(const string &input, const string &output_dir,
 		}
 	}
 	try {
-		pdf_qpdf::Split(input, output_dir, PdfOpsStem(input), emitted);
+		pdf_qpdf::Split(input, output_dir, PdfOpsStem(input), password, emitted);
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_split: %s", string(e.what()));
+		ThrowPdfError("pdf_split", input, e);
 	}
 }
 
@@ -61,7 +67,7 @@ static void PdfSplitScan(ClientContext &context, TableFunctionInput &data_p, Dat
 		// Side effects happen at scan time (not bind), so EXPLAIN writes nothing.
 		PdfCheckAccess(context, bind.input);
 		PdfCheckAccess(context, bind.output_dir, FileType::FILE_TYPE_DIR);
-		PdfSplitExecute(bind.input, bind.output_dir, st.emitted);
+		PdfSplitExecute(bind.input, bind.output_dir, bind.password, st.emitted);
 		st.executed = true;
 	}
 	idx_t count = 0;
@@ -132,6 +138,7 @@ static bool PageRendersNearWhite(poppler::page *page, double threshold) {
 struct PdfSplitBlankBindData : public TableFunctionData {
 	string input;
 	string output_dir;
+	string password;
 	double blank_threshold = 0.995;
 };
 
@@ -161,6 +168,8 @@ static unique_ptr<FunctionData> PdfSplitBlankBind(ClientContext &context, TableF
 		auto key = StringUtil::Lower(kv.first.GetIdentifierName());
 		if (key == "blank_threshold") {
 			result->blank_threshold = DoubleValue::Get(kv.second);
+		} else if (key == "password") {
+			result->password = StringValue::Get(kv.second);
 		}
 	}
 	if (!(result->blank_threshold > 0.0) || result->blank_threshold > 1.0) {
@@ -178,7 +187,8 @@ static unique_ptr<GlobalTableFunctionState> PdfSplitBlankInit(ClientContext &, T
 
 // Detects separator pages, then delegates the actual file writing to qpdf.
 static void PdfSplitBlankExecute(ClientContext &context, const string &input, const string &output_dir,
-                                 double blank_threshold, std::vector<PdfSplitBlankEmitted> &emitted) {
+                                 const string &password, double blank_threshold,
+                                 std::vector<PdfSplitBlankEmitted> &emitted) {
 	PdfCheckAccess(context, input);
 	PdfCheckAccess(context, output_dir, FileType::FILE_TYPE_DIR);
 	PdfOpsCheckInputExists("pdf_split", input);
@@ -191,7 +201,7 @@ static void PdfSplitBlankExecute(ClientContext &context, const string &input, co
 
 	string bytes;
 	ReadAllBytes(context, input, bytes);
-	auto doc = LoadDoc("pdf_split", bytes, "", input);
+	auto doc = LoadDoc("pdf_split", bytes, password, input);
 	const int page_count = doc->pages();
 
 	std::vector<bool> is_separator(page_count, false);
@@ -230,9 +240,9 @@ static void PdfSplitBlankExecute(ClientContext &context, const string &input, co
 
 	std::vector<string> files;
 	try {
-		pdf_qpdf::SplitRanges(input, output_dir, PdfOpsStem(input), ranges, files);
+		pdf_qpdf::SplitRanges(input, output_dir, PdfOpsStem(input), ranges, password, files);
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_split: %s", string(e.what()));
+		ThrowPdfError("pdf_split", input, e);
 	}
 
 	for (size_t k = 0; k < ranges.size(); k++) {
@@ -251,7 +261,7 @@ static void PdfSplitBlankScan(ClientContext &context, TableFunctionInput &data_p
 	auto &st = data_p.global_state->Cast<PdfSplitBlankState>();
 	if (!st.executed) {
 		// Side effects happen at scan time (not bind), so EXPLAIN writes nothing.
-		PdfSplitBlankExecute(context, bind.input, bind.output_dir, bind.blank_threshold, st.emitted);
+		PdfSplitBlankExecute(context, bind.input, bind.output_dir, bind.password, bind.blank_threshold, st.emitted);
 		st.executed = true;
 	}
 	idx_t count = 0;
@@ -271,11 +281,13 @@ static void PdfSplitBlankScan(ClientContext &context, TableFunctionInput &data_p
 void RegisterSplitPdf(PdfRegistry &registry) {
 	TableFunction pdf_split("pdf_split", {LogicalType::VARCHAR, LogicalType::VARCHAR}, PdfSplitScan, PdfSplitBind,
 	                        PdfSplitInit);
+	AddNamedParameter(pdf_split, "password", LogicalType::VARCHAR);
 	registry.split.Add("page", pdf_split);
 
 	TableFunction pdf_split_blank("pdf_split_blank", {LogicalType::VARCHAR, LogicalType::VARCHAR}, PdfSplitBlankScan,
 	                              PdfSplitBlankBind, PdfSplitBlankInit);
 	AddNamedParameter(pdf_split_blank, "blank_threshold", LogicalType::DOUBLE);
+	AddNamedParameter(pdf_split_blank, "password", LogicalType::VARCHAR);
 	registry.split.Add("blank", pdf_split_blank);
 }
 

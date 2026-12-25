@@ -49,10 +49,11 @@ static void PdfFamilyResolveOptions(ResolveScalarFunctionTypesInput &input) {
 		bool allowed =
 		    (name == "pdf_text" && (key == "format" || key == "layout" || key == "password" || key == "first_page" ||
 		                            key == "last_page" || key == "auto_ocr")) ||
-		    (name == "pdf_render" && (key == "format" || key == "dpi")) ||
-		    (name == "pdf_pages" && (key == "rotate" || key == "rotate_pages")) ||
-		    (name == "pdf_stamp" &&
-		     (key == "mode" || key == "text" || key == "opacity" || key == "prefix" || key == "start")) ||
+		    (name == "pdf_render" && (key == "format" || key == "dpi" || key == "password")) ||
+		    (name == "pdf_merge" && key == "password") ||
+		    (name == "pdf_pages" && (key == "rotate" || key == "rotate_pages" || key == "password")) ||
+		    (name == "pdf_stamp" && (key == "mode" || key == "text" || key == "opacity" || key == "prefix" ||
+		                             key == "start" || key == "password")) ||
 		    (name == "pdf_fill_form" && (key == "flatten" || key == "password")) ||
 		    (name == "pdf_rewrite" && (key == "mode" || key == "password" || key == "owner_password")) ||
 		    (name == "ocr_image" && (key == "language" || key == "psm" || key == "oem" || key == "tessdata_dir" ||
@@ -258,7 +259,7 @@ static PdfOptions MarkdownOptions(const PdfFamilyOptions &opt) {
 	PdfOptions options;
 	options.function = "pdf_text";
 	options.password = opt.Text("password");
-	options.auto_ocr = opt.Bool("auto_ocr", false);
+	options.auto_ocr = opt.Bool("auto_ocr", true);
 	options.first_page = opt.Int("first_page", 1);
 	options.last_page = opt.Int("last_page", -1);
 	ValidatePageRange(options);
@@ -306,7 +307,7 @@ static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &resul
 			try {
 				result.SetValue(row, Value(pdf_qpdf::WriteJson(bytes, opt.Text("password"), 2)));
 			} catch (const std::exception &e) {
-				throw IOException("pdf_text: %s", string(e.what()));
+				ThrowPdfError("pdf_text", blob ? "<blob>" : value, e);
 			}
 			continue;
 		}
@@ -351,7 +352,7 @@ static void PdfFamilyRender(DataChunk &args, ExpressionState &state, Vector &res
 		}
 		PdfFamilyOptions opt =
 		    args.ColumnCount() > 2 ? PdfFamilyOptions(args.GetValue(2, row), "pdf_render") : PdfFamilyOptions();
-		opt.Validate("pdf_render", {"format", "dpi"});
+		opt.Validate("pdf_render", {"format", "dpi", "password"});
 		if (opt.HasNull()) {
 			FlatVector::SetNull(result, row, true);
 			continue;
@@ -366,10 +367,40 @@ static void PdfFamilyRender(DataChunk &args, ExpressionState &state, Vector &res
 			bytes = value;
 		else
 			ReadAllBytes(context, value, bytes);
-		auto doc = LoadDoc("pdf_render", bytes, "", blob ? "<blob>" : value);
+		auto doc = LoadDoc("pdf_render", bytes, opt.Text("password"), blob ? "<blob>" : value);
 		auto page_no = IntegerValue::Get(page), dpi = opt.Int("dpi", 150);
 		auto output = format == "png" ? DocToPng(*doc, page_no, dpi) : DocToSvg(*doc, page_no, dpi);
 		result.SetValue(row, Value::BLOB(const_data_ptr_cast(output.data()), output.size()));
+	}
+}
+
+static void PdfFamilyMerge(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &context = state.GetContext();
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	for (idx_t row = 0; row < args.size(); row++) {
+		context.BlockingInterruptCheck();
+		auto input = args.GetValue(0, row), output = args.GetValue(1, row);
+		if (input.IsNull() || output.IsNull() || (args.ColumnCount() > 2 && args.GetValue(2, row).IsNull())) {
+			FlatVector::SetNull(result, row, true);
+			continue;
+		}
+		PdfFamilyOptions opt =
+		    args.ColumnCount() > 2 ? PdfFamilyOptions(args.GetValue(2, row), "pdf_merge") : PdfFamilyOptions();
+		if (opt.HasNull()) {
+			FlatVector::SetNull(result, row, true);
+			continue;
+		}
+		const auto out = StringValue::Get(output);
+		PdfCheckAccess(context, out);
+		vector<string> paths;
+		for (auto &path : ListValue::GetChildren(input)) {
+			if (path.IsNull()) {
+				throw InvalidInputException("pdf_merge: input list contains a NULL path");
+			}
+			paths.push_back(StringValue::Get(path));
+			PdfCheckAccess(context, paths.back());
+		}
+		result.SetValue(row, Value(PdfMergeImpl(paths, out, opt.Text("password"))));
 	}
 }
 
@@ -386,20 +417,21 @@ static void PdfFamilyPages(DataChunk &args, ExpressionState &state, Vector &resu
 		}
 		if (ranges.type().id() == LogicalTypeId::STRUCT) {
 			PdfFamilyOptions opt(ranges, "pdf_pages");
-			opt.Validate("pdf_pages", {"rotate", "rotate_pages"});
+			opt.Validate("pdf_pages", {"rotate", "rotate_pages", "password"});
 			if (opt.HasNull()) {
 				FlatVector::SetNull(result, row, true);
 				continue;
 			}
 			if (!opt.Has("rotate"))
 				throw InvalidInputException("pdf_pages: rotation requires rotate");
-			result.SetValue(row, Value(PdfRotateImpl(StringValue::Get(input), StringValue::Get(output),
-			                                         opt.Int("rotate", 0), opt.Text("rotate_pages", "all"))));
+			result.SetValue(row,
+			                Value(PdfRotateImpl(StringValue::Get(input), StringValue::Get(output), opt.Int("rotate", 0),
+			                                    opt.Text("rotate_pages", "all"), opt.Text("password"))));
 			continue;
 		}
 		PdfFamilyOptions opt =
 		    args.ColumnCount() > 3 ? PdfFamilyOptions(args.GetValue(3, row), "pdf_pages") : PdfFamilyOptions();
-		opt.Validate("pdf_pages", {"rotate", "rotate_pages"});
+		opt.Validate("pdf_pages", {"rotate", "rotate_pages", "password"});
 		if (opt.HasNull()) {
 			FlatVector::SetNull(result, row, true);
 			continue;
@@ -408,7 +440,7 @@ static void PdfFamilyPages(DataChunk &args, ExpressionState &state, Vector &resu
 			throw InvalidInputException("pdf_pages: rotate_pages requires rotate");
 		string in = StringValue::Get(input), out = StringValue::Get(output), range = StringValue::Get(ranges);
 		if (!opt.Has("rotate")) {
-			result.SetValue(row, Value(PdfPagesImpl(in, out, range)));
+			result.SetValue(row, Value(PdfPagesImpl(in, out, range, opt.Text("password"))));
 			continue;
 		}
 		auto degrees = opt.Int("rotate", 0);
@@ -417,13 +449,14 @@ static void PdfFamilyPages(DataChunk &args, ExpressionState &state, Vector &resu
 		PdfOpsCheckInOut("pdf_pages", in, out);
 		try {
 			AtomicPdfOutput intermediate(out), staged(out);
-			pdf_qpdf::Pages(in, intermediate.TempPath(), range);
+			const auto password = opt.Text("password");
+			pdf_qpdf::Pages(in, intermediate.TempPath(), range, password);
 			auto pages = opt.Text("rotate_pages", "all");
 			pdf_qpdf::Rotate(intermediate.TempPath(), staged.TempPath(), degrees, StringUtil::Lower(pages) == "all",
-			                 pages);
+			                 pages, password);
 			staged.Commit();
 		} catch (const std::exception &e) {
-			throw InvalidInputException("pdf_pages: %s", string(e.what()));
+			ThrowPdfError("pdf_pages", in, e);
 		}
 		result.SetValue(row, Value(out));
 	}
@@ -443,9 +476,9 @@ static void PdfFamilyStamp(DataChunk &args, ExpressionState &state, Vector &resu
 		if (opt.Has("mode") && !opt.values.at("mode").IsNull()) {
 			auto m = StringUtil::Lower(opt.Text("mode"));
 			if (m == "watermark")
-				opt.Validate("pdf_stamp", {"mode", "text", "opacity"});
+				opt.Validate("pdf_stamp", {"mode", "text", "opacity", "password"});
 			else if (m == "bates")
-				opt.Validate("pdf_stamp", {"mode", "prefix", "start"});
+				opt.Validate("pdf_stamp", {"mode", "prefix", "start", "password"});
 			else
 				throw InvalidInputException("pdf_stamp: mode must be watermark or bates");
 		}
@@ -458,11 +491,13 @@ static void PdfFamilyStamp(DataChunk &args, ExpressionState &state, Vector &resu
 		if (mode == "watermark") {
 			if (!opt.Has("text"))
 				throw InvalidInputException("pdf_stamp: watermark requires text");
-			result.SetValue(row, Value(PdfWatermarkImpl(in, out, opt.Text("text"), opt.Double("opacity", 0.30))));
+			result.SetValue(row, Value(PdfWatermarkImpl(in, out, opt.Text("text"), opt.Double("opacity", 0.30),
+			                                            opt.Text("password"))));
 		} else if (mode == "bates") {
 			if (!opt.Has("prefix") || !opt.Has("start"))
 				throw InvalidInputException("pdf_stamp: bates requires prefix and start");
-			result.SetValue(row, Value(PdfBatesImpl(in, out, opt.Text("prefix"), opt.BigInt("start", 0))));
+			result.SetValue(
+			    row, Value(PdfBatesImpl(in, out, opt.Text("prefix"), opt.BigInt("start", 0), opt.Text("password"))));
 		} else
 			throw InvalidInputException("pdf_stamp: mode must be watermark or bates");
 	}
@@ -481,11 +516,9 @@ static void PdfFamilyRewrite(DataChunk &args, ExpressionState &state, Vector &re
 		PdfFamilyOptions opt(options, "pdf_rewrite");
 		if (opt.Has("mode") && !opt.values.at("mode").IsNull()) {
 			auto m = StringUtil::Lower(opt.Text("mode"));
-			if (m == "compress")
-				opt.Validate("pdf_rewrite", {"mode"});
-			else if (m == "encrypt")
+			if (m == "encrypt")
 				opt.Validate("pdf_rewrite", {"mode", "password", "owner_password"});
-			else if (m == "decrypt" || m == "repair")
+			else if (m == "compress" || m == "decrypt" || m == "repair")
 				opt.Validate("pdf_rewrite", {"mode", "password"});
 			else
 				throw InvalidInputException("pdf_rewrite: mode must be compress, repair, encrypt or decrypt");
@@ -497,7 +530,7 @@ static void PdfFamilyRewrite(DataChunk &args, ExpressionState &state, Vector &re
 		auto mode = StringUtil::Lower(opt.Text("mode"));
 		string in = StringValue::Get(input), out = StringValue::Get(output);
 		if (mode == "compress") {
-			result.SetValue(row, Value(PdfCompressImpl(in, out)));
+			result.SetValue(row, Value(PdfCompressImpl(in, out, opt.Text("password"))));
 		} else if (mode == "encrypt") {
 			if (!opt.Has("password"))
 				throw InvalidInputException("pdf_rewrite: encrypt requires password");
@@ -507,15 +540,9 @@ static void PdfFamilyRewrite(DataChunk &args, ExpressionState &state, Vector &re
 				throw InvalidInputException("pdf_rewrite: decrypt requires password");
 			result.SetValue(row, Value(PdfDecryptImpl(in, out, opt.Text("password"))));
 		} else if (mode == "repair") {
-			PdfOpsCheckInOut("pdf_rewrite", in, out);
-			try {
-				AtomicPdfOutput staged(out);
-				pdf_qpdf::Repair(in, staged.TempPath(), opt.Text("password"));
-				staged.Commit();
-			} catch (const std::exception &e) {
-				throw IOException("pdf_rewrite: %s", string(e.what()));
-			}
-			result.SetValue(row, Value(out));
+			result.SetValue(row, Value(PdfStagedOperation("pdf_rewrite", in, out, [&](const string &path) {
+				                pdf_qpdf::Repair(in, path, opt.Text("password"));
+			                })));
 		} else
 			throw InvalidInputException("pdf_rewrite: mode must be compress, repair, encrypt or decrypt");
 	}
@@ -609,6 +636,13 @@ void RegisterScalarFamilies(PdfRegistry &registry) {
 	legacy_text.ApplyToFunctions([](ScalarFunction &f) { f.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY); });
 	registry.RegisterFunction(std::move(legacy_text));
 	registry.RegisterFunction(std::move(render_set));
+	ScalarFunctionSet merge("pdf_merge");
+	const auto paths = LogicalType::LIST(LogicalType::VARCHAR);
+	merge.AddFunction(ScalarFunction({paths, LogicalType::VARCHAR}, LogicalType::VARCHAR, PdfFamilyMerge));
+	ScalarFunction merge_options({paths, LogicalType::VARCHAR, LogicalType::ANY}, LogicalType::VARCHAR, PdfFamilyMerge);
+	merge_options.SetResolveTypesCallback(PdfFamilyResolveOptions);
+	merge.AddFunction(std::move(merge_options));
+	registry.RegisterVolatile(std::move(merge));
 	ScalarFunctionSet pages("pdf_pages");
 	pages.AddFunction(ScalarFunction({LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                                 LogicalType::VARCHAR, PdfFamilyPages));

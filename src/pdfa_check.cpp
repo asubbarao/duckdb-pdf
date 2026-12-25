@@ -35,7 +35,6 @@ void Checker::Broken(const Rule &rule, const std::string &detail, int object_id,
 
 static Report CheckBytes(const std::string &pdf_bytes, const std::string &password, std::string level, bool embedded) {
 	QPDF doc;
-	doc.setSuppressWarnings(true);
 	pdf_qpdf::OpenQpdfBytes(doc, pdf_bytes, password);
 	if (level.empty()) {
 		level = ClaimedLevel(doc);

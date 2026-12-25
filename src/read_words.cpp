@@ -26,7 +26,7 @@ struct ReadPdfWordsBindData : public TableFunctionData {
 static unique_ptr<FunctionData> ReadPdfWordsBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<ReadPdfWordsBindData>();
-	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
+	result->files = ResolveFiles(context, input);
 	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::DOUBLE,
@@ -227,7 +227,7 @@ void RegisterReadWords(PdfRegistry &registry) {
 	                             ReadPdfWordsInit);
 	read_pdf_words.projection_pushdown = true;
 	AddCommonNamedParams(read_pdf_words);
-	registry.RegisterFunction(NativePdfReader<ReadPdfWordsBindData, ReadPdfWordsLane>(read_pdf_words));
+	registry.RegisterReader(NativePdfReader<ReadPdfWordsBindData, ReadPdfWordsLane>(read_pdf_words));
 }
 
 } // namespace pdf

@@ -2,10 +2,8 @@
 
 **Everything PDF, in SQL.** A DuckDB community extension (`pdf`) that turns PDFs into tables and tables into PDFs: read text at every grain (page, line, word, layout element, retrieval chunk), inspect metadata / outlines / attachments / form fields / annotations / revisions / digital signatures, and do the everyday document operations people open Adobe Acrobat for — merge, split, rotate, compress, encrypt, decrypt, extract pages, write new PDFs. Built on [Poppler](https://poppler.freedesktop.org/) (parsing/rendering), [Tesseract](https://github.com/tesseract-ocr/tesseract) (OCR for scanned documents; on macOS, Apple Vision is a second OCR engine and also reads barcodes and QR codes), [qpdf](https://qpdf.sourceforge.io/) (document surgery), and [libharu](https://github.com/libharu/libharu) (native PDF writing) — in the DuckDB process. Office conversion through `to_pdf` uses installed Microsoft or Apple apps on macOS, with LibreOffice as a fallback.
 
-
-This branch consolidates the API into **21 canonical function families**.
-Two deprecated compatibility aliases, `read_pdf_elements` and `pdf_to_text`,
-remain for downstream migration: the catalog therefore contains **23 names**.
+The API is **22 functions**, listed below. Two deprecated aliases,
+`read_pdf_elements` and `pdf_to_text`, remain until callers have moved.
 Other retired names are removed. The community registry and released binaries
 may lag this source tree.
 
@@ -61,8 +59,8 @@ names and field types, and execution checks which fields apply to the mode.
 
 ## Reading
 
-`read_pdf(files, grain := 'page', ...)` accepts a path or glob through DuckDB
-filesystems and secrets. The default page schema and `first_page`/`last_page`
+`read_pdf(files, grain := 'page', ...)` accepts a path, a glob or a list of them, through
+DuckDB filesystems and secrets, as every function here that takes `files` does. The default page schema and `first_page`/`last_page`
 contract remain intact. Existing grain-specific column names are preserved;
 this consolidation does not silently rename `file` to `filename` or
 `page_number` to `page`.
@@ -123,7 +121,7 @@ Ordering a rotated line's words by `x0` does not give its reading order. Use
 | `ocr_psm` / `ocr_oem` | INTEGER | 3 / 3 | Page segmentation mode (automatic) / OCR engine mode (default). |
 | `ocr_smooth` | DOUBLE | 0 | Before thresholding, smooth halftone screens with a block convolution. Units are tenths of a block-convolution radius pixel at 300 DPI (10 = 1 px radius at 300 DPI); scales with DPI and must be 0–50. Radius rounds to the nearest pixel, so the smallest effective value is 1500 / DPI (5 at 300 DPI, about 20.83 at 72 DPI). Only applies when preprocessing is enabled. |
 | `ocr_backend` | VARCHAR | `'tesseract'` | `'tesseract'`, `'vision'` (Apple Vision, macOS only; see [OCR](#ocr)) or `'external'`; external requires a plugin. Persisted `pdf_ocr` requires Tesseract. |
-| `ocr_plugin` | VARCHAR | — | External OCR shared library implementing the C ABI in `src/ocr_ops.hpp`. |
+| `ocr_plugin` | VARCHAR | — | External OCR shared library implementing the C ABI in `src/include/ocr_ops.hpp`. |
 | `ocr_endpoint` | VARCHAR | — | Reserved; does not send HTTP requests. |
 | `ocr_preprocess` | BOOLEAN | true | Run the Leptonica preprocessing pipeline (grayscale → deskew → clear the paper between the letters) on the rendered page before OCR. |
 | `ocr_retry` | BOOLEAN | true | Re-render low-confidence pages (mean confidence < 55) at 2× DPI when the render was below 400 DPI, keeping whichever pass scores higher. |
@@ -132,12 +130,19 @@ Ordering a rotated line's words by `x0` does not give its reading order. Use
 | `ocr_config` | VARCHAR | — | Path or tessdata config name. Settings apply for one OCR call, before `ocr_vars`. |
 | `ignore_errors` | BOOLEAN | false | page grain, basic census, outline and structure kinds: skip files that fail their reader's guarded load/extraction stage. |
 
-Element and chunk grains accept the OCR options above, plus `password`, `first_page`, and `last_page` (chunk grain also has `chunk_size` / `overlap`). Their legacy default remains native-only; set `auto_ocr := true` or `ocr := true` to include OCR words.
+Element and chunk grains accept the OCR options above, plus `password`, `first_page`, and `last_page` (chunk grain also has `chunk_size` / `overlap`).
 
+An argument or option that is NULL is an error; leave the option out for its default.
+The arguments of a table function are constants, so files that a query finds go through
+a variable:
 
+```sql
+SET VARIABLE papers = (SELECT list(file) FROM glob('docs/*.pdf') WHERE NOT contains(file, 'draft'));
+SELECT filename, page, text FROM read_pdf(getvariable('papers'));
+```
 
-Grain selection keeps each reader's behavior. Page/line/word/table readers can
-auto-OCR blank text layers by default; element/chunk OCR is opt-in.
+Every grain reads pages without a text layer through OCR by default; `auto_ocr := false`
+reads only the text layer.
 `chunk_size` (default 1200) and `overlap` (default 150) are byte budgets;
 `n_chars` counts UTF-8 codepoints. Table extraction combines ruling-line and
 word-spacing heuristics; `force` bypasses its whitespace-table confidence gate.
@@ -174,9 +179,9 @@ The qpdf schema is:
 
 ```text
 file VARCHAR, is_linearized BOOLEAN, linearized_ok BOOLEAN, page_count INTEGER,
-object_count BIGINT, xref_total BIGINT, xref_free BIGINT, is_encrypted BOOLEAN,
-enc_R INTEGER, enc_P INTEGER, stream_method VARCHAR, string_method VARCHAR,
-file_method VARCHAR, owner_password_matched BOOLEAN, user_password_matched BOOLEAN,
+object_count BIGINT, xref_total BIGINT, xref_free BIGINT, xref_uncompressed BIGINT,
+xref_compressed BIGINT, is_encrypted BOOLEAN, enc_R INTEGER, enc_P INTEGER, enc_V INTEGER,
+stream_method VARCHAR, string_method VARCHAR, file_method VARCHAR, owner_password_matched BOOLEAN, user_password_matched BOOLEAN,
 allow_accessibility BOOLEAN, allow_extract BOOLEAN, allow_print_low BOOLEAN,
 allow_print_high BOOLEAN, allow_modify_assembly BOOLEAN, allow_modify_form BOOLEAN,
 allow_modify_annotation BOOLEAN, allow_modify_other BOOLEAN, allow_modify_all BOOLEAN,
@@ -200,10 +205,8 @@ All use native file scheduling and retain the prior object-specific schema:
 | `revisions` | `revision_index` INTEGER, `startxref_offset` BIGINT, `eof_offset` BIGINT, `size_bytes` BIGINT, `is_incremental` BOOLEAN, `filename` VARCHAR |
 | `pages` | `file` VARCHAR, `page` INTEGER, `page_count` INTEGER, `width` DOUBLE, `height` DOUBLE, `media_width` DOUBLE, `media_height` DOUBLE, `crop_width` DOUBLE, `crop_height` DOUBLE, `rotation` INTEGER, `orientation` VARCHAR, `label` VARCHAR, `duration` DOUBLE |
 
-Password is supported for outline, structure, destinations, fonts, attachments,
-images, signatures, revisions and pages. Outline/structure accept `ignore_errors`;
-structure also accepts page bounds. Annotations and form_fields currently do not
-accept a password. A missing form value or widget page is NULL. Form fields come one
+Every kind accepts `password`. Outline and structure accept `ignore_errors`;
+structure also accepts page bounds. A missing form value or widget page is NULL. Form fields come one
 row per field in form order; the value of a check box or radio group is its state, such
 as `Yes` or `Off`, and that of a choice is its export value.
 `verified` checks CMS integrity, not certificate trust; whole-file coverage is
@@ -251,8 +254,8 @@ SELECT decode(pdf_render('document.pdf', 1, {format: 'svg'}));
 `pdf_text(input [, options]) -> VARCHAR` accepts paths and BLOBs. The default
 format is text, with layout auto. Text layout accepts auto, reading, physical
 or raw. Every format accepts password; layout is text-only. Markdown also takes
-`first_page`, `last_page` and `auto_ocr` (default false: a page without text is
-left out unless it is asked for).
+`first_page`, `last_page` and `auto_ocr` (default true: a page without a text layer is
+read through OCR, else it is left out).
 
 Markdown output is GitHub-flavored, in reading order: headings by type size, then
 by bold type; paragraphs with hyphenated line ends joined; bold, italic and nested
@@ -263,8 +266,8 @@ escaped outside tables, so sanitize the output before rendering it as HTML when 
 document is not trusted.
 
 `pdf_render(input, page [, options]) -> BLOB` accepts paths or BLOBs. Pages are
-one-based; options are `format` (png or svg, default png) and `dpi` (1–2400,
-default 150). Both formats return encoded bytes. SVG embeds a raster PNG rather
+one-based; options are `format` (png or svg, default png), `dpi` (1–2400,
+default 150) and `password`. Both formats return encoded bytes. SVG embeds a raster PNG rather
 than vector page operators; `decode(...)` turns those UTF-8 SVG bytes into text.
 
 The table form uses the same public name:
@@ -282,8 +285,7 @@ selected, and rendered rows stream one page at a time.
 
 With `output_dir`, rows are `file, page, out_path, width, height, bytes`.
 Output is written beneath `output_dir/<stem>/pN.png` or `pN.svg`; missing
-directories are created and duplicate input stems are rejected. The list input
-overload requires `output_dir`. Export side effects run during execution, so
+directories are created and duplicate input stems are rejected. Export side effects run during execution, so
 EXPLAIN does not write files. Width/height report raster pixels.
 
 ## Document operations
@@ -307,7 +309,13 @@ SELECT pdf_rewrite('document.pdf', 'small.pdf', {mode: 'compress'});
 SELECT pdf_rewrite('document.pdf', 'locked.pdf', {mode: 'encrypt', password: 'reader', owner_password: 'owner'});
 SELECT pdf_rewrite('locked.pdf', 'plain.pdf', {mode: 'decrypt', password: 'reader'});
 SELECT pdf_rewrite('damaged.pdf', 'repaired.pdf', {mode: 'repair'});
+SELECT pdf_pages('locked.pdf', 'first.pdf', '1', {password: 'reader'});
 ```
+
+Each of them takes a `password` for an encrypted input: as an option field, for `pdf_split`
+as a named argument, and for `pdf_merge` as `{password: ...}` for all its inputs. The
+output is encrypted like the input (a merged file like the first encrypted one), except after
+`decrypt`, `repair` and redaction.
 
 `pdf_fill_form(input, output, fields [, options])` fills an AcroForm from a STRUCT or a
 MAP of field name to value and returns the output path:
@@ -340,10 +348,10 @@ Page splitting returns `page, file`; blank splitting omits separators and
 returns `document, first_page, last_page, page_count, file`. The output
 directory must exist. Blank threshold must be in (0, 1].
 Compression is structural, without image downsampling. Encryption uses AES-256.
-Repair accepts an optional password. Watermark opacity defaults to 0.30 and must
+Watermark opacity defaults to 0.30 and must
 be in (0, 1]. Bates identifiers use a prefix and at least six decimal digits.
 
-`pdf_redact(input, output, boxes, dpi := 200, password := '', method := 'image')`
+`pdf_redact(input, output, redactions, dpi := 200, password := '', method := 'image')`
 accepts a list of `{page, x, y, w, h}` boxes in original PDF user-space points with a
 bottom-left origin. This differs from word-reader coordinates. With `method := 'image'`
 every page with a box becomes a picture with the boxes painted black. With
@@ -576,7 +584,7 @@ No sniff_pdf or pdf_help was added. Queryable help is already in the catalog:
 SELECT function_name, function_type, parameters, parameter_types,
        return_type, description, examples
 FROM duckdb_functions()
-WHERE function_name IN ('read_pdf', 'read_pdf_words', 'pdf_info', 'pdf_objects', 'pdf_text', 'pdf_render', 'pdf_merge', 'pdf_pages', 'pdf_split', 'pdf_stamp', 'pdf_rewrite', 'pdf_redact', 'pdf_redact_lateral', 'pdf_sign', 'write_pdf', 'to_pdf', 'ocr_image', 'image_barcodes', 'pdf_ocr', 'poppler_version')
+WHERE function_name IN ('read_pdf', 'read_pdf_words', 'pdf_info', 'pdf_objects', 'pdf_check', 'pdf_text', 'pdf_render', 'pdf_merge', 'pdf_pages', 'pdf_split', 'pdf_stamp', 'pdf_fill_form', 'pdf_rewrite', 'pdf_redact', 'pdf_redact_lateral', 'pdf_sign', 'write_pdf', 'to_pdf', 'ocr_image', 'image_barcodes', 'pdf_ocr', 'poppler_version')
 ORDER BY function_name, function_type, len(parameters);
 ```
 

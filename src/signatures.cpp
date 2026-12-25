@@ -87,7 +87,7 @@ static Value PdfParseDateOrNull(const string &raw) {
 static unique_ptr<FunctionData> PdfSignaturesBind(ClientContext &context, TableFunctionBindInput &input,
                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<PdfSignaturesBindData>();
-	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
+	result->files = ResolveFiles(context, input);
 	for (auto &kv : input.named_parameters) {
 		auto key = StringUtil::Lower(kv.first.GetIdentifierName());
 		if (key == "password") {
@@ -111,7 +111,7 @@ static void PdfSignaturesExecute(ClientContext &context, const string &path, con
 	try {
 		sigs = pdf_qpdf::ReadSignatures(bytes, password);
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_objects: %s", string(e.what()));
+		ThrowPdfError("pdf_objects", path, e);
 	}
 	for (auto &sig : sigs) {
 		// Empty string from the boundary means SQL NULL.
@@ -164,6 +164,7 @@ struct PdfSignBindData : public TableFunctionData {
 
 static unique_ptr<FunctionData> PdfSignBind(ClientContext &context, TableFunctionBindInput &input,
                                             vector<LogicalType> &return_types, vector<Identifier> &names) {
+	CheckNoNullArguments(input);
 	auto result = make_uniq<PdfSignBindData>();
 	result->input = StringValue::Get(input.inputs[0]);
 	result->output = StringValue::Get(input.inputs[1]);
@@ -213,7 +214,7 @@ static void PdfSignScan(ClientContext &context, TableFunctionInput &data_p, Data
 			                       bind.reason, bind.location, bind.signer_name, bind.field_name, bind.password);
 			staged.Commit();
 		} catch (const std::exception &e) {
-			throw InvalidInputException("pdf_sign: %s", string(e.what()));
+			ThrowPdfError("pdf_sign", bind.input, e);
 		}
 		st.rows.push_back({Value(bind.output), Value(bind.field_name)});
 		st.executed = true;
@@ -226,7 +227,7 @@ void RegisterSignatures(PdfRegistry &registry) {
 	TableFunction pdf_signatures("pdf_signatures", {LogicalType::VARCHAR}, PdfSignaturesScan, PdfSignaturesBind,
 	                             PdfQpdfRowsInit);
 	AddNamedParameter(pdf_signatures, "password", LogicalType::VARCHAR);
-	registry.objects.Add("signatures", NativePdfReader<PdfSignaturesBindData>(pdf_signatures));
+	registry.objects.AddReader("signatures", NativePdfReader<PdfSignaturesBindData>(pdf_signatures));
 
 	// pdf_sign: create an adbe.pkcs7.detached CMS signature (inverse of
 	// pdf_objects(kind := 'signatures')). Single-row table function so it can carry named options.

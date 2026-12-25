@@ -170,12 +170,13 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 		pdf_qpdf::AddTextLayers(input, staged.TempPath(), layers, po.password);
 		staged.Commit();
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_ocr: %s", string(e.what()));
+		ThrowPdfError("pdf_ocr", input, e);
 	}
 }
 
 static unique_ptr<FunctionData> PdfOcrBind(ClientContext &context, TableFunctionBindInput &input,
                                            vector<LogicalType> &return_types, vector<Identifier> &names) {
+	CheckNoNullArguments(input);
 	auto result = make_uniq<PdfOcrBindData>();
 	result->input = StringValue::Get(input.inputs[0]);
 	result->output = StringValue::Get(input.inputs[1]);

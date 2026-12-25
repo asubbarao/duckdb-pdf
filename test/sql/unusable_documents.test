@@ -1,0 +1,391 @@
+# name: test/sql/unusable_documents.test
+# description: Files that are damaged, have no pages or need a password give the same clear error everywhere
+# group: [sql]
+
+require pdf
+
+# ── No readable page ─────────────────────────────────────────────────────────
+# Page 1 of no_pages.pdf is an object that the file does not hold.
+
+statement error
+SELECT pdf_pages('test/data/no_pages.pdf', '{TEST_DIR}/unusable_out.pdf', '1');
+----
+'test/data/no_pages.pdf' has no readable pages
+
+statement error
+SELECT pdf_pages('test/data/no_pages.pdf', '{TEST_DIR}/unusable_out.pdf', '1', {rotate: 90});
+----
+'test/data/no_pages.pdf' has no readable pages
+
+statement error
+SELECT pdf_pages('test/data/no_pages.pdf', '{TEST_DIR}/unusable_out.pdf', {rotate: 90, rotate_pages: '1'});
+----
+'test/data/no_pages.pdf' has no readable pages
+
+statement error
+SELECT pdf_merge(['test/data/hello.pdf', 'test/data/no_pages.pdf'], '{TEST_DIR}/unusable_out.pdf');
+----
+'test/data/no_pages.pdf' has no readable pages
+
+statement error
+SELECT pdf_stamp('test/data/no_pages.pdf', '{TEST_DIR}/unusable_out.pdf', {mode: 'watermark', text: 'A'});
+----
+'test/data/no_pages.pdf' has no readable pages
+
+statement error
+SELECT pdf_stamp('test/data/no_pages.pdf', '{TEST_DIR}/unusable_out.pdf', {mode: 'bates', prefix: 'A', start: 1});
+----
+'test/data/no_pages.pdf' has no readable pages
+
+statement error
+SELECT pdf_rewrite('test/data/no_pages.pdf', '{TEST_DIR}/unusable_out.pdf', {mode: 'compress'});
+----
+'test/data/no_pages.pdf' has no readable pages
+
+statement error
+SELECT pdf_rewrite('test/data/no_pages.pdf', '{TEST_DIR}/unusable_out.pdf', {mode: 'repair'});
+----
+'test/data/no_pages.pdf' has no readable pages
+
+statement error
+FROM pdf_split('test/data/no_pages.pdf', '{TEST_DIR}');
+----
+'test/data/no_pages.pdf' has no readable pages
+
+# ── Not a PDF ────────────────────────────────────────────────────────────────
+
+statement ok
+COPY (SELECT 'not a PDF') TO '{TEST_DIR}/unusable_text.pdf' (FORMAT CSV, HEADER false);
+
+statement error
+SELECT pdf_pages('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}/unusable_out.pdf', '1');
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+SELECT pdf_pages('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}/unusable_out.pdf', '1', {rotate: 90});
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+SELECT pdf_pages('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}/unusable_out.pdf', {rotate: 90, rotate_pages: '1'});
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+SELECT pdf_merge(['test/data/hello.pdf', '{TEST_DIR}/unusable_text.pdf'], '{TEST_DIR}/unusable_out.pdf');
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+SELECT pdf_stamp('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}/unusable_out.pdf', {mode: 'watermark', text: 'A'});
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+SELECT pdf_stamp('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}/unusable_out.pdf', {mode: 'bates', prefix: 'A', start: 1});
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+SELECT pdf_rewrite('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}/unusable_out.pdf', {mode: 'compress'});
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+SELECT pdf_rewrite('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}/unusable_out.pdf', {mode: 'repair'});
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+foreach kind outline structure destinations fonts form_fields annotations attachments images signatures pages
+
+statement error
+FROM pdf_objects('{TEST_DIR}/unusable_text.pdf', kind := '${kind}');
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+endloop
+
+foreach grain page line element table chunk
+
+statement error
+FROM read_pdf('{TEST_DIR}/unusable_text.pdf', grain := '${grain}');
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+endloop
+
+foreach detail basic qpdf
+
+statement error
+FROM pdf_info('{TEST_DIR}/unusable_text.pdf', detail := '${detail}');
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+endloop
+
+foreach format text markdown html xml json
+
+statement error
+SELECT pdf_text('{TEST_DIR}/unusable_text.pdf', {format: '${format}'});
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+endloop
+
+statement error
+FROM read_pdf_words('{TEST_DIR}/unusable_text.pdf');
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+FROM pdf_check('{TEST_DIR}/unusable_text.pdf');
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+FROM pdf_render('{TEST_DIR}/unusable_text.pdf');
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+SELECT pdf_render('{TEST_DIR}/unusable_text.pdf', 1);
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+FROM pdf_split('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}');
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+FROM pdf_split('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}', mode := 'blank');
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+FROM pdf_ocr('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}/unusable_out.pdf');
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+FROM pdf_redact('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}/unusable_out.pdf', [{page: 1, x: 0, y: 0, w: 9, h: 9}]);
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+FROM pdf_sign('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}/unusable_out.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+statement error
+SELECT pdf_fill_form('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}/unusable_out.pdf', {a: 'x'});
+----
+unusable_text.pdf' (corrupt or not a PDF)
+
+# ── Encrypted ────────────────────────────────────────────────────────────────
+
+statement ok
+SELECT pdf_rewrite('test/data/form.pdf', '{TEST_DIR}/unusable_locked.pdf', {mode: 'encrypt', password: 'pw'});
+
+statement error
+SELECT pdf_pages('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf', '1');
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+SELECT pdf_pages('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf', '1', {rotate: 90});
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+SELECT pdf_pages('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf', {rotate: 90, rotate_pages: '1'});
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+SELECT pdf_merge(['test/data/hello.pdf', '{TEST_DIR}/unusable_locked.pdf'], '{TEST_DIR}/unusable_out.pdf');
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+SELECT pdf_stamp('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf', {mode: 'watermark', text: 'A'});
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+SELECT pdf_stamp('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf', {mode: 'bates', prefix: 'A', start: 1});
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+SELECT pdf_rewrite('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf', {mode: 'compress'});
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+SELECT pdf_rewrite('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf', {mode: 'repair'});
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+foreach kind outline structure destinations fonts form_fields annotations attachments images signatures pages
+
+statement error
+FROM pdf_objects('{TEST_DIR}/unusable_locked.pdf', kind := '${kind}');
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+endloop
+
+foreach grain page line element table chunk
+
+statement error
+FROM read_pdf('{TEST_DIR}/unusable_locked.pdf', grain := '${grain}');
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+endloop
+
+foreach detail basic qpdf
+
+statement error
+FROM pdf_info('{TEST_DIR}/unusable_locked.pdf', detail := '${detail}');
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+endloop
+
+foreach format text markdown html xml json
+
+statement error
+SELECT pdf_text('{TEST_DIR}/unusable_locked.pdf', {format: '${format}'});
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+endloop
+
+statement error
+FROM read_pdf_words('{TEST_DIR}/unusable_locked.pdf');
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+FROM pdf_check('{TEST_DIR}/unusable_locked.pdf');
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+FROM pdf_render('{TEST_DIR}/unusable_locked.pdf');
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+SELECT pdf_render('{TEST_DIR}/unusable_locked.pdf', 1);
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+FROM pdf_split('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}');
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+FROM pdf_split('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}', mode := 'blank');
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+FROM pdf_ocr('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf');
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+FROM pdf_redact('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf', [{page: 1, x: 0, y: 0, w: 9, h: 9}]);
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+FROM pdf_sign('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+SELECT pdf_fill_form('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf', {a: 'x'});
+----
+unusable_locked.pdf' is encrypted; supply the correct password with the password option
+
+statement error
+SELECT pdf_rewrite('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf', {mode: 'encrypt', password: 'pw'});
+----
+is encrypted already; decrypt it first
+
+# With the password they all work, and what they write stays encrypted with it.
+
+statement ok
+SELECT pdf_pages('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_open_0.pdf', '1', {password: 'pw'});
+
+statement ok
+SELECT pdf_pages('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_open_1.pdf', '1', {rotate: 90, password: 'pw'});
+
+statement ok
+SELECT pdf_pages('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_open_2.pdf', {rotate: 90, password: 'pw'});
+
+statement ok
+SELECT pdf_merge(['test/data/hello.pdf', '{TEST_DIR}/unusable_locked.pdf'], '{TEST_DIR}/unusable_open_3.pdf', {password: 'pw'});
+
+statement ok
+SELECT pdf_stamp('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_open_4.pdf', {mode: 'watermark', text: 'A', password: 'pw'});
+
+statement ok
+SELECT pdf_stamp('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_open_5.pdf', {mode: 'bates', prefix: 'A', start: 1, password: 'pw'});
+
+statement ok
+SELECT pdf_rewrite('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_open_6.pdf', {mode: 'compress', password: 'pw'});
+
+loop i 0 7
+
+statement error
+SELECT page_count FROM pdf_info('{TEST_DIR}/unusable_open_${i}.pdf');
+----
+is encrypted
+
+query II
+SELECT is_encrypted, page_count > 0 FROM pdf_info('{TEST_DIR}/unusable_open_${i}.pdf', password := 'pw');
+----
+true	true
+
+endloop
+
+foreach kind outline structure destinations fonts form_fields annotations attachments images signatures pages
+
+statement ok
+FROM pdf_objects('{TEST_DIR}/unusable_locked.pdf', kind := '${kind}', password := 'pw');
+
+endloop
+
+query I
+SELECT count(*) > 0 FROM pdf_objects('{TEST_DIR}/unusable_locked.pdf', kind := 'form_fields', password := 'pw');
+----
+true
+
+query I
+SELECT count(*) > 0 FROM pdf_objects('{TEST_DIR}/unusable_locked.pdf', kind := 'annotations', password := 'pw');
+----
+true
+
+query I
+SELECT octet_length(pdf_render('{TEST_DIR}/unusable_locked.pdf', 1, {password: 'pw', dpi: 20})) > 0;
+----
+true
+
+foreach mode page blank
+
+statement ok
+SET VARIABLE parts = (SELECT list(file) FROM pdf_split('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}', mode := '${mode}', password := 'pw'));
+
+query I
+SELECT bool_and(is_encrypted) FROM pdf_info(getvariable('parts'), password := 'pw');
+----
+true
+
+endloop

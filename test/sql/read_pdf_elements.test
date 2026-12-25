@@ -101,21 +101,16 @@ true
 # OCR words are ordered by the shared geometric line ids, not Tesseract's raw
 # result order, so element text must be a lossless grouping of those words.
 
+# Scans are read without being asked, as with every other grain.
 query I
-SELECT count() = 0
+SELECT count() > 0
 FROM read_pdf('test/data/scanned.pdf', grain := 'element');
 ----
 true
 
 query I
-SELECT count() = 0
-FROM read_pdf('test/data/skewed_scan.pdf', grain := 'element');
-----
-true
-
-query I
 SELECT count() > 0
-FROM read_pdf('test/data/scanned.pdf', auto_ocr := true, grain := 'element');
+FROM read_pdf('test/data/scanned.pdf', grain := 'chunk');
 ----
 true
 

@@ -31,7 +31,7 @@ using ReadPdfTablesLane = PdfWholeFileLane<TableRow>;
 static unique_ptr<FunctionData> ReadPdfTablesBind(ClientContext &context, TableFunctionBindInput &input,
                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<ReadPdfTablesBindData>();
-	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
+	result->files = ResolveFiles(context, input);
 	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER,
@@ -112,7 +112,7 @@ void RegisterReadTables(PdfRegistry &registry) {
 	                              ReadPdfTablesInit);
 	AddCommonNamedParams(read_pdf_tables);
 	AddNamedParameter(read_pdf_tables, "force", LogicalType::BOOLEAN);
-	registry.readers.Add("table", NativePdfReader<ReadPdfTablesBindData, ReadPdfTablesLane>(read_pdf_tables));
+	registry.readers.AddReader("table", NativePdfReader<ReadPdfTablesBindData, ReadPdfTablesLane>(read_pdf_tables));
 }
 
 } // namespace pdf

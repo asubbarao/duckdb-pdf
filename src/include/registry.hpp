@@ -16,6 +16,9 @@ struct PdfTableFamilyInfo : public TableFunctionInfo {
 	vector<std::pair<string, TableFunction>> variants;
 };
 
+// The same reader with a list of paths or globs as its first argument.
+TableFunction WithFileList(TableFunction function);
+
 struct PdfTableFamily {
 	shared_ptr<PdfTableFamilyInfo> info;
 	PdfTableFamily(const char *name, const char *selector, const char *default_mode)
@@ -26,6 +29,11 @@ struct PdfTableFamily {
 	}
 	void Add(const char *mode, TableFunction function) {
 		info->variants.emplace_back(mode, std::move(function));
+	}
+	// For a variant that reads files: also takes a list of them.
+	void AddReader(const char *mode, TableFunction function) {
+		Add(mode, WithFileList(function));
+		Add(mode, std::move(function));
 	}
 	TableFunction Function(const vector<LogicalType> &arguments) const;
 };
@@ -46,6 +54,8 @@ struct PdfRegistry {
 	void RegisterFunction(ScalarFunction function);
 	void RegisterFunction(ScalarFunctionSet functions);
 	void RegisterFunction(TableFunction function);
+	// A function that reads files, which can be a list.
+	void RegisterReader(TableFunction function);
 	void RegisterFunction(TableFunctionSet functions);
 	void RegisterFunction(CopyFunction function);
 	// Scalar PDF writers have observable filesystem side effects. Volatile makes
@@ -72,7 +82,6 @@ void RegisterOcrImage(PdfRegistry &registry);
 void RegisterToPdf(PdfRegistry &registry);
 void RegisterWritePdf(PdfRegistry &registry);
 void RegisterCopyPdf(PdfRegistry &registry);
-void RegisterDocumentOps(PdfRegistry &registry);
 void RegisterSplitPdf(PdfRegistry &registry);
 void RegisterSearchableOcr(PdfRegistry &registry);
 void RegisterRedact(PdfRegistry &registry);

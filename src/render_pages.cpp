@@ -159,7 +159,7 @@ struct PdfPageImagesState : public GlobalTableFunctionState {
 static unique_ptr<FunctionData> PdfPageImagesBind(ClientContext &context, TableFunctionBindInput &input,
                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<PdfPageImagesBindData>();
-	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
+	result->files = ResolveFiles(context, input);
 	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	for (auto &kv : input.named_parameters) {
@@ -356,22 +356,7 @@ static void PdfWriteBytesToFile(const string &path, const string &bytes) {
 static unique_ptr<FunctionData> PdfWritePageImagesBind(ClientContext &context, TableFunctionBindInput &input,
                                                        vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<PdfWritePageImagesBindData>();
-	const auto &src = input.inputs[0];
-	if (src.type().id() == LogicalTypeId::LIST) {
-		// LIST(VARCHAR) — multi-file constant list (same shape as pdf_merge inputs).
-		for (auto &child : ListValue::GetChildren(src)) {
-			if (child.IsNull()) {
-				throw InvalidInputException("pdf_render: input list contains a NULL path");
-			}
-			auto resolved = ResolveFiles(context, StringValue::Get(child));
-			result->files.insert(result->files.end(), resolved.begin(), resolved.end());
-		}
-		if (result->files.empty()) {
-			throw InvalidInputException("pdf_render: input list is empty");
-		}
-	} else {
-		result->files = ResolveFiles(context, StringValue::Get(src));
-	}
+	result->files = ResolveFiles(context, input);
 	result->out_dir = StringValue::Get(input.inputs[1]);
 	if (result->out_dir.empty()) {
 		throw InvalidInputException("pdf_render: output_dir must not be empty");
@@ -496,24 +481,16 @@ void RegisterRenderPages(PdfRegistry &registry) {
 	AddNamedParameter(pdf_page_images, "first_page", LogicalType::INTEGER);
 	AddNamedParameter(pdf_page_images, "last_page", LogicalType::INTEGER);
 	AddNamedParameter(pdf_page_images, "format", LogicalType::VARCHAR);
-	registry.render.Add("memory", NativePdfReader<PdfPageImagesBindData>(pdf_page_images));
+	registry.render.AddReader("memory", NativePdfReader<PdfPageImagesBindData>(pdf_page_images));
 
-	{
-		vector<LogicalType> path_types;
-		path_types.emplace_back(LogicalTypeId::VARCHAR);
-		path_types.push_back(LogicalType::LIST(LogicalType(LogicalTypeId::VARCHAR)));
-		for (auto &path_type : path_types) {
-			TableFunction pdf_write_page_images("pdf_write_page_images",
-			                                    {path_type, LogicalType(LogicalTypeId::VARCHAR)},
-			                                    PdfWritePageImagesScan, PdfWritePageImagesBind, PdfWritePageImagesInit);
-			AddNamedParameter(pdf_write_page_images, "password", LogicalType::VARCHAR);
-			AddNamedParameter(pdf_write_page_images, "dpi", LogicalType::INTEGER);
-			AddNamedParameter(pdf_write_page_images, "first_page", LogicalType::INTEGER);
-			AddNamedParameter(pdf_write_page_images, "last_page", LogicalType::INTEGER);
-			AddNamedParameter(pdf_write_page_images, "format", LogicalType::VARCHAR);
-			registry.render.Add("write", std::move(pdf_write_page_images));
-		}
-	}
+	TableFunction pdf_write_page_images("pdf_write_page_images", {LogicalType::VARCHAR, LogicalType::VARCHAR},
+	                                    PdfWritePageImagesScan, PdfWritePageImagesBind, PdfWritePageImagesInit);
+	AddNamedParameter(pdf_write_page_images, "password", LogicalType::VARCHAR);
+	AddNamedParameter(pdf_write_page_images, "dpi", LogicalType::INTEGER);
+	AddNamedParameter(pdf_write_page_images, "first_page", LogicalType::INTEGER);
+	AddNamedParameter(pdf_write_page_images, "last_page", LogicalType::INTEGER);
+	AddNamedParameter(pdf_write_page_images, "format", LogicalType::VARCHAR);
+	registry.render.AddReader("write", std::move(pdf_write_page_images));
 }
 
 } // namespace pdf

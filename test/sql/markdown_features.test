@@ -106,9 +106,9 @@ SELECT pdf_text('{TEST_DIR}/markdown_encrypted.pdf', {format: 'markdown', passwo
 ----
 is encrypted
 
-# pages that are only a picture are read when asked for
+# pages that are only a picture are read with OCR, unless told not to
 query II
-SELECT pdf_text('test/data/scanned.pdf', {format: 'markdown'}),
-       contains(pdf_text('test/data/scanned.pdf', {format: 'markdown', auto_ocr: true}), '|Bananas|');
+SELECT pdf_text('test/data/scanned.pdf', {format: 'markdown', auto_ocr: false}),
+       contains(pdf_text('test/data/scanned.pdf', {format: 'markdown'}), '|Bananas|');
 ----
 (empty)	true

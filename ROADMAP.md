@@ -59,6 +59,9 @@ as wrong are signs we read correctly and the reference text does not: it has `6=
 | F3 | `write_pdf` refuses a header or footer that is wider than the page instead of running it off the edge | done |
 | F4 | A page turned by 90, 180 or 270 degrees reads the same as upright, at every grain | done |
 | F5 | Benchmarks for text and tables against the Python tools, in `bench/` | done |
+| F6 | No file crashes DuckDB: `pdf_pages` crashed on a document whose pages are all unreadable, and a NULL or a column as a file argument stopped the database. Tried on 1,652 damaged and 3,142 other files | done |
+| F7 | Every function opens encrypted files with `password`, and writers keep the encryption | done |
+| F8 | Every table function takes a list of files, and every grain reads scanned pages by default | done |
 
 ## 2. Speed
 

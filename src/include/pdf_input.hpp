@@ -19,7 +19,11 @@ void PdfCheckPairArgs(ClientContext &context, DataChunk &args);
 // Poppler word boxes and rendered pixels follow the rotated display page.
 std::pair<double, double> PageDisplayDimensions(poppler::page &page);
 
-vector<string> ResolveFiles(ClientContext &context, const string &pattern);
+// The files named by the first argument of a reader: a path or glob, or a list of them.
+vector<string> ResolveFiles(ClientContext &context, const TableFunctionBindInput &input);
+
+// Throws when an argument is NULL. Every table function calls this before it reads its arguments.
+void CheckNoNullArguments(const TableFunctionBindInput &input);
 
 // Raw filesystem access; native multi-file readers invoke this on the engine's
 // open-ahead pool before the CPU extraction stage begins.
@@ -54,6 +58,11 @@ const string &BorrowAllBytes(ClientContext &context, const string &path, string 
 // object stores work) and one missing-file message, named for the SQL function
 // the user called.
 void ReadPdfInput(ClientContext &context, const char *fn, const string &path, string &bytes);
+
+// Turns an exception from the qpdf sources (see qpdf_ops.hpp) into the duckdb exception
+// that LoadDoc throws for the same problem. Exceptions of duckdb pass through.
+// `path` is for functions that read a single document, `function` the name the user called.
+[[noreturn]] void ThrowPdfError(const string &function, const string &path, const std::exception &error);
 
 // One page of an open document. Rendering and page properties go through poppler-cpp,
 // which this points to; its words come from the document's page reader.

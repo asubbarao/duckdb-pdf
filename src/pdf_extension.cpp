@@ -2,12 +2,16 @@
 
 #include "pdf_extension.hpp"
 
+#include "base14_fonts.hpp"
+#include "qpdf_ops.hpp"
 #include "registry.hpp"
 
 namespace duckdb {
 
 static void LoadInternal(ExtensionLoader &loader) {
 	loader.SetDescription("PDF text, layout, OCR, inspection, rendering and document operations.");
+	HandlePopplerMessages();
+	pdf_qpdf::DiscardQpdfMessages();
 	pdf::PdfRegistry registry(loader);
 	pdf::RegisterReadPages(registry);
 	pdf::RegisterReadWords(registry);
@@ -25,7 +29,6 @@ static void LoadInternal(ExtensionLoader &loader) {
 	pdf::RegisterToPdf(registry);
 	pdf::RegisterWritePdf(registry);
 	pdf::RegisterCopyPdf(registry);
-	pdf::RegisterDocumentOps(registry);
 	pdf::RegisterSplitPdf(registry);
 	pdf::RegisterSearchableOcr(registry);
 	pdf::RegisterRedact(registry);

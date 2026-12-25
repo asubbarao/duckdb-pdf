@@ -51,9 +51,9 @@ CREATE INDEX chunks_hnsw ON rag_chunks USING HNSW (embedding);
 ```
 
 **Gotcha:** the extension ships **no ML** — it does not embed or call models.
-`read_pdf(..., grain := 'chunk')` is deterministic (no tokenizer); by default it
-reads the native text layer. Set `auto_ocr := true` to include image-only pages,
-or persist OCR first (recipe 11). The RAG template in
+`read_pdf(..., grain := 'chunk')` is deterministic (no tokenizer); a page
+without a text layer is read through OCR. For a large scanned set, persist OCR first
+(recipe 11), or skip those pages with `auto_ocr := false`. The RAG template in
 [`examples/rag_pdf_vss.sql`](examples/rag_pdf_vss.sql) needs your embedder and query vector.
 
 ---

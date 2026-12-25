@@ -2,6 +2,7 @@
 #pragma once
 
 #include "pdf_common.hpp"
+#include "pdf_input.hpp"
 #include "staged_file.hpp"
 
 namespace duckdb {
@@ -93,7 +94,7 @@ string PdfStagedOperation(const char *name, const string &input, const string &o
 		write(staged.TempPath());
 		staged.Commit();
 	} catch (const std::exception &e) {
-		throw InvalidInputException("%s: %s", name, string(e.what()));
+		ThrowPdfError(name, input, e);
 	}
 	return output;
 }

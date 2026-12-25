@@ -17,7 +17,7 @@ LOAD pdf;
 -- -----------------------------------------------------------------------------
 -- Statement 1: chunk every PDF in the folder.
 --   chunk_size / overlap are byte budgets; defaults are 1200 / 150.
---   n_chars counts UTF-8 codepoints. Set auto_ocr := true for scanned pages.
+--   n_chars counts UTF-8 codepoints. Scanned pages are read through OCR.
 --   Every chunk carries file, page_start/page_end, and the text of the
 --   nearest preceding heading — citation context for free.
 -- -----------------------------------------------------------------------------

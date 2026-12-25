@@ -73,8 +73,9 @@ int main() {
 		ReadWithBackend(image, "Vision reads the image");
 		NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
 		NSString *mine = [caches stringByAppendingPathComponent:NSProcessInfo.processInfo.processName];
-		[NSFileManager.defaultManager removeItemAtPath:mine error:nil];
-		ReadWithBackend(image, "Vision reads it after its models were deleted");
+		const bool deleted = [NSFileManager.defaultManager removeItemAtPath:mine error:nil];
+		ReadWithBackend(image, deleted ? "Vision reads it after its models were deleted"
+		                               : "Vision reads it again (this macOS keeps no models to delete)");
 		ReadWithBackend(image, "and goes on reading");
 	}
 	return failed ? 1 : 0;
