@@ -3,9 +3,10 @@
 
     python bench/tables.py --duckdb build/release/duckdb \
         --tools duckdb,pdfplumber,pymupdf,camelot-lattice,camelot-stream \
-        --dataset <icdar2013-dataset> --tabula <tabula-java> --camelot <camelot> --opendataloader <opendataloader-bench>
+        --dataset <icdar2013-dataset> --tabula <tabula-java> --camelot <camelot> \
+        --opendataloader <opendataloader-bench> --generated <folder of bench/make_tables.py>
 
-Four sets, each optional:
+Five sets, each optional:
 
 - --dataset: the ICDAR 2013 table competition, 67 published EU and US government PDFs
   with hand-made table structure, which ship in tabulapdf/tabula-java under
@@ -16,6 +17,9 @@ Four sets, each optional:
   expect. Those are the output of that tool, checked by its authors, so only the cases
   whose expected table is what the page shows are used. They name one or a few tables of
   the page, so only the tables a tool found that share cells with them count.
+- --generated: the documents of bench/make_tables.py, tables in some forty styles with the
+  cells they were made from. Its pages without a table have no score; the summary says on how
+  many of them a tool reported one.
 
 Score: the competition's own measure. Every non-blank cell is paired with its
 nearest non-blank neighbour to the right and below. Precision and recall count
@@ -213,6 +217,24 @@ def tabula_cases(root):
             yield Case(folder / name, [pooled([list(csv.reader(f))])], page=page, all_tables=False)
 
 
+def generated_cases(root):
+    for f in sorted(root.glob("*.pdf")):
+        wanted = collections.Counter()
+        for table in json.loads(f.with_suffix(".json").read_text()):
+            grid = {}
+            for r, row in enumerate(table):
+                c = 0
+                for index, (text, across, down) in enumerate(row):
+                    while (r, c) in grid:
+                        c += 1
+                    for rr in range(r, r + down):
+                        for cc in range(c, c + across):
+                            grid[(rr, cc)] = ((r, index), norm(text))
+            columns = max(c for _, c in grid) + 1
+            wanted += relations([[grid.get((r, c), (None, "")) for c in range(columns)] for r in range(len(table))])
+        yield Case(f, [wanted])
+
+
 def run_duckdb(files, args):
     names = ", ".join("'" + str(f).replace("'", "''") + "'" for f in files)
     sql = f"""
@@ -289,33 +311,41 @@ def main():
     parser.add_argument("--opendataloader", type=pathlib.Path, help="clone of opendataloader-project/opendataloader-bench")
     parser.add_argument("--camelot", type=pathlib.Path, help="clone of camelot-dev/camelot")
     parser.add_argument("--tabula", type=pathlib.Path, help="clone of tabulapdf/tabula-java")
+    parser.add_argument("--generated", type=pathlib.Path, help="folder that bench/make_tables.py wrote")
     parser.add_argument("--duckdb", default="build/release/duckdb")
     parser.add_argument("--options", default="", help="extra read_pdf arguments, starting with a comma")
     parser.add_argument("--tools", default="duckdb")
     parser.add_argument("--detail", action="store_true", help="print one line per document")
-    parser.add_argument("--half", choices=["odd", "even"], help="of opendataloader-bench, only the odd documents, used for development, or only the even ones")
+    parser.add_argument("--half", choices=["odd", "even"], help="of opendataloader-bench and the generated tables, only the odd documents, used for development, or only the even ones")
     args = parser.parse_args()
     sets = [
         ("ICDAR 2013", args.dataset, icdar_cases),
         ("opendataloader-bench", args.opendataloader, opendataloader_cases),
         ("Camelot tests", args.camelot, camelot_cases),
         ("Tabula tests", args.tabula, tabula_cases),
+        ("Generated tables", args.generated, generated_cases),
     ]
     for title, root, read_cases in sets:
         if not root:
             continue
         cases = list(read_cases(root))
-        if args.half and read_cases is opendataloader_cases:
-            cases = [case for case in cases if int(case.path.stem) % 2 == (args.half == "odd")]
+        if args.half and read_cases in (opendataloader_cases, generated_cases):
+            cases = [case for case in cases if int(case.path.stem.split("-")[-1]) % 2 == (args.half == "odd")]
         if len([s for s in sets if s[1]]) > 1:
             print(f"{title}:")
         for name in args.tools.split(","):
             start = time.perf_counter()
             result = TOOLS[name]([case.path for case in cases], args)
             seconds = time.perf_counter() - start
-            scores = []
+            scores, false_tables, without = [], 0, 0
             for case in cases:
                 tables = result.get(str(case.path), [])
+                if not any(case.readings):
+                    without += 1
+                    false_tables += bool(tables)
+                    if args.detail:
+                        print(f"{name}\t{case.path.stem}\t-\t-\t{len(tables)} tables")
+                    continue
                 precision, recall = score_case(case, tables)
                 scores.append((precision, recall))
                 if args.detail:
@@ -323,7 +353,9 @@ def main():
             p = sum(s[0] for s in scores) / len(scores)
             r = sum(s[1] for s in scores) / len(scores)
             f1 = 2 * p * r / (p + r) if p + r else 0.0
-            print(f"{name:16} precision {p:.3f}  recall {r:.3f}  F1 {f1:.3f}  {seconds:6.2f} s  {len(cases)} documents")
+            print(f"{name:16} precision {p:.3f}  recall {r:.3f}  F1 {f1:.3f}  {seconds:6.2f} s  {len(scores)} documents")
+            if without:
+                print(f"{'':16} false tables on {false_tables} of {without} pages without one")
 
 
 if __name__ == "__main__":

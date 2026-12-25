@@ -161,6 +161,9 @@ static void WordsLoadPage(const ReadPdfWordsScan &g, const PdfOptions &opt, Read
 		lane.line_ids = std::move(grouping.line);
 		lane.column_ids = std::move(grouping.column);
 	}
+	for (auto &word : lane.boxes) {
+		pdf_page::LimitHeight(word);
+	}
 }
 
 static unique_ptr<GlobalTableFunctionState> ReadPdfWordsInit(ClientContext &context, TableFunctionInitInput &input) {

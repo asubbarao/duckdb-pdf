@@ -1,0 +1,18 @@
+# name: test/sql/read_pdf_ocr_scan_table_rows.test
+# description: the text of a scanned table keeps each row on one line, with its lone digits
+# group: [sql]
+
+require pdf
+
+# scan_invoice.pdf is made by scripts/gen_scan_invoice.py. Tesseract's own text gives the
+# columns one after the other and leaves out the quantities of one digit.
+query I
+SELECT line
+FROM (SELECT unnest(string_split(regexp_replace(text, '[ \t]+', ' ', 'g'), chr(10))) AS line
+      FROM read_pdf('test/data/scan_invoice.pdf'))
+WHERE contains(line, '$');
+----
+Clock oil, 50 ml bottle 12 $4.25 $51.00
+Brass pendulum rod 2 $38.50 $77.00
+Glass dome, hand blown 1 $145.00 $145.00
+Labour, hours 6.5 $60.00 $390.00

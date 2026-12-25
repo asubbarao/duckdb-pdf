@@ -9,7 +9,7 @@ namespace duckdb {
 namespace pdf {
 
 // A heading by size is at least this multiple of the body's font size.
-static constexpr double ELEM_HEADING_SIZE_RATIO = 1.15;
+static constexpr double ELEM_HEADING_SIZE_RATIO = 1.145;
 
 struct PdfElementRow {
 	int page_number = 0; // 1-based
@@ -45,6 +45,8 @@ struct ElemWord : pdf_page::Word {
 	bool has_size_signal = false;
 	bool space_before = false; // whether a space parts it from the word before it on its line
 	int table = -1;            // stands for a whole table: its index in the page's tables
+	// Where the page draws the bullet in front of the word as a shape, if it does.
+	double bullet_x0 = 0.0, bullet_x1 = 0.0;
 };
 
 struct ElemLine {
@@ -52,13 +54,14 @@ struct ElemLine {
 	pdf_ocr::Box on_page;
 	double reading_y0 = 0.0, reading_y1 = 0.0; // extent down the page as the text is read
 	double reading_x0 = 0.0, reading_x1 = 0.0; // ...and across it
-	double column_x1 = 0.0;                    // how far across the lines of its column reach
+	double column_x0 = 0.0, column_x1 = 0.0;   // ...and how far the lines of its column reach
 	std::vector<ElemWord> words;
 	string text;
 	double font_size = 0.0;   // dominant (modal by char count); 0 => unknown
 	double size_signal = 0.0; // classification size; font size or OCR box height
 	bool has_font = false;
-	int table = -1; // the table this line stands for: its index in the page's tables
+	int table = -1;                 // the table this line stands for: its index in the page's tables
+	bool is_contents_entry = false; // set by the markdown writer
 };
 
 // Character-count-weighted font-size histogram; keys are sizes rounded to

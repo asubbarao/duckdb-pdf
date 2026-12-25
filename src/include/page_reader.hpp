@@ -47,6 +47,10 @@ struct Word {
 	int turned_run = -1;
 };
 
+// Some fonts, Cambria for the sake of its formulas, claim to be several times as high as their
+// size. This gives a word of such a font the height of its type.
+void LimitHeight(Word &word);
+
 // A straight horizontal or vertical line the page paints: a stroke, a rectangle too thin
 // to be anything else, or the edge of a filled rectangle. Same coordinates as Word.
 struct Rule {
@@ -58,6 +62,15 @@ struct Rule {
 	bool Horizontal() const {
 		return x1 - x0 >= y1 - y0;
 	}
+};
+
+// A small disc or square the page paints, about as wide as high. Browsers and drawing
+// programs draw the bullets of a list this way, not as letters.
+struct Dot {
+	double x0 = 0.0;
+	double y0 = 0.0;
+	double x1 = 0.0;
+	double y1 = 0.0;
 };
 
 // Opens the document at the first call. One thread at a time may use a
@@ -73,6 +86,7 @@ public:
 	std::vector<Word> Words(int page_index);
 	// The page's rules come from the same pass as its words, so ask for the words first.
 	const std::vector<Rule> &Rules(int page_index);
+	const std::vector<Dot> &Dots(int page_index);
 	// Whether the page shows anything besides text that can be read from it, such as a scan.
 	bool ShowsMoreThanText(int page_index);
 	// Whether the document names its pages (a /PageLabels entry in its catalog).

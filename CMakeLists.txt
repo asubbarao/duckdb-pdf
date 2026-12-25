@@ -160,6 +160,7 @@ set(EXTENSION_SOURCES
     src/qpdf_redact_rest.cpp
     src/check_pdf.cpp
     src/cjk_cmaps.cpp
+    src/embedded_font.cpp
     src/pdfa_check.cpp
     src/pdfa_color.cpp
     src/pdfa_document.cpp

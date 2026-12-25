@@ -4,6 +4,7 @@
 
 #include "page_reader.hpp"
 #include "cjk_cmaps.hpp"
+#include "embedded_font.hpp"
 #include "glyph_names.hpp"
 #include "logical_order.hpp"
 #include "page_drawing.hpp"
@@ -29,6 +30,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -123,8 +125,10 @@ constexpr double MAX_FILLED_RULE_THICKNESS = 3.0;
 class RuleCollector {
 public:
 	std::vector<Rule> rules;
+	std::vector<Dot> dots;
 
 	void Stroke(const GfxState &state) {
+		AddDot(state);
 		ForEachSubpath(state, [&](const std::vector<Point> &points) {
 			for (size_t i = 1; i < points.size(); i++) {
 				if (!points[i].curved) {
@@ -135,6 +139,12 @@ public:
 	}
 
 	void Fill(const GfxState &state) {
+		GfxRGB colour;
+		state.getFillRGB(&colour);
+		constexpr double almost_white = 0.95;
+		if (std::min({colToDbl(colour.r), colToDbl(colour.g), colToDbl(colour.b)}) < almost_white) {
+			AddDot(state);
+		}
 		ForEachSubpath(state, [&](const std::vector<Point> &points) {
 			if (!IsRectangle(points)) {
 				return;
@@ -177,6 +187,31 @@ private:
 			}
 			function(points);
 		}
+	}
+
+	void AddDot(const GfxState &state) {
+		constexpr double min_size = 1.5, max_size = 10.0;
+		const GfxPath *path = state.getPath();
+		if (!path || path->getNumSubpaths() != 1) {
+			return;
+		}
+		ForEachSubpath(state, [&](const std::vector<Point> &points) {
+			if (points.size() < 4) {
+				return;
+			}
+			Dot dot {points[0].x, points[0].y, points[0].x, points[0].y};
+			for (const Point &point : points) {
+				dot.x0 = std::min(dot.x0, point.x);
+				dot.y0 = std::min(dot.y0, point.y);
+				dot.x1 = std::max(dot.x1, point.x);
+				dot.y1 = std::max(dot.y1, point.y);
+			}
+			const double width = dot.x1 - dot.x0, height = dot.y1 - dot.y0;
+			if (std::min(width, height) >= min_size && std::max(width, height) <= max_size &&
+			    std::fabs(width - height) <= 0.2 * std::max(width, height)) {
+				dots.push_back(dot);
+			}
+		});
 	}
 
 	static bool IsRectangle(const std::vector<Point> &points) {
@@ -236,6 +271,12 @@ public:
 			unicode = &named;
 			length = 1;
 		}
+		// The third glyph of nearly every TrueType font is the space. Fonts that name their glyphs
+		// by number, or say nothing about them, leave it as that number.
+		static constexpr Unicode SPACE = 0x20;
+		if (length == 1 && unicode[0] == 3) {
+			unicode = &SPACE;
+		}
 		// A glyph that stands for several letters names them in the order they are read, while the
 		// letters of a page are listed from left to right.
 		std::vector<Unicode> as_seen;
@@ -255,11 +296,48 @@ public:
 		if (flip) {
 			FlipTextMatrix(*state);
 		}
-		TextOutputDev::drawChar(state, x, y, dx, dy, origin_x, origin_y, code, bytes, unicode, length);
+		if (length == 1 && IsMark(unicode[0])) {
+			ReachEndOfLetter(x, y, dx, dy);
+		}
+		letter_x = x, letter_y = y, letter_dx = dx, letter_dy = dy;
+		if (length > 1 && std::find(unicode, unicode + length, SPACE) != unicode + length) {
+			// Poppler ends a word at a space only where the space is a glyph of its own.
+			double spacing_x = 0, spacing_y = 0;
+			const double spacing = state->getCharSpace() + (code == SPACE ? state->getWordSpace() : 0.0);
+			state->textTransformDelta(spacing * state->getHorizScaling(), 0, &spacing_x, &spacing_y);
+			const double step_x = (dx - spacing_x) / length, step_y = (dy - spacing_y) / length;
+			for (int i = 0; i < length; i++) {
+				TextOutputDev::drawChar(state, x + i * step_x, y + i * step_y, step_x + spacing_x, step_y + spacing_y,
+				                        origin_x, origin_y, code, i + 1 < length ? 0 : bytes, unicode + i, 1);
+			}
+		} else {
+			TextOutputDev::drawChar(state, x, y, dx, dy, origin_x, origin_y, code, bytes, unicode, length);
+		}
 		if (flip) {
 			FlipTextMatrix(*state);
 		}
 	}
+	// Colour gradients hold no text. Poppler otherwise cuts each into thousands of small
+	// polygons and hands them over one by one.
+	bool useShadedFills(int) override {
+		return true;
+	}
+	bool functionShadedFill(GfxState *, GfxFunctionShading *) override {
+		return true;
+	}
+	bool axialShadedFill(GfxState *, GfxAxialShading *, double, double) override {
+		return true;
+	}
+	bool radialShadedFill(GfxState *, GfxRadialShading *, double, double) override {
+		return true;
+	}
+	bool gouraudTriangleShadedFill(GfxState *, GfxGouraudTriangleShading *) override {
+		return true;
+	}
+	bool patchMeshShadedFill(GfxState *, GfxPatchMeshShading *) override {
+		return true;
+	}
+
 	void incCharCount(int count) override {
 		position += count;
 		TextOutputDev::incCharCount(count);
@@ -276,6 +354,9 @@ public:
 	}
 	std::vector<Rule> TakeRules() {
 		return std::move(rules.rules);
+	}
+	std::vector<Dot> TakeDots() {
+		return std::move(rules.dots);
 	}
 
 	// A character's position counts the bytes of text drawn before it, as TextWord does.
@@ -352,7 +433,23 @@ private:
 	const GfxFont *named_font = nullptr;
 	const std::array<Unicode, 256> *current_characters = nullptr;
 	RuleCollector rules;
-	std::vector<DrawnCharacter> drawn; // by position
+	// A mark without a width that was moved back over its letter, as Thai vowels are, ends where
+	// the letter does. Otherwise the way to the next letter looks like a space.
+	void ReachEndOfLetter(double x, double y, double &dx, double &dy) const {
+		const double width = std::hypot(letter_dx, letter_dy);
+		if (width <= 0 || std::hypot(dx, dy) > 0.01 * width) {
+			return;
+		}
+		const double left =
+		    ((letter_x + letter_dx - x) * letter_dx + (letter_y + letter_dy - y) * letter_dy) / (width * width);
+		if (left > 0 && left < 1.01) {
+			dx = left * letter_dx;
+			dy = left * letter_dy;
+		}
+	}
+
+	std::vector<DrawnCharacter> drawn;                               // by position
+	double letter_x = 0, letter_y = 0, letter_dx = 0, letter_dy = 0; // the last drawn character
 	int position = 0;
 };
 
@@ -375,10 +472,29 @@ std::string WithoutSoftHyphens(std::string text, const TextWord &word) {
 	return shows ? text + "-" : text;
 }
 
+// A font's name is bytes in whatever encoding its maker used. Those that are not UTF-8 are shown
+// as Latin-1, the way other tools do.
+std::string FontNameText(const std::string &name) {
+	if (IsUtf8(name)) {
+		return name;
+	}
+	std::string text;
+	for (const char c : name) {
+		const auto byte = static_cast<unsigned char>(c);
+		if (byte < 0x80) {
+			text += c;
+		} else {
+			text += static_cast<char>(0xC0 | (byte >> 6));
+			text += static_cast<char>(0x80 | (byte & 0x3F));
+		}
+	}
+	return text;
+}
+
 // Gives a word its real type size and the box that goes with it.
-void SetTypeSize(Word &word, double size) {
+void SetTypeSize(Word &word, double size, double ascent = ASIAN_ASCENT, double descent = 1.0 - ASIAN_ASCENT) {
 	word.font_size = size;
-	const double up = ASIAN_ASCENT * size, down = (1.0 - ASIAN_ASCENT) * size;
+	const double up = ascent * size, down = descent * size;
 	switch (word.rotation & 3) {
 	case 0:
 		word.y0 = word.baseline - up;
@@ -481,12 +597,32 @@ void FindVerticalText(std::vector<Word> &words) {
 
 } // namespace
 
+namespace {
+
+// The first character of a word that is no quotation mark, comma or other sign, whose font may
+// be another. In Hebrew and Arabic the comma after a word comes first here.
+int FirstLetter(const TextWord &word) {
+	for (int i = 0; i < word.getLength(); i++) {
+		const Unicode character = *word.getChar(i);
+		const bool is_sign = character < 0x80 ? !std::isalnum(static_cast<int>(character))
+		                                      : character == 0x60C || (character >= 0x2010 && character <= 0x2027);
+		if (!is_sign) {
+			return i;
+		}
+	}
+	return 0;
+}
+
+} // namespace
+
 struct PageReader::State {
 	std::deque<std::vector<unsigned char>> kept; // backs the streams put into the document
+	std::deque<std::string> kept_text;           // likewise
 	size_t kept_bytes = 0;
 	std::set<int> visited; // object numbers of the fonts, forms and streams already seen
 	PDFDoc doc;
 	std::vector<Rule> rules; // of `rules_page`
+	std::vector<Dot> dots;   // likewise
 	int rules_page = -1;
 
 	State(const std::string &bytes, const std::string &password)
@@ -524,9 +660,7 @@ struct PageReader::State {
 	// everywhere. Whether the font was completed with them.
 	bool CompleteCJKFont(Object &font) {
 		Object encoding = font.dictLookup("Encoding");
-		Object descendants = font.dictLookup("DescendantFonts");
-		Object descendant =
-		    descendants.isArray() && descendants.arrayGetLength() > 0 ? descendants.arrayGet(0) : Object::null();
+		Object descendant = Descendant(font);
 		if (!encoding.isName() || !descendant.isDict()) {
 			return false;
 		}
@@ -549,6 +683,130 @@ struct PageReader::State {
 		return cmaps.encoding || complete;
 	}
 
+	static Object Descendant(const Object &font) {
+		Object descendants = font.dictLookup("DescendantFonts");
+		return descendants.isArray() && descendants.arrayGetLength() > 0 ? descendants.arrayGet(0) : Object::null();
+	}
+
+	// A ToUnicode table may build on one of Adobe's, which Poppler has only in files, or be
+	// damaged beyond use. Whether the font was changed.
+	bool RepairToUnicode(Object &font) {
+		Object table = font.dictLookup("ToUnicode");
+		if (!table.isStream()) {
+			return false;
+		}
+		const auto bytes = table.getStream()->toUnsignedChars();
+		const std::string text(bytes.begin(), bytes.end());
+		const size_t use = text.find("usecmap");
+		if (use != std::string::npos) {
+			for (const char *collection : {"Adobe-CNS1", "Adobe-GB1", "Adobe-Japan1", "Adobe-Korea1", "Adobe-KR"}) {
+				if (text.rfind("/" + std::string(collection) + "-UCS2", use) == std::string::npos) {
+					continue;
+				}
+				if (const std::string *base = FindFontCMaps(collection, "Identity-H").to_unicode) {
+					kept_text.push_back(*base + text);
+					font.dictSet("ToUnicode", TextStream(kept_text.back()));
+					return true;
+				}
+			}
+			return false;
+		}
+		if (text.find("beginbf") == std::string::npos && text.find("begincid") == std::string::npos) {
+			font.dictRemove("ToUnicode");
+			return true;
+		}
+		return false;
+	}
+
+	// A font without a ToUnicode table often carries its own list of characters. Poppler would
+	// take the number of the glyph for the character.
+	bool CompleteFromFontFile(Object &font) {
+		Object encoding = font.dictLookup("Encoding");
+		if (font.dictLookup("ToUnicode").isStream() ||
+		    !(encoding.isName("Identity-H") || encoding.isName("Identity-V"))) {
+			return false;
+		}
+		Object descendant = Descendant(font);
+		Object descriptor = descendant.isDict() ? descendant.dictLookup("FontDescriptor") : Object::null();
+		if (!descriptor.isDict()) {
+			return false;
+		}
+		Object file = descriptor.dictLookup("FontFile2");
+		if (!file.isStream()) {
+			file = descriptor.dictLookup("FontFile3");
+		}
+		if (!file.isStream()) {
+			return false;
+		}
+		std::vector<uint32_t> characters = CharactersOfGlyphs(file.getStream()->toUnsignedChars());
+		if (characters.empty()) {
+			return false;
+		}
+		Object glyphs = descendant.dictLookup("CIDToGIDMap");
+		if (glyphs.isStream()) {
+			const auto map = glyphs.getStream()->toUnsignedChars();
+			std::vector<uint32_t> by_code(map.size() / 2, 0);
+			for (size_t code = 0; code < by_code.size(); code++) {
+				const size_t glyph = static_cast<size_t>(map[2 * code]) << 8 | map[2 * code + 1];
+				by_code[code] = glyph < characters.size() ? characters[glyph] : 0;
+			}
+			characters = std::move(by_code);
+		}
+		kept_text.push_back(WriteToUnicode(characters));
+		font.dictSet("ToUnicode", TextStream(kept_text.back()));
+		return true;
+	}
+
+	// Old Chinese programs wrote text in the GBK encoding and called its font a Western one.
+	// Only the name of the font, in GBK as well, gives it away.
+	bool CompleteGBKFont(Object &font) {
+		static const std::array<std::string, 6> NAMES = {"\xCB\xCE\xCC\xE5",  // SimSun
+		                                                 "\xBA\xDA\xCC\xE5",  // SimHei
+		                                                 "\xBF\xAC\xCC\xE5",  // KaiTi
+		                                                 "\xB7\xC2\xCB\xCE",  // FangSong
+		                                                 "\xC1\xA5\xCA\xE9",  // LiSu
+		                                                 "\xD3\xD7\xD4\xB2"}; // YouYuan
+		Object name = font.dictLookup("BaseFont");
+		Object descriptor = font.dictLookup("FontDescriptor");
+		if (!name.isName() || !font.dictLookup("Subtype").isName("TrueType") ||
+		    font.dictLookup("ToUnicode").isStream() ||
+		    (descriptor.isDict() && descriptor.dictLookup("FontFile2").isStream()) ||
+		    std::none_of(NAMES.begin(), NAMES.end(),
+		                 [&](const std::string &known) { return std::string(name.getName()).rfind(known, 0) == 0; })) {
+			return false;
+		}
+		XRef *xref = doc.getXRef();
+		const FontCMaps cmaps = FindFontCMaps("Adobe-GB1", "GBK-EUC-H");
+		if (!cmaps.encoding || !cmaps.to_unicode) {
+			return false;
+		}
+		// Letters and digits are half as wide as the characters.
+		Object widths(new Array(xref));
+		for (const int number : {1, 95, 500, 814, 939, 500}) {
+			widths.arrayAdd(Object(number));
+		}
+		Object descendant(new Dict(xref));
+		descendant.dictAdd("Type", Object(objName, "Font"));
+		descendant.dictAdd("Subtype", Object(objName, "CIDFontType2"));
+		descendant.dictAdd("BaseFont", name.copy());
+		descendant.dictAdd("DW", Object(1000));
+		descendant.dictAdd("W", std::move(widths));
+		if (descriptor.isDict()) {
+			descendant.dictAdd("FontDescriptor", std::move(descriptor));
+		}
+		Object descendants(new Array(xref));
+		descendants.arrayAdd(std::move(descendant));
+		Object composite(new Dict(xref));
+		composite.dictAdd("Type", Object(objName, "Font"));
+		composite.dictAdd("Subtype", Object(objName, "Type0"));
+		composite.dictAdd("BaseFont", std::move(name));
+		composite.dictAdd("Encoding", TextStream(*cmaps.encoding));
+		composite.dictAdd("ToUnicode", TextStream(*cmaps.to_unicode));
+		composite.dictAdd("DescendantFonts", std::move(descendants));
+		font = std::move(composite);
+		return true;
+	}
+
 	// Poppler ignores a ToUnicode that is the name of the identity instead of a table.
 	bool CompleteIdentity(Object &font) {
 		static const std::string IDENTITY = "1 beginbfrange\n<0000><FFFF><0000>\nendbfrange\n";
@@ -558,6 +816,11 @@ struct PageReader::State {
 		}
 		font.dictSet("ToUnicode", TextStream(IDENTITY));
 		return true;
+	}
+
+	bool CompleteComposite(Object &font) {
+		const bool repaired = RepairToUnicode(font);
+		return CompleteCJKFont(font) || CompleteIdentity(font) || CompleteFromFontFile(font) || repaired;
 	}
 
 	void KeepFont(const Object &font) {
@@ -584,11 +847,11 @@ struct PageReader::State {
 			Object font = fonts.dictGetVal(i);
 			if (font.isDict()) {
 				KeepFont(font);
-				const bool composite = font.dictLookup("Subtype").isName("Type0");
-				if (composite && (CompleteCJKFont(font) || CompleteIdentity(font))) {
+				if (font.dictLookup("Subtype").isName("Type0") ? CompleteComposite(font) : CompleteGBKFont(font)) {
 					if (reference.isRef()) {
 						doc.getXRef()->setModifiedObject(&font, reference.getRef());
 					} else {
+						fonts.dictSet(fonts.dictGetKey(i), std::move(font));
 						changed = true;
 					}
 				}
@@ -612,6 +875,14 @@ struct PageReader::State {
 		}
 	}
 };
+
+void LimitHeight(Word &word) {
+	static constexpr double MAX_TYPE_HEIGHT = 2.0;
+	const double height = word.rotation % 2 == 0 ? word.y1 - word.y0 : word.x1 - word.x0;
+	if (word.has_font && word.font_size > 0 && height > MAX_TYPE_HEIGHT * word.font_size) {
+		SetTypeSize(word, word.font_size, 0.95, 0.35); // what Poppler takes for a font that gives no height
+	}
+}
 
 PageReader::PageReader(const std::string &bytes, const std::string &password) : bytes(bytes), password(password) {
 }
@@ -664,6 +935,7 @@ std::vector<Word> PageReader::Words(int page_index) {
 	                     /*printing=*/false, -1, -1, -1, -1, IsInterrupted);
 	pdf_interrupt::Check(); // the page is not complete then
 	state->rules = output.TakeRules();
+	state->dots = output.TakeDots();
 	state->rules_page = page_index;
 	auto list = output.makeWordList();
 	if (!list) {
@@ -686,15 +958,19 @@ std::vector<Word> PageReader::Words(int page_index) {
 		word.space_drawn_before = output.SpaceBefore(source.getCharPos());
 		word.space_drawn_after = output.SpaceAfter(source.getCharPos() + source.getCharLen());
 		if (source.getLength() > 0) {
-			if (const GooString *name = source.getFontName(0)) {
-				word.font_name = name->toStr();
+			const int letter = FirstLetter(source);
+			if (const GooString *name = source.getFontName(letter)) {
+				word.font_name = FontNameText(name->toStr());
 			}
-			if (const TextFontInfo *font = source.getFontInfo(0)) {
+			if (const TextFontInfo *font = source.getFontInfo(letter)) {
 				auto known = styles.find(font);
 				if (known == styles.end()) {
 					known = styles.emplace(font, StyleOf(*font)).first;
 				}
 				word.style = known->second;
+				// The letters of Chinese, Japanese and Korean have one width in every font.
+				const Unicode character = *source.getChar(letter);
+				word.style.monospaced = word.style.monospaced && !(character >= 0x2E80 && character < 0xE000);
 			}
 		}
 		words.push_back(std::move(word));
@@ -707,9 +983,15 @@ std::vector<Word> PageReader::Words(int page_index) {
 const std::vector<Rule> &PageReader::Rules(int page_index) {
 	if (Open().rules_page != page_index) {
 		state->rules.clear();
+		state->dots.clear();
 		Words(page_index);
 	}
 	return state->rules;
+}
+
+const std::vector<Dot> &PageReader::Dots(int page_index) {
+	Rules(page_index);
+	return state->dots;
 }
 
 } // namespace pdf_page

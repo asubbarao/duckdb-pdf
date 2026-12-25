@@ -214,6 +214,44 @@ std::vector<RuledGrid> GridsFrom(const std::vector<pdf_page::Rule> &rules, USE u
 	return grids;
 }
 
+// Many tables shade every other row. Join the bands that divide the same width into the same
+// columns; the rows between them are the ones left white. `grids` are in order from the top.
+void JoinShadedBands(std::vector<RuledGrid> &grids) {
+	constexpr double MOST_WHITE_ROWS = 1.6;
+	const auto same_columns = [](const RuledGrid &a, const RuledGrid &b) {
+		return a.x.size() == b.x.size() && std::equal(a.x.begin(), a.x.end(), b.x.begin(), [](double l, double r) {
+			       return std::fabs(l - r) <= TOUCH_DISTANCE;
+		       });
+	};
+	for (size_t i = 0; i < grids.size(); i++) {
+		for (size_t next = i + 1; next < grids.size();) {
+			auto &band = grids[i];
+			const auto &below = grids[next];
+			const double white = below.y.front() - band.y.back();
+			const double height = std::max(band.y.back() - band.y[band.y.size() - 2], below.y[1] - below.y.front());
+			if (band.Columns() < 2 || !same_columns(band, below) || white <= 0 || white > MOST_WHITE_ROWS * height) {
+				next++;
+				continue;
+			}
+			// The white row, or only a gap between two shaded ones.
+			const size_t columns = band.Columns();
+			if (white > SAME_RULE_DISTANCE) {
+				for (size_t c = 0; c < columns; c++) {
+					band.merged.push_back(band.merged.size());
+				}
+				band.y.push_back(below.y.front());
+			}
+			const size_t offset = band.merged.size();
+			for (size_t cell : below.merged) {
+				band.merged.push_back(offset + cell);
+			}
+			band.y.insert(band.y.end(), below.y.begin() + 1, below.y.end());
+			band.is_shaded_in_turns = true;
+			grids.erase(grids.begin() + static_cast<std::ptrdiff_t>(next));
+		}
+	}
+}
+
 } // namespace
 
 size_t RuledGrid::Band(const std::vector<double> &boundaries, double position) {
@@ -242,6 +280,24 @@ void RuledGrid::SplitColumn(double position) {
 	}
 	merged = std::move(wider);
 	x.insert(x.begin() + split + 1, position);
+}
+
+void RuledGrid::AddRow(bool above, double height) {
+	const size_t columns = Columns();
+	if (above) {
+		for (size_t &cell : merged) {
+			cell += columns;
+		}
+		std::vector<size_t> row(columns);
+		std::iota(row.begin(), row.end(), size_t(0));
+		merged.insert(merged.begin(), row.begin(), row.end());
+		y.insert(y.begin(), y.front() - height);
+		return;
+	}
+	for (size_t c = 0; c < columns; c++) {
+		merged.push_back(merged.size());
+	}
+	y.push_back(y.back() + height);
 }
 
 void RuledGrid::AddFirstColumn(double left) {
@@ -302,6 +358,9 @@ std::vector<RuledGrid> FindRuledGrids(const std::vector<pdf_page::Rule> &rules) 
 		}
 		return true;
 	});
+	std::sort(shaded.begin(), shaded.end(),
+	          [](const RuledGrid &a, const RuledGrid &b) { return a.y.front() < b.y.front(); });
+	JoinShadedBands(shaded);
 	for (auto &grid : shaded) {
 		const bool overlaps_drawn =
 		    std::any_of(grids.begin(), grids.begin() + static_cast<std::ptrdiff_t>(drawn), [&](const RuledGrid &other) {

@@ -162,3 +162,57 @@ query I
 SELECT count() FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 18;
 ----
 0
+
+# Rows set apart by rules, with lines that wrap in two columns at once.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 19;
+----
+Part|Remark|Next step
+Clock oil|The bottle was opened in the spring and has held.|Buy more before the winter.
+Felt pad|No wear was seen this year.|None.
+Dial plate|Two marks near the edge came from the old key.|Ask the maker for a new one.
+Oak case|Cleaned and waxed.|Clean again next year.
+
+# Columns no further apart than words.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 20;
+----
+Dunhaven|A. Kowalski|open|86
+Carrow Point|R. Okafor|on time|10
+Jarrow Hill|J. Lindqvist|planned|74
+Farley Bridge|T. Nakamura|on time|40
+Oakhurst|P. Banerjee|late|31
+Ashford|S. Neill|open|96
+Isle of Tern|D. van Dijk|closed|88
+Kingsmead|C. Moreau|planned|22
+
+# Names of one, two and three lines that end at the same height.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 21;
+----
+Port|Boats in the harbour|Landed weight|Price
+Ashford|41|310.5|2.10
+Harwick|38|295.0|2.05
+Marbury|12|88.4|1.95
+
+# A label alone on its line names the rows below it, also below a label as wide as the column.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 22;
+----
+|2024|2025
+North||
+Ashford|14|15
+Harwick Bay|21|22
+South||
+Marbury|31|35
+Thornbury|40|44
+West||
+Redcliff|50|58
+Eastwick||
+Old town|61|63
+
+# The numbers along the axes of a chart and the head of a letter are not tables.
+query I
+SELECT count() FROM read_pdf('test/data/table_shapes.pdf', grain := 'table') WHERE page = 23;
+----
+0

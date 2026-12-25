@@ -692,8 +692,8 @@ Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, Standing &standing, 
 		pixSetResolution(pixg, dpi, dpi);
 		return pixg;
 	}
-	ClearPaper(pixg, pixb, dpi);
 	const int height = LetterHeight(pixb);
+	ClearPaper(pixg, pixb, dpi);
 	pixDestroy(&pixb);
 	if (EdgeWidth(pixg) > BLURRED_EDGE) {
 		if (Pix *sharp = pixUnsharpMaskingGray(pixg, 5, 1.0f)) {
@@ -1010,10 +1010,10 @@ bool EnsureTesseract(const Options &opt) {
 // orientation detector counts ascenders and descenders, and a loss run is
 // mostly capitals and digits, which have neither: on a sideways Travelers
 // detail page it reported no preference at all. So Tesseract's own confidence
-// is the judge. When a page reads badly, it is read again a half turn and both
-// quarter turns from the image Tesseract was given, and the turn that reads
-// clearly better replaces it. A page that reads well is never re-read, so
-// upright scans and digital pages cost nothing extra.
+// is the judge. When a page reads badly, a part of it is read again as it stands, a
+// half turn and both quarter turns from the image Tesseract was given. If one turn reads
+// clearly better, so must the whole page, and then that reading replaces the first. A page that reads well is never
+// re-read, so upright scans and digital pages cost nothing extra.
 static constexpr int ORIENTATION_RETRY_BELOW_CONFIDENCE = 60;
 static constexpr int ORIENTATION_MIN_GAIN = 15;
 
@@ -1170,43 +1170,108 @@ void TurnWords(std::vector<Word> &words, int turn, double width, double height) 
 	}
 }
 
-// Returns the clockwise degrees of the better turn (0 when none was better)
-// and leaves that image set on the API; `processed` then owns it. Whenever the
-// page was re-read (confidence below the bar) the API holds a fresh image with
-// no results, so the caller recognizes again either way.
-int RereadAtOtherQuarterTurns(tesseract::TessBaseAPI &api, Pix *&processed, int confidence) {
-	Pix *best = nullptr;
-	int best_quads = 0;
-	// A turn must read clearly better and also read well on its own: a page of
-	// one or two words gives noisy confidences, and a turned misread of a lone
-	// stamp can beat its upright reading without being right.
-	int best_confidence = std::max(confidence + ORIENTATION_MIN_GAIN, ORIENTATION_RETRY_BELOW_CONFIDENCE) - 1;
-	for (int quads : {2, 1, 3}) {
-		Pix *turned = pixRotateOrth(processed, quads);
-		if (!turned) {
-			continue;
-		}
-		api.SetImage(turned);
-		const int turned_confidence = api.MeanTextConf();
-		if (turned_confidence > best_confidence) {
-			if (best) {
-				pixDestroy(&best);
-			}
-			best = turned;
-			best_quads = quads;
-			best_confidence = turned_confidence;
-		} else {
-			pixDestroy(&turned);
+// The sixteenth of the page with the most letters on it: enough to tell which way up the page
+// is without reading all of it. A page with little on it is read whole.
+Box SampleArea(Pix *page) {
+	static constexpr int GRID = 8, SPAN = 2, ENOUGH_LETTERS = 150;
+	const int w = pixGetWidth(page), h = pixGetHeight(page);
+	int letters[GRID][GRID] = {};
+	Pix *ink = pixThresholdToBinary(page, 150);
+	Boxa *marks = ink ? pixConnCompBB(ink, 8) : nullptr;
+	for (int i = 0; i < boxaGetCount(marks); i++) {
+		l_int32 x = 0, y = 0, mark_w = 0, mark_h = 0;
+		if (boxaGetBoxGeometry(marks, i, &x, &y, &mark_w, &mark_h) == 0 && std::max(mark_w, mark_h) >= 8 &&
+		    std::max(mark_w, mark_h) <= 100) {
+			letters[(y + mark_h / 2) * GRID / h][(x + mark_w / 2) * GRID / w]++;
 		}
 	}
-	if (!best) {
-		api.SetImage(processed);
+	boxaDestroy(&marks);
+	pixDestroy(&ink);
+	int best = -1, best_row = 0, best_column = 0;
+	for (int row = 0; row + SPAN <= GRID; row++) {
+		for (int column = 0; column + SPAN <= GRID; column++) {
+			int count = 0;
+			for (int cell = 0; cell < SPAN * SPAN; cell++) {
+				count += letters[row + cell / SPAN][column + cell % SPAN];
+			}
+			if (count > best) {
+				best = count;
+				best_row = row;
+				best_column = column;
+			}
+		}
+	}
+	if (best < ENOUGH_LETTERS) {
+		return Box {0, 0, double(w), double(h)};
+	}
+	return Box {double(best_column * w / GRID), double(best_row * h / GRID), double((best_column + SPAN) * w / GRID),
+	            double((best_row + SPAN) * h / GRID)};
+}
+
+// How well a part of the page reads after so many clockwise quarter turns.
+int SampleConfidence(tesseract::TessBaseAPI &api, Pix *page, const Box &area, int quads) {
+	BOX *box = boxCreate(static_cast<int>(area.x0), static_cast<int>(area.y0), static_cast<int>(area.x1 - area.x0),
+	                     static_cast<int>(area.y1 - area.y0));
+	Pix *part = box ? pixClipRectangle(page, box, nullptr) : nullptr;
+	boxDestroy(&box);
+	Pix *turned = part ? pixRotateOrth(part, quads) : nullptr;
+	pixDestroy(&part);
+	if (!turned) {
 		return 0;
 	}
-	pixDestroy(&processed);
-	processed = best;
-	api.SetImage(processed);
-	return best_quads * 90;
+	pixCopyResolution(turned, page);
+	api.SetImage(turned);
+	const int confidence = api.MeanTextConf();
+	pixDestroy(&turned);
+	return confidence;
+}
+
+void TurnPage(Pix *&page, int quads) {
+	if (Pix *turned = pixRotateOrth(page, quads)) {
+		pixCopyResolution(turned, page);
+		pixDestroy(&page);
+		page = turned;
+	}
+}
+
+// Capitals and commas, as in a list of licences, look like small letters upside down. So a
+// part of a page that was turned by its letters is read both ways.
+static constexpr int READS_WELL = 75; // nothing does upside down
+
+void CheckTurn(tesseract::TessBaseAPI &api, Pix *&page, Standing &standing) {
+	if (standing.turn == 0) {
+		return;
+	}
+	const auto area = SampleArea(page);
+	const int back = (360 - standing.turn) / 90;
+	const int confidence = SampleConfidence(api, page, area, 0);
+	if (confidence < READS_WELL && SampleConfidence(api, page, area, back) >= confidence + ORIENTATION_MIN_GAIN) {
+		TurnPage(page, back);
+		standing.turn = 0;
+	}
+}
+
+// The clockwise quarter turns after which a badly read page is worth a second reading, or 0.
+// A turn must read clearly better and also read well on its own: a page of one or two words
+// gives noisy confidences, and a turned misread of a lone stamp can beat its upright reading
+// without being right.
+int BetterTurn(tesseract::TessBaseAPI &api, Pix *page) {
+	const auto area = SampleArea(page);
+	int best_quads = 0;
+	int best =
+	    std::max(SampleConfidence(api, page, area, 0) + ORIENTATION_MIN_GAIN, ORIENTATION_RETRY_BELOW_CONFIDENCE) - 1;
+	for (int quads : {2, 1, 3}) {
+		const int confidence = SampleConfidence(api, page, area, quads);
+		if (confidence > best) {
+			best = confidence;
+			best_quads = quads;
+		}
+	}
+	return best_quads;
+}
+
+bool ReadsClearlyBetter(int confidence, int than) {
+	return confidence >= std::max(than + ORIENTATION_MIN_GAIN, ORIENTATION_RETRY_BELOW_CONFIDENCE);
 }
 
 void SetOcrImage(tesseract::TessBaseAPI &api, const unsigned char *data, int width, int height, int bytes_per_row,
@@ -1219,6 +1284,10 @@ void SetOcrImage(tesseract::TessBaseAPI &api, const unsigned char *data, int wid
 	base = preprocess ? BufferToPix(data, width, height, bytes_per_row, format) : nullptr;
 	processed = base ? PreprocessPixForOcr(base, dpi, smooth, standing, deskew, letters_show_standing, true) : nullptr;
 	Pix *use = processed ? processed : base;
+	if (processed) {
+		CheckTurn(api, processed, standing);
+		use = processed;
+	}
 	if (use) {
 		api.SetImage(use);
 	} else {
@@ -1256,6 +1325,20 @@ void FillTextFromApi(tesseract::TessBaseAPI &api, const std::string &fmt, TextRe
 	out.confidence = api.MeanTextConf();
 }
 
+void RereadTurned(tesseract::TessBaseAPI &api, Pix *&page, TextResult &out) {
+	const int quads = BetterTurn(api, page);
+	if (quads == 0) {
+		return;
+	}
+	TurnPage(page, quads);
+	api.SetImage(page);
+	TextResult turned = out;
+	FillTextFromApi(api, "text", turned);
+	if (ReadsClearlyBetter(turned.confidence, out.confidence)) {
+		out = std::move(turned);
+	}
+}
+
 TextResult RecognizeTesseractText(const unsigned char *data, int width, int height, int bytes_per_row,
                                   ImageFormat format, const Options &opt) {
 	TextResult out;
@@ -1281,14 +1364,197 @@ TextResult RecognizeTesseractText(const unsigned char *data, int width, int heig
 	// read_pdf page path always wants plain text; format on Options is for
 	// RecognizeImageBlob / ocr_image TVF. Keep text-only here for stability.
 	FillTextFromApi(api, "text", out);
-	if (ReadsBadly(standing, out.confidence) && processed) {
-		RereadAtOtherQuarterTurns(api, processed, out.confidence);
-		FillTextFromApi(api, "text", out);
+	if (processed && ReadsBadly(standing, out.confidence)) {
+		RereadTurned(api, processed, out);
 	}
 	// Keep the engine warm for the next page on this thread; free only page state.
 	api.Clear();
 	DestroyPixPair(processed, base);
 	return out;
+}
+
+// A box in pixels of the image Tesseract read; y goes down.
+struct PixelBox {
+	int left, top, right, bottom;
+
+	int Height() const {
+		return bottom - top;
+	}
+	// Whether the two stand on one line: they share half the height of the lower one.
+	bool Beside(const PixelBox &other) const {
+		return 2 * (std::min(bottom, other.bottom) - std::max(top, other.top)) >= std::min(Height(), other.Height());
+	}
+};
+
+// Tesseract takes a short mark that stands alone for dirt, such as the "2" and the "1" in
+// the quantity column of an invoice. Returns the marks as large as letters that are in none
+// of the words it read, but beside one, joined into words.
+std::vector<PixelBox> UnreadMarks(Pix *page, const std::vector<PixelBox> &read) {
+	static constexpr size_t MOST_LETTERS = 4; // longer words are found, or are no words
+	static constexpr size_t MOST_MARKS = 150; // a page with more is full of dirt or pictures
+	std::vector<PixelBox> found;
+	std::vector<int> heights;
+	for (auto &word : read) {
+		heights.push_back(word.Height());
+	}
+	if (heights.size() < 5) {
+		return found;
+	}
+	std::nth_element(heights.begin(), heights.begin() + heights.size() / 2, heights.end());
+	const int line_height = heights[heights.size() / 2];
+	Pix *ink = pixThresholdToBinary(page, 150);
+	if (!ink) {
+		return found;
+	}
+	for (auto &word : read) {
+		pixRasterop(ink, word.left - 2, word.top - 2, word.right - word.left + 4, word.Height() + 4, PIX_CLR, nullptr,
+		            0, 0);
+	}
+	Boxa *marks = pixConnCompBB(ink, 8);
+	pixDestroy(&ink);
+	std::vector<PixelBox> letters;
+	for (int i = 0; i < boxaGetCount(marks); i++) {
+		l_int32 x = 0, y = 0, w = 0, h = 0;
+		if (boxaGetBoxGeometry(marks, i, &x, &y, &w, &h) == 0 && 2 * h >= line_height && 2 * h <= 3 * line_height &&
+		    w <= 2 * line_height && 6 * w >= h) {
+			letters.push_back(PixelBox {x, y, x + w, y + h});
+		}
+	}
+	boxaDestroy(&marks);
+	std::sort(letters.begin(), letters.end(), [](const PixelBox &a, const PixelBox &b) { return a.left < b.left; });
+	std::vector<size_t> joined;
+	for (auto &letter : letters) {
+		size_t at = found.size();
+		for (size_t i = 0; i < found.size(); i++) {
+			if (found[i].Beside(letter) && letter.left - found[i].right <= line_height / 3) {
+				at = i;
+			}
+		}
+		if (at == found.size()) {
+			found.push_back(letter);
+			joined.push_back(1);
+			continue;
+		}
+		auto &word = found[at];
+		word = PixelBox {word.left, std::min(word.top, letter.top), std::max(word.right, letter.right),
+		                 std::max(word.bottom, letter.bottom)};
+		joined[at]++;
+	}
+	size_t kept = 0;
+	for (size_t i = 0; i < found.size(); i++) {
+		bool beside = false;
+		// The box of a word can end before its last letter, which is then no mark of its own.
+		bool alone = true;
+		for (auto &word : read) {
+			if (word.Beside(found[i])) {
+				beside = true;
+				alone = alone && (10 * (word.left - found[i].right) > 7 * line_height ||
+				                  10 * (found[i].left - word.right) > 7 * line_height);
+			}
+		}
+		if (joined[i] <= MOST_LETTERS && beside && alone) {
+			found[kept++] = found[i];
+		}
+	}
+	found.resize(kept <= MOST_MARKS ? kept : 0);
+	return found;
+}
+
+// Reads one short word alone. The API has lost the page after that.
+std::string ReadMark(tesseract::TessBaseAPI &api, Pix *page, const PixelBox &mark, int &confidence) {
+	const int margin = std::max(4, mark.Height() / 2);
+	const int width = mark.right - mark.left;
+	Pix *part = pixCreate(width + 2 * margin, mark.Height() + 2 * margin, 8);
+	if (!part) {
+		return std::string();
+	}
+	l_uint32 paper = 255;
+	pixGetPixel(page, std::max(0, mark.left - 2), std::max(0, mark.top - 2), &paper);
+	pixSetAllGray(part, static_cast<l_int32>(paper));
+	pixRasterop(part, margin - 1, margin - 1, width + 2, mark.Height() + 2, PIX_SRC, page, mark.left - 1, mark.top - 1);
+	pixCopyResolution(part, page);
+	api.SetImage(part);
+	char *text = api.GetUTF8Text();
+	std::string word = text ? text : "";
+	delete[] text;
+	confidence = api.MeanTextConf();
+	pixDestroy(&part);
+	word.erase(std::remove_if(word.begin(), word.end(), [](unsigned char c) { return c <= ' '; }), word.end());
+	return word;
+}
+
+static constexpr int RECOVER_CONFIDENCE = 70;
+
+// The words on the image the API holds, with their boxes on the page of `frame`. Given that
+// image, the marks Tesseract left out are read too.
+void ReadWordsFromApi(tesseract::TessBaseAPI &api, ReadFrame &frame, int page_dpi, Pix *page_image, WordsResult &out) {
+	if (api.Recognize(0) != 0) {
+		return;
+	}
+	out.confidence = api.MeanTextConf();
+	tesseract::ResultIterator *words = api.GetIterator();
+	if (!words) {
+		return;
+	}
+	frame.lean = TurnOfWords(*words);
+	out.rotation = (frame.turn + frame.lean) % 360;
+	// From pixels of the page as rendered to points.
+	const double points = 72.0 / (page_dpi > 0 ? page_dpi : 300);
+	std::vector<PixelBox> read;
+	auto add = [&](std::string text, float confidence, const PixelBox &box) {
+		if (!HasGlyphs(text)) {
+			return;
+		}
+		// Boxes read on a straightened or turned image go back to the page as
+		// rendered, so a word box still marks the same spot on the page
+		// (citations, redaction) whichever way the scan was fed.
+		const Box page = frame.OnPage(box.left, box.top, box.right, box.bottom);
+		const Box upright = frame.Upright(box.left, box.top, box.right, box.bottom);
+		Word word;
+		word.text = std::move(text);
+		// Convert tesseract top-left pixel coords → PDF points, origin bottom-left.
+		word.x0 = page.x0 * points;
+		word.x1 = page.x1 * points;
+		word.y0 = (frame.height - page.y1) * points;
+		word.y1 = (frame.height - page.y0) * points;
+		word.upright = Box {upright.x0 * points, (frame.height - upright.y1) * points, upright.x1 * points,
+		                    (frame.height - upright.y0) * points};
+		word.confidence = confidence;
+		out.words.push_back(std::move(word));
+	};
+	do {
+		char *text = words->Empty(tesseract::RIL_WORD) ? nullptr : words->GetUTF8Text(tesseract::RIL_WORD);
+		if (!text) {
+			continue;
+		}
+		PixelBox box {0, 0, 0, 0};
+		words->BoundingBox(tesseract::RIL_WORD, &box.left, &box.top, &box.right, &box.bottom);
+		read.push_back(box);
+		add(text, words->Confidence(tesseract::RIL_WORD), box);
+		delete[] text;
+	} while (words->Next(tesseract::RIL_WORD));
+	delete words;
+
+	if (!page_image || frame.lean != 0 || out.confidence < RECOVER_CONFIDENCE) {
+		return;
+	}
+	const auto marks = UnreadMarks(page_image, read);
+	if (marks.empty()) {
+		return;
+	}
+	const auto mode = api.GetPageSegMode();
+	api.SetPageSegMode(tesseract::PSM_SINGLE_LINE);
+	for (auto &mark : marks) {
+		int confidence = 0;
+		auto text = ReadMark(api, page_image, mark, confidence);
+		// Signs are what specks and corners of drawings are taken for.
+		const bool is_word =
+		    std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isalnum(c) || c >= 0x80; });
+		if (is_word && confidence >= RECOVER_CONFIDENCE) {
+			add(std::move(text), static_cast<float>(confidence), mark);
+		}
+	}
+	api.SetPageSegMode(mode);
 }
 
 WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int height, int bytes_per_row,
@@ -1324,60 +1590,20 @@ WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int he
 		std::swap(frame.straight_width, frame.straight_height);
 	}
 
-	int rec = api.Recognize(0);
-	if (rec != 0) {
-		api.Clear();
-		DestroyPixPair(processed, base);
-		return out;
-	}
-	out.confidence = api.MeanTextConf();
-	if (ReadsBadly(standing, out.confidence) && processed) {
-		frame.turn += RereadAtOtherQuarterTurns(api, processed, out.confidence);
-		frame.turn %= 360;
-		if (api.Recognize(0) != 0) {
-			api.Clear();
-			DestroyPixPair(processed, base);
-			return out;
+	// A caller who chose the segmentation or a variable gets what Tesseract makes of it.
+	const bool recover = processed && opt.psm == tesseract::PSM_AUTO && opt.vars.empty() && opt.config.empty();
+	ReadWordsFromApi(api, frame, opt.dpi, recover ? processed : nullptr, out);
+	if (processed && ReadsBadly(standing, out.confidence)) {
+		if (const int quads = BetterTurn(api, processed)) {
+			TurnPage(processed, quads);
+			api.SetImage(processed);
+			frame.turn = (frame.turn + 90 * quads) % 360;
+			WordsResult turned;
+			ReadWordsFromApi(api, frame, opt.dpi, recover ? processed : nullptr, turned);
+			if (ReadsClearlyBetter(turned.confidence, out.confidence)) {
+				out = std::move(turned);
+			}
 		}
-		out.confidence = api.MeanTextConf();
-	}
-	const double dpi = static_cast<double>(opt.dpi > 0 ? opt.dpi : 300);
-	tesseract::ResultIterator *ri = api.GetIterator();
-	if (ri) {
-		frame.lean = TurnOfWords(*ri);
-		out.rotation = (frame.turn + frame.lean) % 360;
-		do {
-			if (ri->Empty(tesseract::RIL_WORD)) {
-				continue;
-			}
-			char *word_text = ri->GetUTF8Text(tesseract::RIL_WORD);
-			if (!word_text) {
-				continue;
-			}
-			float conf = ri->Confidence(tesseract::RIL_WORD);
-			int left = 0, top = 0, right = 0, bottom = 0;
-			ri->BoundingBox(tesseract::RIL_WORD, &left, &top, &right, &bottom);
-			// Boxes read on a straightened or turned image go back to the page as
-			// rendered, so a word box still marks the same spot on the page
-			// (citations, redaction) whichever way the scan was fed.
-			const Box page = frame.OnPage(left, top, right, bottom);
-			const Box upright = frame.Upright(left, top, right, bottom);
-			Word w;
-			w.text = std::string(word_text);
-			delete[] word_text;
-			// Convert tesseract top-left pixel coords → PDF points, origin bottom-left.
-			w.x0 = page.x0 * 72.0 / dpi;
-			w.x1 = page.x1 * 72.0 / dpi;
-			w.y0 = (height - page.y1) * 72.0 / dpi;
-			w.y1 = (height - page.y0) * 72.0 / dpi;
-			w.upright = Box {upright.x0 * 72.0 / dpi, (height - upright.y1) * 72.0 / dpi, upright.x1 * 72.0 / dpi,
-			                 (height - upright.y0) * 72.0 / dpi};
-			w.confidence = conf;
-			if (HasGlyphs(w.text)) {
-				out.words.push_back(std::move(w));
-			}
-		} while (ri->Next(tesseract::RIL_WORD));
-		delete ri;
 	}
 	api.Clear();
 	DestroyPixPair(processed, base);
@@ -1510,9 +1736,22 @@ PdfResult RenderSearchablePdf(const unsigned char *data, int width, int height, 
 	            standing, LettersShowStanding(opt), false);
 	out.rotation = standing.turn;
 	bool rendered = api.Recognize(0) == 0;
-	if (rendered && ReadsBadly(standing, api.MeanTextConf()) && processed) {
-		out.rotation = (standing.turn + RereadAtOtherQuarterTurns(api, processed, api.MeanTextConf())) % 360;
-		rendered = api.Recognize(0) == 0;
+	if (rendered && processed && ReadsBadly(standing, api.MeanTextConf())) {
+		const int confidence = api.MeanTextConf();
+		int quads = BetterTurn(api, processed);
+		if (quads != 0) {
+			TurnPage(processed, quads);
+			api.SetImage(processed);
+			if (!ReadsClearlyBetter(api.MeanTextConf(), confidence)) {
+				TurnPage(processed, 4 - quads);
+				quads = 0;
+			}
+		}
+		if (quads == 0) {
+			api.SetImage(processed); // the renderer needs the reading of the whole page
+			rendered = api.Recognize(0) == 0;
+		}
+		out.rotation = (standing.turn + 90 * quads) % 360;
 	}
 	rendered = rendered && RenderTesseractPdf(api, output_base, datadir);
 	if (!rendered) {
@@ -1610,12 +1849,13 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 		processed =
 		    PreprocessPixForOcr(pix, dpi, opt.smooth, standing, true, only_text && LettersShowStanding(opt), only_text);
 	}
-	Pix *use = processed ? processed : pix;
-	api.SetImage(use);
+	if (processed) {
+		CheckTurn(api, processed, standing);
+	}
+	api.SetImage(processed ? processed : pix);
 	FillTextFromApi(api, fmt, out);
-	if (only_text && ReadsBadly(standing, out.confidence) && processed) {
-		RereadAtOtherQuarterTurns(api, processed, out.confidence);
-		FillTextFromApi(api, fmt, out);
+	if (only_text && processed && ReadsBadly(standing, out.confidence)) {
+		RereadTurned(api, processed, out);
 	}
 	api.Clear();
 	DestroyPixPair(processed, pix);

@@ -62,8 +62,12 @@ std::vector<pdf_page::Word> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxe
 			// The gap test is horizontal, so it only describes two upright boxes.
 			if (current.rotation == 0 && previous.rotation == 0 && !previous.has_space_after && same_line &&
 			    std::fabs(gap) < LAYOUT_JOIN_MAX_GAP_RATIO * shorter) {
-				// Right-to-left text starts at its right end, wherever Poppler lists it.
-				const bool current_first = !leftwards && current.right_to_left && current.turned_run < 0;
+				// Text that runs to the left starts at its right end, wherever Poppler lists it. A
+				// turned run, such as a Latin word in an Arabic line, reads the other way.
+				const bool turns = current.right_to_left || current.turned_run >= 0 || previous.turned_run >= 0;
+				const bool one_run = current.turned_run >= 0 && current.turned_run == previous.turned_run;
+				const bool to_left = current.right_to_left != one_run;
+				const bool current_first = turns && (current.x0 > previous.x0) == to_left;
 				previous.text = pdf_page::JoinNegations(current_first ? current.text + previous.text
 				                                                      : previous.text + current.text);
 				previous.x0 = MinValue<double>(previous.x0, current.x0);
@@ -299,6 +303,7 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 	struct EdgeCluster {
 		double position;
 		size_t count;
+		double only_before; // the start of the column that it is the edge to, 0 for any
 	};
 	const double edge_tol = LAYOUT_GUTTER_EDGE_TOLERANCE;
 	auto cluster_edges = [&](bool right_edges) {
@@ -311,7 +316,7 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 		std::vector<EdgeCluster> clusters;
 		for (double position : positions) {
 			if (clusters.empty() || position - clusters.back().position > edge_tol) {
-				clusters.push_back({position, 1});
+				clusters.push_back({position, 1, 0.0});
 			} else {
 				clusters.back().position =
 				    (clusters.back().position * static_cast<double>(clusters.back().count) + position) /
@@ -378,6 +383,9 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 		size_t right_alphabetic;
 		bool crosses;
 	};
+	std::vector<PlacedWord> by_start = placed;
+	std::sort(by_start.begin(), by_start.end(), [](const PlacedWord &a, const PlacedWord &b) { return a.x0 < b.x0; });
+	std::vector<const PlacedWord *> not_left;
 	std::vector<LineSides> sides(words_on_line.size());
 	std::vector<int> left_drawn, right_drawn;
 	std::vector<double> left_line_words, right_line_words;
@@ -402,13 +410,52 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 		                                            LAYOUT_MIN_GUTTER_SIDE_WORDS;
 	                                 }),
 	                  right_edges.end());
+	// The lines of a column may end wherever the words do. Then its longest line is its edge, the
+	// last one that ends before a column whose lines do start at one place.
+	for (size_t r = 0; r < right_edges.size(); r++) {
+		const double start = right_edges[r].position;
+		if (right_edges[r].count < LAYOUT_MIN_GUTTER_SIDE_LINES) {
+			continue;
+		}
+		double reach = page_left;
+		for (size_t i = 0; i < in_lines.size(); i++) {
+			const bool ends_line = i + 1 == in_lines.size() || in_lines[i + 1].line != in_lines[i].line;
+			if (in_lines[i].x1 <= start - narrowest_width &&
+			    (ends_line || std::fabs(in_lines[i + 1].x0 - start) <= edge_tol)) {
+				reach = MaxValue(reach, in_lines[i].x1);
+			}
+		}
+		left_edges.push_back({reach, LAYOUT_MIN_GUTTER_EDGE_SUPPORT, start});
+	}
+	bool has_plain_gutter = false;
 	for (const auto &left : left_edges) {
+		const bool by_longest_line = left.only_before > 0.0;
+		if (by_longest_line && has_plain_gutter) {
+			break; // these come last, for a page without a column that ends at one place
+		}
 		if (left.count < LAYOUT_MIN_GUTTER_EDGE_SUPPORT ||
 		    words_left_of(left.position + edge_tol) < LAYOUT_MIN_GUTTER_SIDE_WORDS) {
 			continue;
 		}
+		// Going through the right edges from left to right, a word that is not on the left side
+		// starts on the right one and turns into one that crosses once the edge has passed it.
+		std::fill(sides.begin(), sides.end(), LineSides());
+		not_left.clear();
+		for (const auto &word : by_start) {
+			auto &line = sides[word.line];
+			if (word.x1 <= left.position + edge_tol) {
+				line.left_words += word.count;
+				line.left_alphabetic += word.alphabetic;
+			} else {
+				line.right_words += word.count;
+				line.right_alphabetic += word.alphabetic;
+				not_left.push_back(&word);
+			}
+		}
+		size_t passed = 0;
 		for (const auto &right : right_edges) {
-			if (right.position - left.position < narrowest_width) {
+			if (right.position - left.position < narrowest_width ||
+			    (by_longest_line && left.only_before != right.position)) {
 				continue;
 			}
 			const double midpoint = 0.5 * (left.position + right.position);
@@ -418,18 +465,12 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 			// A gutter has text on both sides of it, at the same heights, on most lines.
 			// Blank space alone is not evidence: the empty middle of a figure is clear
 			// too, and cutting there would slice every full-width prose line in two.
-			std::fill(sides.begin(), sides.end(), LineSides());
-			for (const auto &word : placed) {
+			for (; passed < not_left.size() && not_left[passed]->x0 < right.position - edge_tol; passed++) {
+				const auto &word = *not_left[passed];
 				auto &line = sides[word.line];
-				if (word.x1 <= left.position + edge_tol) {
-					line.left_words += word.count;
-					line.left_alphabetic += word.alphabetic;
-				} else if (word.x0 >= right.position - edge_tol) {
-					line.right_words += word.count;
-					line.right_alphabetic += word.alphabetic;
-				} else {
-					line.crosses = true;
-				}
+				line.right_words -= word.count;
+				line.right_alphabetic -= word.alphabetic;
+				line.crosses = true;
 			}
 			// The columns may fill only a part of the page, with lines across it above or below.
 			size_t first_parted = sides.size(), last_parted = 0;
@@ -508,7 +549,8 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 			    crossing_ratio <= LAYOUT_GUTTER_MAX_CROSSING_WORD_RATIO && right.position - left.position >= min_width;
 			candidate.stands_alone =
 			    is_plain || (candidate.parts_prose && (one_by_one || LayoutEvenWidths({left_width, right_width})));
-			if (candidate.parts_prose || (candidate.stands_alone && !only_prose)) {
+			has_plain_gutter = has_plain_gutter || (candidate.stands_alone && !by_longest_line);
+			if (candidate.parts_prose || (candidate.stands_alone && !only_prose && !by_longest_line)) {
 				candidates.push_back(candidate);
 			}
 		}
@@ -631,12 +673,33 @@ static bool LayoutPartsRows(const std::vector<LayoutWord> &words, const std::pai
 	const double middle = 0.5 * (gutter.first + gutter.second);
 	std::vector<int32_t> no_bands(words.size(), 0);
 	const auto line_of = LayoutLineIds(words, no_bands);
+	// Without the drawing order, on a scan, the rows are known by standing side by side. The
+	// lines across the gutter, which may be prose above or below the table, say nothing then.
+	const bool order_known =
+	    std::all_of(words.begin(), words.end(), [](const LayoutWord &word) { return word.drawn_at >= 0; });
+	std::set<int32_t> crossing;
+	if (!order_known) {
+		std::map<int32_t, std::pair<double, double>> gap;
+		for (size_t i = 0; i < words.size(); i++) {
+			auto &sides = gap.emplace(line_of[i], std::make_pair(gutter.first, gutter.second)).first->second;
+			if (words[i].x0 > middle) {
+				sides.second = MinValue(sides.second, words[i].x0);
+			} else {
+				sides.first = MaxValue(sides.first, words[i].x1);
+			}
+		}
+		for (const auto &line : gap) {
+			if (line.second.second - line.second.first < 0.5 * (gutter.second - gutter.first)) {
+				crossing.insert(line.first);
+			}
+		}
+	}
 	std::map<int32_t, Row> rows;
 	std::vector<std::pair<int, bool>> drawn; // and whether on the right side
 	size_t alphabetic[2] = {0, 0}, total[2] = {0, 0};
 	for (size_t i = 0; i < words.size(); i++) {
-		if (words[i].drawn_at < 0) {
-			return false;
+		if (crossing.count(line_of[i])) {
+			continue;
 		}
 		const bool is_right = words[i].x0 > middle;
 		const size_t count = LayoutWordsIn(words[i].text);
@@ -669,14 +732,20 @@ static bool LayoutPartsRows(const std::vector<LayoutWord> &words, const std::pai
 			lines[1].push_back(static_cast<double>(row.second.right));
 		}
 	}
-	bool is_prose = true;
+	const size_t shorter_side = MinValue(lines[0].size(), lines[1].size());
+	bool is_prose = true, has_values = false;
 	for (const int side : {0, 1}) {
+		has_values = has_values || static_cast<double>(alphabetic[side]) <
+		                               LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO * static_cast<double>(total[side]);
 		is_prose = is_prose && Median(std::move(lines[side])) >= LAYOUT_COLUMN_MIN_MEDIAN_WORDS &&
 		           static_cast<double>(alphabetic[side]) >=
 		               LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO * static_cast<double>(total[side]);
 	}
 	if (only_values && 2 * values <= full_rows) {
 		return false;
+	}
+	if (!order_known) {
+		return full_rows >= 3 && 10 * full_rows >= 8 * shorter_side && has_values && !is_prose;
 	}
 	return full_rows >= 3 && changes + 1 >= 2 * full_rows && !is_prose;
 }
@@ -1317,8 +1386,11 @@ static constexpr double LAYOUT_SPACE_MIN_GAP_RATIO = 0.15;
 static constexpr double LAYOUT_DOTS_MAX_GAP_RATIO = 0.25;
 
 bool LayoutSpaceBetween(const LayoutWord &word, const LayoutWord &next) {
-	if (word.rotation != next.rotation || word.font_size <= 0.0 || next.font_size <= 0.0) {
+	if (word.rotation != next.rotation) {
 		return true;
+	}
+	if (word.font_size <= 0.0 || next.font_size <= 0.0) {
+		return LayoutLinesNeedSpace(word.text, next.text); // words of a scan, which OCR has parted
 	}
 	const bool leftwards = word.right_to_left || word.turned_run >= 0;
 	double gap = LayoutReadingKey(next) - LayoutReadingEnd(word);
@@ -1613,6 +1685,8 @@ LayoutWord LayoutWordFromOcr(const pdf_ocr::Word &read) {
 	word.y0 = read.upright.y0;
 	word.x1 = read.upright.x1;
 	word.y1 = read.upright.y1;
+	word.right_to_left = read.right_to_left;
+	word.turned_run = read.turned_run;
 	word.text = read.text;
 	return word;
 }

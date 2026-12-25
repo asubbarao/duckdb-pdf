@@ -145,6 +145,9 @@ struct Word {
 	// ones above mark the word on the page as it was scanned. The two are equal on
 	// an upright page.
 	Box upright;
+	// As in pdf_page::Word: how the words of a Hebrew or Arabic line are sorted.
+	bool right_to_left = false;
+	int turned_run = -1;
 };
 
 struct WordsResult {
