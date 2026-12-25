@@ -28,6 +28,7 @@
 #include <intrin.h>
 #endif
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -366,6 +367,23 @@ void Repair(const std::string &input, const std::string &output, const std::stri
 	writer.setNewlineBeforeEndstream(true);
 	writer.setPreserveEncryption(false);
 	WriteOutput(writer);
+}
+
+std::string RepairedBytes(const std::string &pdf_bytes, const std::string &password) {
+	QPDF doc;
+	OpenQpdfBytes(doc, pdf_bytes, password);
+	auto pages = PagesOf(doc, "");
+	doc.fixDanglingReferences(/*force=*/true);
+	// Of a file that was cut off, the pages can remain without anything on them. That must not pass for empty pages.
+	if (std::none_of(pages.begin(), pages.end(),
+	                 [](QPDFPageObjectHelper &page) { return !page.getPageContents().empty(); })) {
+		throw DocumentError(DocumentError::Reason::UNREADABLE, "");
+	}
+	QPDFWriter writer(doc);
+	writer.setOutputMemory();
+	WriteOutput(writer);
+	auto buffer = writer.getBufferSharedPointer();
+	return std::string(reinterpret_cast<const char *>(buffer->getBuffer()), buffer->getSize());
 }
 
 // Escape a byte string for use inside a PDF literal string `( ... )`: backslash,

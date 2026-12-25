@@ -287,7 +287,7 @@ void DrawMissing(QPDF &doc, DocumentFonts &fonts, bool redraw_all, const std::ve
 			continue;
 		}
 		DrawMissingStates(doc, field);
-		const auto value = helper.getValue();
+		const auto value = field.Value();
 		if ((redraw_all && value.isName()) || !field.widgets.front().getKey("/AS").isName()) {
 			ShowState(field, value.isName() ? value.getName() : "/Off");
 		}
@@ -328,10 +328,15 @@ std::vector<FormField> ReadFormFields(const std::string &pdf_bytes, const std::s
 	std::vector<FormField> result;
 	QPDF doc;
 	OpenQpdfBytes(doc, pdf_bytes, password);
-	QPDFAcroFormDocumentHelper acroform(doc);
-	if (!acroform.hasAcroForm()) {
-		return result;
+	// qpdf also lists the fields that the form leaves out and that stand on a page only, but not without any form.
+	auto root = doc.getRoot();
+	if (!root.getKey("/AcroForm").isDictionary()) {
+		root.replaceKey("/AcroForm", QPDFObjectHandle::newDictionary());
 	}
+	if (!root.getKey("/AcroForm").getKey("/Fields").isArray()) {
+		root.getKey("/AcroForm").replaceKey("/Fields", QPDFObjectHandle::newArray());
+	}
+	QPDFAcroFormDocumentHelper acroform(doc);
 	std::map<QPDFObjGen, int> widget_page; // 1-based
 	int page_number = 0;
 	for (auto &page : QPDFPageDocumentHelper(doc).getAllPages()) {
@@ -353,7 +358,7 @@ std::vector<FormField> ReadFormFields(const std::string &pdf_bytes, const std::s
 		}
 		out.name = field.name;
 		out.type = helper.getFieldType();
-		const auto value = helper.getValue();
+		const auto value = field.Value();
 		if (value.isName()) {
 			// The state of a check box or radio group.
 			out.has_value = true;
@@ -365,7 +370,7 @@ std::vector<FormField> ReadFormFields(const std::string &pdf_bytes, const std::s
 			}
 		} else if (!value.isNull()) {
 			out.has_value = true;
-			out.value = helper.getValueAsString();
+			out.value = value.isString() ? value.getUTF8Value() : "";
 		}
 		out.is_required = (helper.getFlags() & ff_all_required) != 0;
 		result.push_back(std::move(out));
@@ -383,7 +388,7 @@ void FillForm(const std::string &input, const std::string &output, const std::ve
 	std::map<std::string, std::vector<Field *>> by_name;
 	std::vector<std::string> names;
 	for (auto &field : fields) {
-		if (field.Helper().getFieldType() == "/Sig" && field.Helper().getValue().isDictionary()) {
+		if (field.Helper().getFieldType() == "/Sig" && field.Value().isDictionary()) {
 			throw std::runtime_error("the document is signed, and filling a field would break the signature");
 		}
 		auto &same_name = by_name[field.name];

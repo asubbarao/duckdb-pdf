@@ -28,6 +28,11 @@ struct Field {
 	QPDFObjectHandle Inherited(const char *key) const {
 		return Helper().getInheritableFieldValue(key);
 	}
+	// Some widgets hold an old value of their own; the one of the field counts.
+	QPDFObjectHandle Value() const {
+		auto value = QPDFFormFieldObjectHelper(node).getInheritableFieldValue("/V");
+		return value.isNull() ? Inherited("/V") : value;
+	}
 };
 
 // In the order of the form.

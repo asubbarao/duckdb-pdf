@@ -134,13 +134,21 @@ public:
 	void Close() {
 		reader.reset();
 		document.reset();
+		repaired.reset();
+	}
+
+	// Keeps the bytes it was opened from, where these are not those of the file.
+	void KeepBytes(unique_ptr<string> bytes) {
+		repaired = std::move(bytes);
 	}
 
 private:
+	unique_ptr<string> repaired;
 	unique_ptr<poppler::document> document;
 	shared_ptr<pdf_page::PageReader> reader;
 };
 
+// A file that Poppler cannot open is repaired in memory with qpdf first.
 // Throws when it is not a readable PDF. `function` is the name the user called, for errors.
 PdfDocument LoadDoc(const string &function, const string &bytes, const string &password, const string &path);
 

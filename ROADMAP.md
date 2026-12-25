@@ -104,6 +104,8 @@ inside formulas and labels in figures.
 | F14 | A small file that unpacks to gigabytes, or nests 100,000 deep, can no longer end the process or fill the memory. The worst took 6 GB and now 1.3; a patch in `vcpkg_ports/poppler` bounds Poppler's part | done |
 | F15 | `pdf_redact` keeps links, comments, form fields and tags on pages without a box, and those that no box touches where `method := 'text'` keeps the page | done |
 | F16 | `pdf_sign` signs a file that is signed already, by appending to it, so the first signature stays valid | done |
+| F18 | Files that Poppler cannot open are repaired in memory with qpdf first. Of 1,652 damaged files, 126 more give their text | done |
+| F19 | `pdf_objects` lists form fields that stand on a page but not in the form, as PyMuPDF does, and the value of the field instead of an old copy in a widget | done |
 | F17 | Flattening 20,000 fields on one page takes over 30 s and cannot be stopped | next |
 
 ## 2. Speed

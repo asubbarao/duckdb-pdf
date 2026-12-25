@@ -1,0 +1,51 @@
+# name: test/sql/pdf_damaged.test
+# description: files and forms that writers or transfers damaged are read as far as they can be
+# group: [sql]
+
+require pdf
+
+# Poppler gives up on a file without a trailer; qpdf rebuilds it.
+query II
+SELECT page_count, text FROM read_pdf('test/data/cut_off.pdf');
+----
+1	Saved after all
+
+query I
+SELECT pdf_text('test/data/cut_off.pdf');
+----
+Saved after all
+
+query I
+SELECT word FROM read_pdf_words('test/data/cut_off.pdf') ORDER BY x0;
+----
+Saved
+after
+all
+
+query I
+SELECT page_count FROM pdf_info('test/data/cut_off.pdf');
+----
+1
+
+# The document has no form, and the fields are on the page.
+query III
+SELECT page, field_name, value FROM pdf_objects('test/data/unlisted_form.pdf', kind := 'form_fields');
+----
+1	name	Ada
+1	city	NULL
+
+# One of the two boxes kept an old value.
+query II
+SELECT field_name, value FROM pdf_objects('test/data/stale_form.pdf', kind := 'form_fields');
+----
+total	232324
+
+query I
+SELECT pdf_fill_form('test/data/stale_form.pdf', '{TEST_DIR}/flat.pdf', {}, {flatten: true}) IS NOT NULL;
+----
+true
+
+query I
+SELECT count(*) FROM read_pdf_words('{TEST_DIR}/flat.pdf', auto_ocr := false) WHERE word = '3';
+----
+0
