@@ -112,6 +112,8 @@ static void MakeInterruptible(ScalarFunction &function) {
 	function.SetFunctionCallback([call](DataChunk &args, ExpressionState &state, Vector &result) {
 		InterruptScope interrupt(state.GetContext());
 		call(args, state, result);
+		// Poppler ends early when it is stopped, without an error.
+		pdf_interrupt::Check();
 	});
 }
 

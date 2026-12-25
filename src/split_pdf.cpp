@@ -45,9 +45,7 @@ static unique_ptr<GlobalTableFunctionState> PdfSplitInit(ClientContext &, TableF
 	return make_uniq<PdfSplitState>();
 }
 
-static void PdfSplitExecute(ClientContext &context, const string &input, const string &output_dir,
-                            const string &password, std::vector<std::pair<int, string>> &emitted) {
-	InterruptScope interrupt(context);
+static void CheckSplitPaths(ClientContext &context, const string &input, const string &output_dir) {
 	PdfCheckAccess(context, input);
 	PdfCheckAccess(context, output_dir, FileType::FILE_TYPE_DIR);
 	PdfOpsCheckInputExists("pdf_split", input);
@@ -57,6 +55,12 @@ static void PdfSplitExecute(ClientContext &context, const string &input, const s
 			throw InvalidInputException("pdf_split: output directory '%s' does not exist", output_dir);
 		}
 	}
+}
+
+static void PdfSplitExecute(ClientContext &context, const string &input, const string &output_dir,
+                            const string &password, std::vector<std::pair<int, string>> &emitted) {
+	InterruptScope interrupt(context);
+	CheckSplitPaths(context, input, output_dir);
 	try {
 		pdf_qpdf::Split(input, output_dir, PdfOpsStem(input), password, emitted);
 	} catch (const std::exception &e) {
@@ -92,7 +96,7 @@ static void PdfSplitScan(ClientContext &context, TableFunctionInput &data_p, Dat
 // extractable text AND its raster is (near-)white — text-empty alone would
 // false-positive on a full-page-image scan (e.g. a scanned photo with no OCR
 // layer). Detection runs here, on the poppler side; the qpdf side
-// (pdf_qpdf::SplitRanges, qpdf_ops.cpp) only extracts the already-computed
+// (pdf_qpdf::SplitRanges, qpdf_assemble.cpp) only extracts the already-computed
 // content-page ranges into separate files, exactly like pdf_split /
 // pdf_qpdf::Split above but for multi-page ranges instead of one page each.
 //===--------------------------------------------------------------------===//
@@ -182,18 +186,10 @@ static void PdfSplitBlankExecute(ClientContext &context, const string &input, co
                                  const string &password, double blank_threshold,
                                  std::vector<PdfSplitBlankEmitted> &emitted) {
 	InterruptScope interrupt(context);
-	PdfCheckAccess(context, input);
-	PdfCheckAccess(context, output_dir, FileType::FILE_TYPE_DIR);
-	PdfOpsCheckInputExists("pdf_split", input);
-	{
-		auto fs = FileSystem::CreateLocal();
-		if (!fs->DirectoryExists(output_dir)) {
-			throw InvalidInputException("pdf_split: output directory '%s' does not exist", output_dir);
-		}
-	}
+	CheckSplitPaths(context, input, output_dir);
 
-	string bytes;
-	ReadAllBytes(context, input, bytes);
+	FileBytes storage;
+	const auto &bytes = BorrowAllBytes(context, input, storage);
 	PdfOptions opt;
 	opt.function = "pdf_split";
 	opt.password = password;

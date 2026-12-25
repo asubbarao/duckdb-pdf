@@ -295,7 +295,7 @@ macOS, another Office application.
 ```sql
 INSTALL httpfs; LOAD httpfs;
 
-SELECT page, text FROM read_pdf('https://example.com/report.pdf');
+SELECT page, text FROM 'https://example.com/report.pdf';
 
 -- Fetch once, use twice
 SELECT pdf_text(content) AS body, pdf_render(content, 1) AS first_page

@@ -1,5 +1,6 @@
 // Takes glyphs out of a page's content streams (C++17 TU, no duckdb headers).
 #include "content_redactor.hpp"
+#include "qpdf_guard.hpp"
 #include "qpdf_internal.hpp"
 
 #include <qpdf/Pl_String.hh>
@@ -286,12 +287,26 @@ private:
 			CopyOperator();
 			return;
 		}
+		// Only its tag stays, and its number in the tags of the document.
+		const auto id = PassageId(property);
 		for (const auto &token : operands) {
 			if (token.getType() == QPDFTokenizer::tt_name) {
-				write("\n" + token.getRawValue() + " BMC");
+				write("\n" + token.getRawValue() + (id.empty() ? " BMC" : " << /MCID " + id + " >> BDC"));
 				return;
 			}
 		}
+	}
+
+	std::string PassageId(const std::string &property) {
+		bool is_next = false;
+		for (const auto &token : operands) {
+			if (is_next && token.getType() == QPDFTokenizer::tt_integer) {
+				return token.getValue();
+			}
+			is_next = token.getValue() == "/MCID" || (is_next && token.getType() == QPDFTokenizer::tt_space);
+		}
+		auto id = Resource("/Properties", property).getKeyIfDict("/MCID");
+		return id.isInteger() ? std::to_string(id.getIntValue()) : std::string();
 	}
 
 	void ClosePassage() {
@@ -319,6 +334,7 @@ struct RedactedStream {
 RedactedStream RedactStream(QPDF &doc, QPDFPageObjectHelper &page_or_form, QPDFObjectHandle resources,
                             StringCursor &cursor, int depth) {
 	const auto start = cursor.next;
+	const ContentMemory content_memory(page_or_form);
 	SpokenPassages silenced;
 	for (bool is_first = true;; is_first = false) {
 		cursor.next = start;
@@ -374,11 +390,11 @@ void RedactPageContent(QPDF &doc, QPDFPageObjectHelper &page, const std::vector<
 	for (int i = 0; i <= redacted.unrestored_saves; i++) {
 		framed += "Q ";
 	}
-	framed += "\nq 0 0 0 rg\n";
+	framed += "\n/Artifact BMC q 0 0 0 rg\n";
 	for (const auto &bar : bars) {
 		framed += Num(bar.x) + " " + Num(bar.y) + " " + Num(bar.w) + " " + Num(bar.h) + " re\n";
 	}
-	framed += "f Q\n";
+	framed += "f Q EMC\n";
 	auto object = page.getObjectHandle();
 	object.replaceKey("/Resources", redacted.resources);
 	object.replaceKey("/Contents", doc.makeIndirectObject(QPDFObjectHandle::newStream(&doc, framed)));

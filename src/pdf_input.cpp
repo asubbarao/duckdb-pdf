@@ -128,31 +128,43 @@ void ReadPdfHandleBytes(ClientContext &context, FileHandle &handle, const string
 	}
 }
 
-static void ReadPdfFileBytes(ClientContext &context, const string &path, string &out) {
+static void ReadPdfFileBytes(ClientContext &context, const string &path, string &out, MemoryReservation *memory) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
-	ReadPdfHandleBytes(context, *handle, path, fs.GetFileSize(*handle), out);
+	const auto size = fs.GetFileSize(*handle);
+	if (memory && size > 0) {
+		memory->Reserve(context, static_cast<idx_t>(size));
+	}
+	ReadPdfHandleBytes(context, *handle, path, size, out);
 }
 
 thread_local const PdfNativeInput *native_pdf_input = nullptr;
 
-const string &BorrowAllBytes(ClientContext &context, const string &path, string &storage) {
-	if (native_pdf_input && native_pdf_input->context == &context && native_pdf_input->path == path) {
-		if (native_pdf_input->error) {
-			std::rethrow_exception(native_pdf_input->error);
-		}
-		return native_pdf_input->bytes;
+// Null when no native reader holds the file.
+static const string *NativeBytes(ClientContext &context, const string &path) {
+	if (!native_pdf_input || native_pdf_input->context != &context || native_pdf_input->path != path) {
+		return nullptr;
 	}
-	// Scalar compatibility calls use the same filesystem directly.
-	ReadPdfFileBytes(context, path, storage);
-	return storage;
+	if (native_pdf_input->error) {
+		std::rethrow_exception(native_pdf_input->error);
+	}
+	return &native_pdf_input->bytes;
 }
 
-void ReadAllBytes(ClientContext &context, const string &path, string &out) {
-	auto &bytes = BorrowAllBytes(context, path, out);
-	if (&bytes != &out) {
-		out = bytes;
+const string &BorrowAllBytes(ClientContext &context, const string &path, string &storage) {
+	auto *native = NativeBytes(context, path);
+	if (!native) {
+		ReadPdfFileBytes(context, path, storage, nullptr);
 	}
+	return native ? *native : storage;
+}
+
+const string &BorrowAllBytes(ClientContext &context, const string &path, FileBytes &storage) {
+	auto *native = NativeBytes(context, path);
+	if (!native) {
+		ReadPdfFileBytes(context, path, storage.bytes, &storage.memory);
+	}
+	return native ? *native : storage.bytes;
 }
 
 [[noreturn]] static void ThrowUnreadable(const string &function, const string &path) {
@@ -177,9 +189,19 @@ void ThrowPdfError(const string &function, const string &path, const std::except
 			ThrowNoPages(function, name);
 		case pdf_qpdf::DocumentError::Reason::UNREADABLE:
 			ThrowUnreadable(function, name);
+		case pdf_qpdf::DocumentError::Reason::TOO_LARGE:
+		case pdf_qpdf::DocumentError::Reason::IMAGE_TOO_LARGE:
+		case pdf_qpdf::DocumentError::Reason::TOO_DEEP:
+			throw InvalidInputException("%s: cannot process '%s': %s", function, name, string(error.what()));
 		}
 	}
+	if (dynamic_cast<const std::bad_alloc *>(&error)) {
+		throw OutOfMemoryException("%s: '%s' needs more memory than there is", function, path);
+	}
 	ErrorData data(error);
+	if (data.Type() == ExceptionType::OUT_OF_MEMORY) {
+		throw OutOfMemoryException("%s: '%s' needs more memory: %s", function, path, data.RawMessage());
+	}
 	if (data.Type() != ExceptionType::INVALID) {
 		data.Throw();
 	}

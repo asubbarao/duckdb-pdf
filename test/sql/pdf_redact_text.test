@@ -46,7 +46,7 @@ FROM pdf_redact('test/data/redact_text.pdf', '{TEST_DIR}/redact_text_image.pdf',
 1	true	6	image
 2	true	1	image
 
-# Annotations and forms go, as with the picture: their values repeat what the page shows.
+# A form field, link or comment stays when no box touches it.
 query II
 SELECT redacted, method
 FROM pdf_redact('test/data/redact_form_secret.pdf', '{TEST_DIR}/redact_form.pdf',
@@ -55,10 +55,10 @@ WHERE page = 1;
 ----
 true	text
 
-query I
-SELECT contains(content::VARCHAR, 'AcroForm') FROM read_blob('{TEST_DIR}/redact_form.pdf');
+query III
+SELECT page, field_name, value FROM pdf_objects('{TEST_DIR}/redact_form.pdf', kind := 'form_fields');
 ----
-false
+1	Account	SECRET-ACCOUNT-98765
 
 statement error
 FROM pdf_redact('test/data/redact_text.pdf', '{TEST_DIR}/x.pdf', getvariable('boxes'), method := 'blur');

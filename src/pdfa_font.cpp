@@ -1,5 +1,6 @@
 // One font as a PDF/A check needs it: what its dictionary says next to what its embedded program holds.
 #include "pdfa_font.hpp"
+#include "qpdf_guard.hpp"
 
 #include "pdfa_lexer.hpp"
 
@@ -11,8 +12,7 @@
 namespace pdf_pdfa {
 
 static std::string StreamBytes(QPDFObjectHandle stream) {
-	const auto data = stream.getStreamData(qpdf_dl_generalized);
-	return std::string(reinterpret_cast<const char *>(data->getBuffer()), data->getSize());
+	return pdf_qpdf::StreamData(stream).Bytes();
 }
 
 static std::string NameOf(QPDFObjectHandle object) {

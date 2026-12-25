@@ -1,6 +1,8 @@
 // Shared by every module: the Poppler lock, UTF-8 and vector output helpers.
 #include "pdf_common.hpp"
 
+#include "utf8proc_wrapper.hpp"
+
 namespace duckdb {
 namespace pdf {
 
@@ -69,8 +71,34 @@ int64_t Utf8CodepointCount(const string &text) {
 	return count;
 }
 
+string ValidUtf8(const string &text) {
+	string valid;
+	for (size_t pos = 0; pos < text.size();) {
+		const auto byte = static_cast<unsigned char>(text[pos]);
+		const size_t length = byte < 0x80 ? 1 : byte < 0xE0 ? 2 : byte < 0xF0 ? 3 : 4;
+		if (length <= text.size() - pos && Utf8Proc::IsValid(text.data() + pos, length)) {
+			valid.append(text, pos, length);
+			pos += length;
+			continue;
+		}
+		if (byte < 0xA0) {
+			valid += "\xEF\xBF\xBD"; // U+FFFD: Latin-1 has only control characters here
+		} else {
+			valid += static_cast<char>(0xC0 | (byte >> 6));
+			valid += static_cast<char>(0x80 | (byte & 0x3F));
+		}
+		pos++;
+	}
+	return valid;
+}
+
 void OutString(Vector &v, idx_t row, const string &s) {
-	FlatVector::GetDataMutable<string_t>(v)[row] = StringVector::AddString(v, s);
+	auto &out = FlatVector::GetDataMutable<string_t>(v)[row];
+	if (Utf8Proc::IsValid(s.data(), s.size())) {
+		out = StringVector::AddString(v, s);
+	} else {
+		out = StringVector::AddString(v, ValidUtf8(s));
+	}
 }
 
 void OutStringNull(Vector &v, idx_t row) {

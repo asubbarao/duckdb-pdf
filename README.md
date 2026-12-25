@@ -30,8 +30,10 @@ TO 'orders.pdf' (FORMAT pdf, LAYOUT 'table');
 **Read** it. You get one row per page:
 
 ```sql
-SELECT filename, page, text FROM read_pdf('orders.pdf');
+SELECT filename, page, text FROM 'orders.pdf';
 ```
+
+That is short for `read_pdf('orders.pdf')`, which also takes options.
 
 **Search** all PDFs in a folder. With `grain := 'line'` you get one row per line:
 
@@ -121,14 +123,17 @@ WHERE function_name = 'read_pdf';
 ## Files
 
 `files` is a path, a glob or a list of them. Paths go through DuckDB, so `https://` and
-`s3://` work with the `httpfs` extension and your secrets.
+`s3://` work with the `httpfs` extension and your secrets. From here on, names such as `document.pdf` stand
+for files of your own.
 
 ```sql
-SELECT count(*) FROM read_pdf('docs/*.pdf');
+SELECT count(*) FROM 'docs/*.pdf';
 SELECT count(*) FROM read_pdf(['a.pdf', 'b.pdf'], ignore_errors := true);
 SELECT title FROM pdf_info('locked.pdf', password := 'secret');
 ```
 
+- **A file as a table.** `FROM 'file.pdf'` is `FROM read_pdf('file.pdf')`, for a path, glob or URL that ends
+  in `.pdf`. A table, view or CTE of that name goes first. It works once the extension is loaded.
 - **Files that cannot be read.** A damaged, locked or missing file is an error. With
   `ignore_errors := true` it is skipped. `read_pdf`, `read_pdf_words`, `pdf_info`,
   `pdf_objects` and the table form of `pdf_render` take it. `pdf_check` does not, because
@@ -144,8 +149,13 @@ SET VARIABLE papers = (SELECT list(file) FROM glob('docs/*.pdf') WHERE NOT conta
 SELECT filename, page, text FROM read_pdf(getvariable('papers'));
 ```
 
-- **Memory.** Files that the table functions read and the pictures of `pdf_render` count against
-  `memory_limit`. Many files, and the pages of one file, are read on all threads.
+- **Memory.** The files that functions read, the pictures of `pdf_render`, and page content that is unpacked
+  to change or check it count against `memory_limit`. Many files, and the pages of one file, are read on all
+  threads. `pdf_ocr` keeps its temporary files in DuckDB's `temp_directory`.
+- **Hostile files.** A few kilobytes can unpack to gigabytes, and objects can be nested without end. Page
+  content, a font or a profile that unpacks to more than 512 MB is an error where a function needs it, and so are
+  objects nested more than 1,000 levels deep where a function copies them. The size of a file, its pictures and
+  its number of pages have no such limit.
 
 Options are named arguments (`grain := 'line'`) in functions used in `FROM`, and fields of
 a STRUCT (`{format: 'html'}`) in functions used in `SELECT`. An unknown option, or one that
@@ -362,7 +372,8 @@ SELECT pdf_rewrite('closed.pdf', 'open.pdf', {mode: 'decrypt', password: 'reader
   the first file. Attachments are kept, except by `pdf_split`. A signature stays visible on its page but no
   longer counts as one, and a merged file does not claim PDF/A.
 - **`pdf_pages`** takes ranges such as `'1-3,7'`. `z` is the last page, `r2` the last but one, and
-  `'z-1'` reverses the file. `rotate` is a multiple of 90. `rotate_pages` says which pages to turn. With
+  `'z-1'` reverses the file; an empty range is an error. `rotate` is a multiple of 90.
+  `rotate_pages` says which pages to turn. With
   ranges it counts pages of the output. Without ranges all pages, bookmarks and metadata stay.
 - **`pdf_stamp`** with `bates` prints the prefix and a number of at least six digits, such as
   `DOC-000001`, on each page. Stamps are upright and in view on rotated and cropped pages too.
@@ -375,7 +386,7 @@ SELECT page, file FROM pdf_split('document.pdf', 'parts');
 SELECT document, first_page, last_page, file FROM pdf_split('batch.pdf', 'parts', mode := 'blank');
 ```
 
-`page` writes one file per page and returns `page` and `file`. `blank` starts a new file after each
+The directory has to exist. `page` writes one file per page and returns `page` and `file`. `blank` starts a new file after each
 blank page, leaves the blank pages out, and returns `document`, `first_page`, `last_page`, `page_count`
 and `file`. `blank_threshold`, up to 1 (default 0.995), is how white a blank page has to be.
 
@@ -411,7 +422,17 @@ characters under the box and leaves the rest of the page as text. It then reads 
 something is left, or when a picture or drawing touches the box, that page becomes a picture after
 all. There is one row per page: `page`, `redacted`, `boxes_applied` and `method`, which says what was done.
 
-Forms, comments, attachments, encryption and metadata are removed from the output.
+What is around the text can repeat it, so it goes as well:
+
+- Pages without a box keep their text, links, comments, form fields and tags. A page redacted as `text` keeps
+  the links, comments and fields that no box touches; a page that becomes a picture keeps none.
+- A form field has one value. When it goes from one page, because a box touches it or the page becomes a picture, it
+  goes from all. Answers to a removed comment go with it, and so do links on the page to the same address.
+- Tags stay, without the words that they repeat for a redacted page.
+- Bookmarks, page labels, attachments, metadata, scripts, hidden fields and comments, layer names and encryption are
+  always removed. Signatures become plain stamps.
+
+The same words elsewhere, on this page or another, stay when no box covers them.
 
 `pdf_redact_lateral(input, output, boxes)` does the same with `image` and 200 dpi, and its arguments can
 be columns: `FROM jobs, pdf_redact_lateral(jobs.input, jobs.output, jobs.boxes)`.
@@ -421,8 +442,13 @@ be columns: `FROM jobs, pdf_redact_lateral(jobs.input, jobs.output, jobs.boxes)`
 Signs with a certificate and a key in PEM files. Options: `key_password`, `reason`, `location`,
 `signer_name`, `field_name` and `password`. An empty signature field called `field_name` (default
 `Signature1`) is signed, and shows signer, date, reason and location; without one the signature is invisible.
-Further certificates in the certificate file, up to the issuer, go into the signature. A file that is signed
-already is refused. Returns `output` and `field_name`.
+Further certificates in the certificate file, up to the issuer, go into the signature. Returns
+`output` and `field_name`.
+
+A file that is signed already keeps its bytes, and the signature is appended, so the earlier ones stay valid:
+`pdf_objects` then shows them as `verified`, with `covers_whole_file` only for the last. Without `field_name` it takes
+the first free one of `Signature1`, `Signature2` and so on. A file whose certification allows no changes, whose
+signatures lock the field, or that is encrypted as well, is refused.
 
 ## Writing PDFs
 
@@ -590,21 +616,22 @@ LOAD 'build/release/extension/pdf/pdf.duckdb_extension';
 ```
 
 Packages to install first, on macOS: poppler, tesseract, leptonica, qpdf, openssl, libpng. On Linux:
-libpoppler-dev, libpoppler-cpp-dev, libtesseract-dev, libleptonica-dev, libqpdf-dev, libssl-dev, libpng-dev.
+libpoppler-cpp-dev, libpoppler-private-dev, libtesseract-dev, libleptonica-dev, libqpdf-dev, libssl-dev,
+libfreetype-dev, libxml2-dev, libpng-dev.
 The builds are for Linux and macOS (amd64 and arm64) and for Windows (amd64, MSVC). WebAssembly, MinGW and
 Windows on ARM are not supported.
 
 ## Migration
 
-`read_pdf_elements` and `pdf_to_text` still work and stay through 0.9.x. They will be removed no
-earlier than 1.0. The other old names are gone:
+`read_pdf_elements` and `pdf_to_text` still work, and will be removed no earlier than 1.0. New queries use
+`read_pdf(..., grain := 'element')` and `pdf_text(input)`. The other old names are gone:
 
 | Previous names | Replacement |
 |---|---|
-| `read_pdf_lines`, `read_pdf_elements`, `read_pdf_tables`, `pdf_chunks` | `read_pdf(..., grain := 'line'/'element'/'table'/'chunk')` |
+| `read_pdf_lines`, `read_pdf_tables`, `pdf_chunks` | `read_pdf(..., grain := 'line'/'table'/'chunk')` |
 | `pdf_qpdf_info` | `pdf_info(..., detail := 'qpdf')` |
 | `pdf_outline`, `pdf_structure`, `pdf_destinations`, `pdf_fonts`, `pdf_form_fields`, `pdf_annotations`, `pdf_attachments`, `pdf_images`, `pdf_signatures`, `pdf_revisions`, `pdf_pages_info` | `pdf_objects(..., kind := ...)` |
-| `pdf_to_text`, `pdf_to_markdown`, `pdf_to_html`, `pdf_to_xml`, `pdf_json` | `pdf_text(input, {format: ...})` |
+| `pdf_to_markdown`, `pdf_to_html`, `pdf_to_xml`, `pdf_json` | `pdf_text(input, {format: ...})` |
 | `pdf_to_png`, `pdf_to_svg` | Scalar `pdf_render(input, page, {format: ..., dpi: ...})`. SVG is now a BLOB; `decode` makes it text. |
 | `pdf_page_images`, `pdf_write_page_images` | Table `pdf_render(files, ...)`. The directory is now the option `output_dir`. |
 | `pdf_rotate` | `pdf_pages(input, output, {rotate: degrees, rotate_pages: range})` |

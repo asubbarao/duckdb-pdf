@@ -1,5 +1,6 @@
 // PDF/A rules about fonts: each is in the file, complete, and agrees with its dictionary.
 #include "pdfa_font.hpp"
+#include "qpdf_guard.hpp"
 #include "pdfa_lexer.hpp"
 
 #include <qpdf/Buffer.hh>
@@ -233,9 +234,8 @@ static void CheckType3Width(Checker &checker, FontChecker::Font &font, unsigned 
 	if (!drawing.isStream()) {
 		return;
 	}
-	const auto data = drawing.getStreamData(qpdf_dl_generalized);
-	const std::string text(reinterpret_cast<const char *>(data->getBuffer()), data->getSize());
-	Lexer lexer(text);
+	const pdf_qpdf::StreamData text(drawing);
+	Lexer lexer(text.Bytes());
 	const auto width = lexer.Next();
 	auto token = width;
 	while (token.IsNumber()) {
@@ -346,9 +346,8 @@ static void CheckCidSet(Checker &checker, FontChecker::Font &font, int page) {
 		}
 		return;
 	}
-	const auto data = set.getStreamData(qpdf_dl_generalized);
 	font.has_cid_set = true;
-	font.cid_set.assign(reinterpret_cast<const char *>(data->getBuffer()), data->getSize());
+	font.cid_set = pdf_qpdf::StreamData(set).Bytes();
 	if (checker.part == 1 || !font.face) {
 		return;
 	}

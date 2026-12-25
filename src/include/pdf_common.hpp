@@ -24,6 +24,7 @@
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parallel/callback_async_task.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 // poppler-cpp — text extraction + page rendering + metadata
 #include <poppler-document.h>
@@ -42,13 +43,14 @@
 
 // qpdf — document-level operations (pdf_merge / pdf_split / pdf_pages).
 // Content-preserving structural transforms; no rasterization, no poppler.
-// The qpdf implementation lives in its own C++17 translation unit
-// (qpdf_ops.cpp) because qpdf headers require C++17 while this TU must build
+// The qpdf implementation lives in C++17 translation units of its own
+// (qpdf_*.cpp) because qpdf headers require C++17 while this TU must build
 // at whatever standard DuckDB drives (C++11 on the Linux registry CI) — see
 // qpdf_ops.hpp for the ODR story. Only the plain-std-types interface is
 // visible here; NO qpdf header may be included in this file.
 #include "qpdf_ops.hpp"
 #include "pdf_interrupt.hpp"
+#include "pdf_memory.hpp"
 
 // tesseract + leptonica — OCR for scanned / image-only PDFs. Isolated into
 // ocr_ops.cpp (mirrors the qpdf TU isolation): this file never includes
@@ -129,11 +131,24 @@ struct PopplerDocGuard {
 #endif
 };
 
-// Makes pdf_interrupt::Check on this thread stop when the query of `context` is cancelled.
+// Counts what the sources without DuckDB reserve on this thread against the memory limit.
+struct MemoryScope : public pdf_memory::Scope {
+	explicit MemoryScope(ClientContext &context)
+	    : pdf_memory::Scope(
+	          [&context](size_t size) { BufferManager::GetBufferManager(context).ReserveMemory(size); },
+	          [&context](size_t size) { BufferManager::GetBufferManager(context).FreeReservedMemory(size); }) {
+	}
+};
+
+// Makes pdf_interrupt::Check on this thread stop when the query of `context` is cancelled,
+// and counts memory for that query.
 struct InterruptScope : public pdf_interrupt::Scope {
 	explicit InterruptScope(ClientContext &context)
-	    : pdf_interrupt::Scope([&context]() { context.BlockingInterruptCheck(); }) {
+	    : pdf_interrupt::Scope([&context]() { context.BlockingInterruptCheck(); }), memory(context) {
 	}
+
+private:
+	MemoryScope memory;
 };
 
 string UStringToUtf8(const poppler::ustring &u);
@@ -144,6 +159,10 @@ string PopplerPageText(const poppler::page &page, poppler::page::text_layout_enu
 // Character measurements count code points: std::string::size() is bytes, which
 // overstates accented, symbol and non-Latin text and shrinks every width ratio.
 int64_t Utf8CodepointCount(const string &text);
+
+// DuckDB requires UTF-8 of a VARCHAR, but names in a PDF, such as those of fonts and tags, can
+// hold any bytes. Those that are not UTF-8 are read as Latin-1, which most of the other writers use.
+string ValidUtf8(const string &text);
 
 // Direct DataChunk writers — allocate strings in DuckDB's vector heap (no Value intermediate).
 void OutString(Vector &v, idx_t row, const string &s);

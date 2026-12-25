@@ -1,0 +1,118 @@
+# name: test/sql/pdf_redact_traces.test
+# description: pdf_redact leaves nothing of the removed words around the pages, and keeps the rest (test/data/gen_redact_traces.py)
+# group: [sql]
+
+require pdf
+
+# The document says a word under the box on page 1 again in form fields, comments, links, tags, bookmarks, names,
+# attachments, layers, metadata, scripts and shared resources. All of that, also the names of streams, begins with ZQ.
+# The structure as JSON has every string and name of the file.
+query I
+SELECT len(regexp_extract_all(pdf_text('test/data/redact_traces.pdf', {format: 'json'}), 'ZQ'));
+----
+40
+
+query IIII
+FROM pdf_redact('test/data/redact_traces.pdf', '{TEST_DIR}/traces_text.pdf',
+                [{page: 1, x: 70, y: 697, w: 47, h: 16}], method := 'text');
+----
+1	true	1	text
+2	false	0	NULL
+
+query IIII
+FROM pdf_redact('test/data/redact_traces.pdf', '{TEST_DIR}/traces_image.pdf',
+                [{page: 1, x: 70, y: 697, w: 47, h: 16}]);
+----
+1	true	1	image
+2	false	0	NULL
+
+foreach method text image
+
+query I
+SELECT regexp_extract_all(pdf_text('{TEST_DIR}/traces_${method}.pdf', {format: 'json'}), '\w*ZQ\w*');
+----
+[]
+
+query I
+SELECT count(*) FROM read_pdf_words('{TEST_DIR}/traces_${method}.pdf', auto_ocr := false) WHERE contains(word, 'ZQ');
+----
+0
+
+# The page without a box has its text, note, link, form field and tag.
+query I
+SELECT contains(pdf_text('{TEST_DIR}/traces_${method}.pdf', {first_page: 2}), 'KEEPPAGE');
+----
+true
+
+query II
+SELECT subtype, contents FROM pdf_objects('{TEST_DIR}/traces_${method}.pdf', kind := 'annotations') WHERE page = 2 ORDER BY ALL;
+----
+Link	NULL
+Text	KEEPNOTE
+Widget	NULL
+
+query II
+SELECT field_name, value FROM pdf_objects('{TEST_DIR}/traces_${method}.pdf', kind := 'form_fields') WHERE page = 2;
+----
+person.city	KEEPCITY
+
+query II
+SELECT tag, actual_text FROM pdf_objects('{TEST_DIR}/traces_${method}.pdf', kind := 'structure') WHERE page = 2;
+----
+P	KEEPACTUAL
+Link	NULL
+
+query I
+SELECT count(*) FROM pdf_objects('{TEST_DIR}/traces_${method}.pdf', kind := 'outline');
+----
+0
+
+endloop
+
+# With text, the page with the box keeps what the box does not touch: not the second line of the link, the answer to
+# the comment, nor the field that shows its value there.
+query III
+SELECT subtype, uri, contents
+FROM pdf_objects('{TEST_DIR}/traces_text.pdf', kind := 'annotations') WHERE page = 1 ORDER BY ALL;
+----
+Link	https://example.com/KEEPLINK	NULL
+Popup	NULL	NULL
+Text	NULL	KEEPCOMMENT
+Widget	NULL	NULL
+
+query II
+SELECT field_name, value FROM pdf_objects('{TEST_DIR}/traces_text.pdf', kind := 'form_fields') WHERE page = 1;
+----
+person.name	KEEPNAME
+
+query IIII
+SELECT tag, role, actual_text, mcids FROM pdf_objects('{TEST_DIR}/traces_text.pdf', kind := 'structure') WHERE page = 1;
+----
+Kop	H1	NULL	[0]
+P	P	NULL	[1]
+
+# With a picture nothing of the page is left.
+query I
+SELECT count(*) FROM pdf_objects('{TEST_DIR}/traces_image.pdf', kind := 'annotations') WHERE page = 1;
+----
+0
+
+# Its picture is upright, though all pages take their rotation from the same place.
+query II
+SELECT page, rotation FROM pdf_objects('{TEST_DIR}/traces_image.pdf', kind := 'pages');
+----
+1	0
+2	180
+
+# What a signature shows stays as a stamp, since the new file is not the one that was signed.
+statement ok
+FROM pdf_sign('test/data/redact_traces.pdf', '{TEST_DIR}/traces_signed.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+
+statement ok
+FROM pdf_redact('{TEST_DIR}/traces_signed.pdf', '{TEST_DIR}/traces_signed_out.pdf',
+                [{page: 1, x: 70, y: 697, w: 47, h: 16}], method := 'text');
+
+query I
+SELECT count(*) FROM pdf_objects('{TEST_DIR}/traces_signed_out.pdf', kind := 'signatures');
+----
+0

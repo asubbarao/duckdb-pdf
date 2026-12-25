@@ -36,10 +36,13 @@ string DocToText(const PdfDocument &doc, const PdfOptions &opt) {
 	return out;
 }
 
-// Escape the five predefined XML entities. Also used for HTML (a strict superset
-// for text/attribute contexts of the characters we emit).
+// Text for XML and HTML. Neither has a way to write a control character, which a font can
+// name as the meaning of a glyph, so those are left out.
 static void AppendXmlEscaped(string &out, const string &s) {
 	for (char c : s) {
+		if (static_cast<unsigned char>(c) < 0x20 && c != '\t' && c != '\n' && c != '\r') {
+			continue;
+		}
 		switch (c) {
 		case '&':
 			out += "&amp;";
