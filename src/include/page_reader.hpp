@@ -47,6 +47,10 @@ struct Word {
 	int turned_run = -1;
 };
 
+// Some fonts, Cambria for the sake of its formulas, claim to be several times as high as their
+// size. This gives a word of such a font the height of its type.
+void LimitHeight(Word &word);
+
 // A straight horizontal or vertical line the page paints: a stroke, a rectangle too thin
 // to be anything else, or the edge of a filled rectangle. Same coordinates as Word.
 struct Rule {

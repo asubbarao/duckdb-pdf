@@ -4,6 +4,7 @@
 #include "page_reader.hpp"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace duckdb {
@@ -11,6 +12,11 @@ namespace pdf_page {
 
 // Whether a character is Hebrew, Arabic or of another script written to the left.
 bool RunsToTheLeft(uint32_t character);
+
+// Whether a character is written over or under the one before it.
+bool IsMark(uint32_t character);
+
+bool IsUtf8(const std::string &text);
 
 // A PDF places letters; it does not say in which order they are read, and Poppler lists
 // the letters of a word from left to right. For Hebrew and Arabic that is backwards. This

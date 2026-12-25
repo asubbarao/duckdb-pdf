@@ -62,8 +62,12 @@ std::vector<pdf_page::Word> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxe
 			// The gap test is horizontal, so it only describes two upright boxes.
 			if (current.rotation == 0 && previous.rotation == 0 && !previous.has_space_after && same_line &&
 			    std::fabs(gap) < LAYOUT_JOIN_MAX_GAP_RATIO * shorter) {
-				// Right-to-left text starts at its right end, wherever Poppler lists it.
-				const bool current_first = !leftwards && current.right_to_left && current.turned_run < 0;
+				// Text that runs to the left starts at its right end, wherever Poppler lists it. A
+				// turned run, such as a Latin word in an Arabic line, reads the other way.
+				const bool turns = current.right_to_left || current.turned_run >= 0 || previous.turned_run >= 0;
+				const bool one_run = current.turned_run >= 0 && current.turned_run == previous.turned_run;
+				const bool to_left = current.right_to_left != one_run;
+				const bool current_first = turns && (current.x0 > previous.x0) == to_left;
 				previous.text = pdf_page::JoinNegations(current_first ? current.text + previous.text
 				                                                      : previous.text + current.text);
 				previous.x0 = MinValue<double>(previous.x0, current.x0);
@@ -378,6 +382,9 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 		size_t right_alphabetic;
 		bool crosses;
 	};
+	std::vector<PlacedWord> by_start = placed;
+	std::sort(by_start.begin(), by_start.end(), [](const PlacedWord &a, const PlacedWord &b) { return a.x0 < b.x0; });
+	std::vector<const PlacedWord *> not_left;
 	std::vector<LineSides> sides(words_on_line.size());
 	std::vector<int> left_drawn, right_drawn;
 	std::vector<double> left_line_words, right_line_words;
@@ -407,6 +414,22 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 		    words_left_of(left.position + edge_tol) < LAYOUT_MIN_GUTTER_SIDE_WORDS) {
 			continue;
 		}
+		// Going through the right edges from left to right, a word that is not on the left side
+		// starts on the right one and turns into one that crosses once the edge has passed it.
+		std::fill(sides.begin(), sides.end(), LineSides());
+		not_left.clear();
+		for (const auto &word : by_start) {
+			auto &line = sides[word.line];
+			if (word.x1 <= left.position + edge_tol) {
+				line.left_words += word.count;
+				line.left_alphabetic += word.alphabetic;
+			} else {
+				line.right_words += word.count;
+				line.right_alphabetic += word.alphabetic;
+				not_left.push_back(&word);
+			}
+		}
+		size_t passed = 0;
 		for (const auto &right : right_edges) {
 			if (right.position - left.position < narrowest_width) {
 				continue;
@@ -418,18 +441,12 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 			// A gutter has text on both sides of it, at the same heights, on most lines.
 			// Blank space alone is not evidence: the empty middle of a figure is clear
 			// too, and cutting there would slice every full-width prose line in two.
-			std::fill(sides.begin(), sides.end(), LineSides());
-			for (const auto &word : placed) {
+			for (; passed < not_left.size() && not_left[passed]->x0 < right.position - edge_tol; passed++) {
+				const auto &word = *not_left[passed];
 				auto &line = sides[word.line];
-				if (word.x1 <= left.position + edge_tol) {
-					line.left_words += word.count;
-					line.left_alphabetic += word.alphabetic;
-				} else if (word.x0 >= right.position - edge_tol) {
-					line.right_words += word.count;
-					line.right_alphabetic += word.alphabetic;
-				} else {
-					line.crosses = true;
-				}
+				line.right_words -= word.count;
+				line.right_alphabetic -= word.alphabetic;
+				line.crosses = true;
 			}
 			// The columns may fill only a part of the page, with lines across it above or below.
 			size_t first_parted = sides.size(), last_parted = 0;
