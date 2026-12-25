@@ -187,6 +187,74 @@ page18 = ""
 for i, (heading, number) in enumerate([("Purpose", "2"), ("Method", "5"), ("Results", "11"), ("Summary", "19")]):
     page18 += text(72, 700 - 14 * i, f"{i + 1}. {heading}") + text(400, 700 - 14 * i, number)
 
+# 19: a rule under each row, and lines that wrap in two columns at once.
+page19 = line(72, 712, 432, 712) + text(72, 698, "Part") + text(172, 698, "Remark") + text(332, 698, "Next step")
+for i, (part, remarks, steps) in enumerate(
+    [
+        ("Clock oil", ["The bottle was opened in", "the spring and has held."], ["Buy more before", "the winter."]),
+        ("Felt pad", ["No wear was seen this year."], ["None."]),
+        ("Dial plate", ["Two marks near the edge", "came from the old key."], ["Ask the maker", "for a new one."]),
+        ("Oak case", ["Cleaned and waxed."], ["Clean again", "next year."]),
+    ]
+):
+    y = 678 - 32 * i
+    page19 += line(72, y + 13, 432, y + 13) + text(72, y, part)
+    page19 += "".join(text(172, y - 12 * k, value) for k, value in enumerate(remarks))
+    page19 += "".join(text(332, y - 12 * k, value) for k, value in enumerate(steps))
+page19 += line(72, 563, 432, 563)
+
+# 20: columns no further apart than words, as a typewriter sets them, each beginning at one place.
+page20 = ""
+for i, (town, keeper, state, boats) in enumerate(
+    [
+        ("Dunhaven", "A. Kowalski", "open", "86"),
+        ("Carrow Point", "R. Okafor", "on time", "10"),
+        ("Jarrow Hill", "J. Lindqvist", "planned", "74"),
+        ("Farley Bridge", "T. Nakamura", "on time", "40"),
+        ("Oakhurst", "P. Banerjee", "late", "31"),
+        ("Ashford", "S. Neill", "open", "96"),
+        ("Isle of Tern", "D. van Dijk", "closed", "88"),
+        ("Kingsmead", "C. Moreau", "planned", "22"),
+    ]
+):
+    y = 700 - 14 * i
+    page20 += text(72, y, town) + text(136, y, keeper) + text(196, y, state) + text(260, y, boats)
+
+# 21: names of one, two and three lines that end at the same height.
+page21 = text(172, 724, "Boats") + text(172, 712, "in the") + text(172, 700, "harbour")
+page21 += text(72, 700, "Port") + text(252, 712, "Landed") + text(252, 700, "weight") + text(332, 700, "Price")
+for i, row in enumerate(
+    [("Ashford", "41", "310.5", "2.10"), ("Harwick", "38", "295.0", "2.05"), ("Marbury", "12", "88.4", "1.95")]
+):
+    page21 += "".join(text(x, 684 - 14 * i, value) for x, value in zip([72, 172, 252, 332], row))
+
+# 22: labels alone on a line name the rows below them.
+page22 = text(172, 700, "2024") + text(252, 700, "2025")
+for i, (label, a, b) in enumerate(
+    [
+        ("North", "", ""),
+        ("Ashford", "14", "15"),
+        ("Harwick Bay", "21", "22"),
+        ("South", "", ""),
+        ("Marbury", "31", "35"),
+        ("Thornbury", "40", "44"),
+        ("West", "", ""),
+        ("Redcliff", "50", "58"),
+        ("Eastwick", "", ""),
+        ("Old town", "61", "63"),
+    ]
+):
+    y = 686 - 14 * i
+    page22 += text(72, y, label) + (text(172, y, a) + text(252, y, b) if a else "")
+
+# 23: the numbers along the axes of a chart, and the head of a letter: no tables.
+page23 = "".join(text(80, 700 - 30 * i, str(50 - 10 * i)) for i in range(6))
+page23 += "".join(text(110 + 50 * i, 535, str(2019 + i)) for i in range(5))
+for i, (left, right) in enumerate(
+    [("Harbour Office", "14 March 2024"), ("2 Quay Street", "Reference 118"), ("Ashford", "Page 1 of 2")]
+):
+    page23 += text(72, 400 - 14 * i, left) + text(400, 400 - 14 * i, right)
+
 PAGES = [
     page1,
     page2,
@@ -206,6 +274,11 @@ PAGES = [
     page16,
     page17,
     page18,
+    page19,
+    page20,
+    page21,
+    page22,
+    page23,
 ]
 
 
