@@ -339,56 +339,13 @@ static constexpr int INK_MARGIN = 5; // pixels, 2 on each side
 static constexpr int SPECK_SIZE = 2; // a smaller spot is dust, at SPECK_MIN_DPI and above
 static constexpr int SPECK_MIN_DPI = 300;
 
-// The upright ruling lines of a table or a form, taken out of the ink; nullptr when there
-// are none. One that stands close to a word is otherwise read as a letter of it:
-// "|Balasore". Tesseract finds the level ones itself, and best when they are whole.
-static constexpr int RULE_LETTERS = 8; // a longer stroke, in heights of a letter, is a rule
-
-Pix *TakeOutUprightRules(Pix *ink, int letter_height) {
-	const int length = RULE_LETTERS * letter_height;
-	if (letter_height == 0 || length > pixGetHeight(ink)) {
-		return nullptr;
-	}
-	const int thick = std::max(3, letter_height / 2);
-	// A rule wavers by a pixel or two in a scan.
-	static constexpr int WAVER = 3;
-	Pix *wider = pixDilateBrick(nullptr, ink, WAVER, 1);
-	Pix *rules = wider ? pixOpenBrick(nullptr, wider, 1, length) : nullptr;
-	pixDestroy(&wider);
-	l_int32 none = 1;
-	if (rules) {
-		pixZero(rules, &none);
-	}
-	if (none) {
-		pixDestroy(&rules);
-		return nullptr;
-	}
-	// A picture or a dark box is full of long strokes too, also between the letters of the
-	// light print on it.
-	Pix *filled = pixCloseSafeBrick(nullptr, ink, thick, thick);
-	for (Pix *solid : {pixOpenBrick(nullptr, rules, thick + WAVER, 1),
-	                   filled ? pixOpenBrick(nullptr, filled, 3 * thick, 3 * thick) : nullptr}) {
-		if (solid) {
-			pixSubtract(rules, rules, solid);
-			pixDestroy(&solid);
-		}
-	}
-	pixDestroy(&filled);
-	pixDilateBrick(rules, rules, WAVER, 1); // its edges are grey
-	pixSubtract(ink, ink, rules);
-	return rules;
-}
-
-void ClearPaper(Pix *grey, Pix *ink, Pix *rules, int dpi) {
+void ClearPaper(Pix *grey, Pix *ink, int dpi) {
 	Pix *letters = dpi >= SPECK_MIN_DPI
 	                   ? pixSelectBySize(ink, SPECK_SIZE, SPECK_SIZE, 8, L_SELECT_IF_EITHER, L_SELECT_IF_GTE, nullptr)
 	                   : pixClone(ink);
 	Pix *paper = letters ? pixDilateBrick(nullptr, letters, INK_MARGIN, INK_MARGIN) : nullptr;
 	if (paper) {
 		pixInvert(paper, paper);
-		if (rules) {
-			pixOr(paper, paper, rules);
-		}
 		l_float32 shade = 0.0f;
 		if (pixGetRankValueMasked(grey, paper, 0, 0, 4, 0.5f, &shade, nullptr) == 0) {
 			pixSetMasked(grey, paper, static_cast<l_uint32>(shade));
@@ -736,9 +693,7 @@ Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, Standing &standing, 
 		return pixg;
 	}
 	const int height = LetterHeight(pixb);
-	Pix *rules = TakeOutUprightRules(pixb, height);
-	ClearPaper(pixg, pixb, rules, dpi);
-	pixDestroy(&rules);
+	ClearPaper(pixg, pixb, dpi);
 	pixDestroy(&pixb);
 	if (EdgeWidth(pixg) > BLURRED_EDGE) {
 		if (Pix *sharp = pixUnsharpMaskingGray(pixg, 5, 1.0f)) {
