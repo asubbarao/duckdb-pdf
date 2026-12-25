@@ -17,6 +17,7 @@ static void PopplerVersionFun(DataChunk &args, ExpressionState &state, Vector &r
 }
 
 void RethrowOcrImageError(const std::exception &e) {
+	pdf_interrupt::Check(); // a cancelled query looks like a failure
 	string msg = e.what();
 	if (StringUtil::StartsWith(msg, "ocr_image:")) {
 		throw IOException("%s", msg);
@@ -143,6 +144,7 @@ static void OcrImageScan(ClientContext &context, TableFunctionInput &data_p, Dat
 		throw IOException("ocr_image: empty image BLOB");
 	}
 	pdf_ocr::TextResult r;
+	InterruptScope interrupt(context);
 	try {
 		r = pdf_ocr::RecognizeImageBlob(reinterpret_cast<const unsigned char *>(bind.image_blob.data()),
 		                                bind.image_blob.size(), bind.opt);

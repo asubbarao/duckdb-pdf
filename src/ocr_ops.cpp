@@ -7,9 +7,11 @@
 //===--------------------------------------------------------------------===//
 #include "ocr_ops.hpp"
 #include "ocr_renderer.hpp"
+#include "pdf_interrupt.hpp"
 #include "vision_ocr.hpp"
 
 #include <tesseract/baseapi.h>
+#include <tesseract/ocrclass.h>
 #include <tesseract/resultiterator.h>
 
 #include <leptonica/allheaders.h>
@@ -1208,6 +1210,21 @@ Box SampleArea(Pix *page) {
 	            double((best_row + SPAN) * h / GRID)};
 }
 
+// Reads the image that the API holds. False when that fails or the query is cancelled, which Tesseract asks for at
+// every word. Asking the API for text without this first reads the image as well, but cannot be cancelled.
+bool Recognize(tesseract::TessBaseAPI &api) {
+	tesseract::ETEXT_DESC monitor;
+	monitor.cancel = [](void *, int) {
+		try {
+			pdf_interrupt::Check();
+			return false;
+		} catch (...) {
+			return true; // an exception must not pass through Tesseract; the callers check again
+		}
+	};
+	return api.Recognize(&monitor) == 0;
+}
+
 // How well a part of the page reads after so many clockwise quarter turns.
 int SampleConfidence(tesseract::TessBaseAPI &api, Pix *page, const Box &area, int quads) {
 	BOX *box = boxCreate(static_cast<int>(area.x0), static_cast<int>(area.y0), static_cast<int>(area.x1 - area.x0),
@@ -1221,7 +1238,7 @@ int SampleConfidence(tesseract::TessBaseAPI &api, Pix *page, const Box &area, in
 	}
 	pixCopyResolution(turned, page);
 	api.SetImage(turned);
-	const int confidence = api.MeanTextConf();
+	const int confidence = Recognize(api) ? api.MeanTextConf() : 0;
 	pixDestroy(&turned);
 	return confidence;
 }
@@ -1308,10 +1325,15 @@ void DestroyPixPair(Pix *processed, Pix *base) {
 }
 
 // Pull UTF-8 / HOCR / TSV from a TessBaseAPI that already has SetImage.
-// HOCR/TSV use page_number 0 (single image). Unknown format → text.
-void FillTextFromApi(tesseract::TessBaseAPI &api, const std::string &fmt, TextResult &out) {
+// HOCR/TSV use page_number 0 (single image). Unknown format → text. False when there is no reading.
+bool FillTextFromApi(tesseract::TessBaseAPI &api, const std::string &fmt, TextResult &out) {
 	out.format = fmt.empty() ? "text" : fmt;
 	char *buf = nullptr;
+	if (!Recognize(api)) {
+		out.text.clear();
+		out.confidence = 0;
+		return false;
+	}
 	if (out.format == "hocr") {
 		buf = api.GetHOCRText(0);
 	} else if (out.format == "tsv") {
@@ -1323,6 +1345,7 @@ void FillTextFromApi(tesseract::TessBaseAPI &api, const std::string &fmt, TextRe
 	out.text = buf ? std::string(buf) : std::string();
 	delete[] buf;
 	out.confidence = api.MeanTextConf();
+	return true;
 }
 
 void RereadTurned(tesseract::TessBaseAPI &api, Pix *&page, TextResult &out) {
@@ -1363,13 +1386,14 @@ TextResult RecognizeTesseractText(const unsigned char *data, int width, int heig
 
 	// read_pdf page path always wants plain text; format on Options is for
 	// RecognizeImageBlob / ocr_image TVF. Keep text-only here for stability.
-	FillTextFromApi(api, "text", out);
-	if (processed && ReadsBadly(standing, out.confidence)) {
+	const bool is_read = FillTextFromApi(api, "text", out);
+	if (is_read && processed && ReadsBadly(standing, out.confidence)) {
 		RereadTurned(api, processed, out);
 	}
 	// Keep the engine warm for the next page on this thread; free only page state.
 	api.Clear();
 	DestroyPixPair(processed, base);
+	pdf_interrupt::Check();
 	return out;
 }
 
@@ -1474,10 +1498,14 @@ std::string ReadMark(tesseract::TessBaseAPI &api, Pix *page, const PixelBox &mar
 	pixRasterop(part, margin - 1, margin - 1, width + 2, mark.Height() + 2, PIX_SRC, page, mark.left - 1, mark.top - 1);
 	pixCopyResolution(part, page);
 	api.SetImage(part);
-	char *text = api.GetUTF8Text();
-	std::string word = text ? text : "";
-	delete[] text;
-	confidence = api.MeanTextConf();
+	std::string word;
+	confidence = 0;
+	if (Recognize(api)) {
+		char *text = api.GetUTF8Text();
+		word = text ? text : "";
+		delete[] text;
+		confidence = api.MeanTextConf();
+	}
 	pixDestroy(&part);
 	word.erase(std::remove_if(word.begin(), word.end(), [](unsigned char c) { return c <= ' '; }), word.end());
 	return word;
@@ -1486,15 +1514,15 @@ std::string ReadMark(tesseract::TessBaseAPI &api, Pix *page, const PixelBox &mar
 static constexpr int RECOVER_CONFIDENCE = 70;
 
 // The words on the image the API holds, with their boxes on the page of `frame`. Given that
-// image, the marks Tesseract left out are read too.
-void ReadWordsFromApi(tesseract::TessBaseAPI &api, ReadFrame &frame, int page_dpi, Pix *page_image, WordsResult &out) {
-	if (api.Recognize(0) != 0) {
-		return;
+// image, the marks Tesseract left out are read too. False when there is no reading.
+bool ReadWordsFromApi(tesseract::TessBaseAPI &api, ReadFrame &frame, int page_dpi, Pix *page_image, WordsResult &out) {
+	if (!Recognize(api)) {
+		return false;
 	}
 	out.confidence = api.MeanTextConf();
 	tesseract::ResultIterator *words = api.GetIterator();
 	if (!words) {
-		return;
+		return true;
 	}
 	frame.lean = TurnOfWords(*words);
 	out.rotation = (frame.turn + frame.lean) % 360;
@@ -1536,11 +1564,11 @@ void ReadWordsFromApi(tesseract::TessBaseAPI &api, ReadFrame &frame, int page_dp
 	delete words;
 
 	if (!page_image || frame.lean != 0 || out.confidence < RECOVER_CONFIDENCE) {
-		return;
+		return true;
 	}
 	const auto marks = UnreadMarks(page_image, read);
 	if (marks.empty()) {
-		return;
+		return true;
 	}
 	const auto mode = api.GetPageSegMode();
 	api.SetPageSegMode(tesseract::PSM_SINGLE_LINE);
@@ -1555,6 +1583,7 @@ void ReadWordsFromApi(tesseract::TessBaseAPI &api, ReadFrame &frame, int page_dp
 		}
 	}
 	api.SetPageSegMode(mode);
+	return true;
 }
 
 WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int height, int bytes_per_row,
@@ -1592,8 +1621,8 @@ WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int he
 
 	// A caller who chose the segmentation or a variable gets what Tesseract makes of it.
 	const bool recover = processed && opt.psm == tesseract::PSM_AUTO && opt.vars.empty() && opt.config.empty();
-	ReadWordsFromApi(api, frame, opt.dpi, recover ? processed : nullptr, out);
-	if (processed && ReadsBadly(standing, out.confidence)) {
+	const bool is_read = ReadWordsFromApi(api, frame, opt.dpi, recover ? processed : nullptr, out);
+	if (is_read && processed && ReadsBadly(standing, out.confidence)) {
 		if (const int quads = BetterTurn(api, processed)) {
 			TurnPage(processed, quads);
 			api.SetImage(processed);
@@ -1607,6 +1636,7 @@ WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int he
 	}
 	api.Clear();
 	DestroyPixPair(processed, base);
+	pdf_interrupt::Check();
 	return out;
 }
 
@@ -1735,21 +1765,21 @@ PdfResult RenderSearchablePdf(const unsigned char *data, int width, int height, 
 	SetOcrImage(api, data, width, height, bytes_per_row, format, opt.dpi, opt.preprocess, opt.smooth, base, processed,
 	            standing, LettersShowStanding(opt), false);
 	out.rotation = standing.turn;
-	bool rendered = api.Recognize(0) == 0;
+	bool rendered = Recognize(api);
 	if (rendered && processed && ReadsBadly(standing, api.MeanTextConf())) {
 		const int confidence = api.MeanTextConf();
 		int quads = BetterTurn(api, processed);
 		if (quads != 0) {
 			TurnPage(processed, quads);
 			api.SetImage(processed);
-			if (!ReadsClearlyBetter(api.MeanTextConf(), confidence)) {
+			if (!Recognize(api) || !ReadsClearlyBetter(api.MeanTextConf(), confidence)) {
 				TurnPage(processed, 4 - quads);
 				quads = 0;
 			}
 		}
 		if (quads == 0) {
 			api.SetImage(processed); // the renderer needs the reading of the whole page
-			rendered = api.Recognize(0) == 0;
+			rendered = Recognize(api);
 		}
 		out.rotation = (standing.turn + 90 * quads) % 360;
 	}
@@ -1757,6 +1787,7 @@ PdfResult RenderSearchablePdf(const unsigned char *data, int width, int height, 
 	if (!rendered) {
 		api.Clear();
 		DestroyPixPair(processed, base);
+		pdf_interrupt::Check();
 		std::string message = "pdf_ocr: Tesseract's PDF renderer could not write the text layer";
 		if (!has_pdf_font) {
 			message += "; pdf.ttf is missing from tessdata ('" + datadir + "')";
@@ -1774,6 +1805,7 @@ PdfResult RenderSearchablePdf(const unsigned char *data, int width, int height, 
 	}
 	api.Clear();
 	DestroyPixPair(processed, base);
+	pdf_interrupt::Check();
 	return out;
 }
 
@@ -1853,12 +1885,13 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 		CheckTurn(api, processed, standing);
 	}
 	api.SetImage(processed ? processed : pix);
-	FillTextFromApi(api, fmt, out);
-	if (only_text && processed && ReadsBadly(standing, out.confidence)) {
+	const bool is_read = FillTextFromApi(api, fmt, out);
+	if (is_read && only_text && processed && ReadsBadly(standing, out.confidence)) {
 		RereadTurned(api, processed, out);
 	}
 	api.Clear();
 	DestroyPixPair(processed, pix);
+	pdf_interrupt::Check();
 	return out;
 }
 

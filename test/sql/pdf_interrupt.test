@@ -4,12 +4,25 @@
 
 require pdf
 
+statement ok
+SET VARIABLE picture = pdf_render('test/data/two_pages.pdf', 1);
+
 # The time runs out long before OCR of the first page has ended.
 statement ok
 SET max_execution_time = 1;
 
 statement error
 SELECT * FROM pdf_ocr('test/data/two_pages.pdf', '{TEST_DIR}/ocr.pdf', force := true);
+----
+Query exceeded maximum execution time
+
+statement error
+SELECT ocr_image(getvariable('picture'));
+----
+Query exceeded maximum execution time
+
+statement error
+SELECT text FROM ocr_image(getvariable('picture'));
 ----
 Query exceeded maximum execution time
 
