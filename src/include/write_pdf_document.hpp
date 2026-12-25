@@ -51,6 +51,8 @@ private:
 
 // The text as the built-in font prints it; an InvalidInputException when it cannot.
 string PrintableOrThrow(const string &text, const char *field);
+// The same for a value of a query; the error names its column and row (from 1).
+string PrintableCell(const string &text, const string &column, idx_t row);
 
 } // namespace pdf
 } // namespace duckdb

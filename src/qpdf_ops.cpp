@@ -777,7 +777,14 @@ std::string EscapePdfLiteral(const std::string &s) {
 std::string Num(double v) {
 	char buf[64];
 	std::snprintf(buf, sizeof(buf), "%.4f", v);
-	return std::string(buf);
+	std::string text(buf);
+	if (text.find('.') != std::string::npos) {
+		text.erase(text.find_last_not_of('0') + 1);
+		if (text.back() == '.') {
+			text.pop_back();
+		}
+	}
+	return text == "-0" ? "0" : text;
 }
 
 std::vector<EmbeddedImage> ReadImages(const std::string &pdf_bytes, const std::string &password) {

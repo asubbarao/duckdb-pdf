@@ -13,6 +13,15 @@ string PrintableOrThrow(const string &text, const char *field) {
 	return out;
 }
 
+string PrintableCell(const string &text, const string &column, idx_t row) {
+	string out;
+	auto error = pdf_text::PrintableText(text, "", out);
+	if (!error.empty()) {
+		throw InvalidInputException("write_pdf: column \"%s\" row %llu%s", column, row, error);
+	}
+	return out;
+}
+
 // COPY validates the name; write_pdf always uses the default, letter.
 static double PaperWidth(const string &name) {
 	return name == "a4" ? 595.276 : 612.0;

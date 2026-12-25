@@ -66,12 +66,7 @@ void PdfTableWriter::Append(DataChunk &input) {
 				target[r] = string_t(); // an empty cell, as in the text layout and in CSV
 				continue;
 			}
-			string cell;
-			auto error = pdf_text::PrintableText(values[r].GetString(), "", cell);
-			if (!error.empty()) {
-				throw InvalidInputException("write_pdf: column \"%s\" row %llu%s", columns[c].title, row_count + r + 1,
-				                            error);
-			}
+			const auto cell = PrintableCell(values[r].GetString(), columns[c].title, row_count + r + 1);
 			Measure(columns[c], cell, body_font);
 			target[r] = StringVector::AddString(encoded.data[c], cell);
 		}
