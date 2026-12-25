@@ -369,7 +369,7 @@ static void PdfFamilyRender(DataChunk &args, ExpressionState &state, Vector &res
 			ReadAllBytes(context, value, bytes);
 		auto doc = LoadDoc("pdf_render", bytes, opt.Text("password"), blob ? "<blob>" : value);
 		auto page_no = IntegerValue::Get(page), dpi = opt.Int("dpi", 150);
-		auto output = format == "png" ? DocToPng(*doc, page_no, dpi) : DocToSvg(*doc, page_no, dpi);
+		auto output = RenderPage(context, doc, page_no, dpi, format);
 		result.SetValue(row, Value::BLOB(const_data_ptr_cast(output.data()), output.size()));
 	}
 }

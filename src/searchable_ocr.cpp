@@ -1,5 +1,6 @@
 // pdf_ocr: write the OCR text layer into the document.
-#include "pdf_input.hpp"
+#include "page_scan.hpp"
+#include "page_tasks.hpp"
 #include "pdf_layout.hpp"
 #include "pdf_options.hpp"
 #include "pdf_output.hpp"
@@ -62,107 +63,118 @@ static pdf_ocr::PdfResult RenderOcrLayer(poppler::page *page, const PdfOptions &
 	}
 }
 
+// What OCR made of one page.
+struct PdfOcrPage {
+	PdfOcrRow row;
+	pdf_qpdf::TextLayer layer;             // no path when the page keeps what it has
+	std::vector<TempFileGuard> temp_files; // the layer is one of them
+};
+
+static void OcrOnePage(const PdfDocument &doc, int page_idx, const PdfOptions &po, bool force, PdfOcrPage &result) {
+	PdfPage page;
+	bool had_text_layer = false;
+	bool native_not_usable = false;
+	size_t readable_native_words = 0;
+	auto &row = result.row;
+	row.page = page_idx + 1;
+	{
+		PopplerDocGuard poppler_guard;
+		page = doc.Page(page_idx);
+		if (!page) {
+			throw IOException("pdf_ocr: could not read page %d", page_idx + 1);
+		}
+		const auto rect = page->page_rect();
+		auto native_boxes = MergeSpacelessBoxes(page.Words());
+		auto layout_words = LayoutWordsFromBoxes(native_boxes);
+		for (const auto &word : layout_words) {
+			if (pdf_ocr::HasGlyphs(word.text)) {
+				row.words++;
+			}
+		}
+		had_text_layer = pdf_ocr::HasGlyphs(LayoutPageText(layout_words, rect.width(), rect.height()));
+		// A page stamped with a page number or Bates label over a scan, or
+		// one whose text layer is unreadable, reads as text, so the skip
+		// below would leave the page un-OCR'd. The read_pdf grains already
+		// see through both.
+		native_not_usable = had_text_layer && (TextLayerIsUnreadable(TallyBoxes(native_boxes)) ||
+		                                       NativeLayerIsAStampOverAScan(page, native_boxes));
+		readable_native_words = ReadableWordCount(native_boxes);
+	}
+	row.had_text_layer = had_text_layer;
+	const bool selected = row.page >= po.first_page && (po.last_page < 0 || row.page <= po.last_page);
+	if (!selected || (had_text_layer && !force && !native_not_usable)) {
+		return;
+	}
+
+	const auto started = std::chrono::steady_clock::now();
+	int attempt = 0;
+	std::vector<std::pair<int32_t, string>> attempt_paths;
+	auto render_layer = [&](int32_t dpi) {
+		pdf_interrupt::Check();
+		const string base = PdfOcrTempBase(row.page, ++attempt);
+		const string path = base + ".pdf";
+		result.temp_files.emplace_back(path);
+		attempt_paths.emplace_back(dpi, path);
+		return RenderOcrLayer(page.get(), po, dpi, base);
+	};
+	auto [chosen, chosen_dpi] = OcrAtCandidateDpis<pdf_ocr::PdfResult>(po, render_layer);
+	if (!po.ocr_dpi_was_list && po.ocr_retry && chosen.confidence < 55 && po.ocr_dpi < 400) {
+		auto second = render_layer(po.ocr_dpi * 2);
+		if (second.confidence > chosen.confidence) {
+			chosen_dpi = po.ocr_dpi * 2;
+			chosen = second;
+		}
+	}
+	// OCR wins only when it read more than the native layer's readable
+	// words, mirroring the read_pdf grains — otherwise the added layer is
+	// OCR noise next to a stamp. force_ocr keeps its unconditional behaviour.
+	if (!force && native_not_usable && static_cast<size_t>(chosen.words) <= readable_native_words) {
+		return;
+	}
+	for (const auto &candidate : attempt_paths) {
+		if (candidate.first == chosen_dpi) {
+			result.layer = {candidate.second, chosen.rotation};
+			break;
+		}
+	}
+	row.ocr_applied = true;
+	row.words = chosen.words;
+	row.mean_confidence = chosen.confidence;
+	row.has_confidence = true;
+	row.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+}
+
 static void PdfOcrExecute(ClientContext &context, const string &input, const string &output, const PdfOptions &po,
                           bool force, std::vector<PdfOcrRow> &rows) {
+	InterruptScope interrupt(context);
 	PdfCheckAccess(context, input);
 	PdfCheckAccess(context, output);
 	PdfOpsCheckInOut("pdf_ocr", input, output);
-	string bytes;
-	ReadPdfInput(context, "pdf_ocr", input, bytes);
-	auto doc = LoadDoc("pdf_ocr", bytes, po.password, input);
+	string storage;
+	const auto &bytes = ReadPdfInput(context, "pdf_ocr", input, storage);
+	PdfOptions every_page; // pages that are not selected are copied, and have a row too
+	every_page.function = "pdf_ocr";
+	every_page.password = po.password;
+	PdfPageScan scan(context, bytes, input, every_page);
 	if (StringUtil::Lower(po.ocr_backend) != "tesseract") {
 		throw InvalidInputException("pdf_ocr: the searchable-PDF renderer requires ocr_backend := 'tesseract'");
 	}
 
-	std::vector<pdf_qpdf::TextLayer> layers(static_cast<size_t>(doc->pages()));
-	std::vector<TempFileGuard> temp_files;
-	rows.reserve(static_cast<size_t>(doc->pages()));
-	for (int page_idx = 0; page_idx < doc->pages(); page_idx++) {
-		context.BlockingInterruptCheck();
-		PdfPage page;
-		double width = 0;
-		bool had_text_layer = false;
-		bool native_not_usable = false;
-		int native_words = 0;
-		size_t readable_native_words = 0;
-		{
-			PopplerDocGuard poppler_guard;
-			page = doc.Page(page_idx);
-			if (!page) {
-				throw IOException("pdf_ocr: could not read page %d", page_idx + 1);
+	std::vector<PdfOcrPage> pages(static_cast<size_t>(scan.PageCount()));
+	std::atomic<size_t> next {0};
+	RunOnThreads(context, pages.size(), [&]() {
+		PdfDocument doc;
+		for (size_t i; (i = next++) < pages.size();) {
+			if (!doc) {
+				doc = scan.BorrowDocument();
 			}
-			width = page->page_rect().width();
-			double height = page->page_rect().height();
-			auto native_boxes = MergeSpacelessBoxes(page.Words());
-			auto layout_words = LayoutWordsFromBoxes(native_boxes);
-			for (const auto &word : layout_words) {
-				if (pdf_ocr::HasGlyphs(word.text)) {
-					native_words++;
-				}
-			}
-			had_text_layer = pdf_ocr::HasGlyphs(LayoutPageText(layout_words, width, height));
-			// A page stamped with a page number or Bates label over a scan, or
-			// one whose text layer is unreadable, reads as text, so the skip
-			// below would leave the page un-OCR'd. The read_pdf grains already
-			// see through both.
-			native_not_usable = had_text_layer && (TextLayerIsUnreadable(TallyBoxes(native_boxes)) ||
-			                                       NativeLayerIsAStampOverAScan(page, native_boxes));
-			readable_native_words = ReadableWordCount(native_boxes);
+			OcrOnePage(doc, static_cast<int>(i), po, force, pages[i]);
 		}
-
-		PdfOcrRow row;
-		row.page = page_idx + 1;
-		row.had_text_layer = had_text_layer;
-		row.words = native_words;
-		const bool selected = row.page >= po.first_page && (po.last_page < 0 || row.page <= po.last_page);
-		if (!selected || (had_text_layer && !force && !native_not_usable)) {
-			rows.push_back(row);
-			continue;
-		}
-
-		const auto started = std::chrono::steady_clock::now();
-		int attempt = 0;
-		std::vector<std::pair<int32_t, string>> attempt_paths;
-		auto [first, first_dpi] = OcrAtCandidateDpis<pdf_ocr::PdfResult>(po, [&](int32_t candidate_dpi) {
-			const string base = PdfOcrTempBase(row.page, ++attempt);
-			const string path = base + ".pdf";
-			temp_files.emplace_back(path);
-			attempt_paths.emplace_back(candidate_dpi, path);
-			auto result = RenderOcrLayer(page.get(), po, candidate_dpi, base);
-			return result;
-		});
-		string chosen_path;
-		for (const auto &candidate : attempt_paths) {
-			if (candidate.first == first_dpi) {
-				chosen_path = candidate.second;
-				break;
-			}
-		}
-		pdf_ocr::PdfResult chosen = first;
-		if (!po.ocr_dpi_was_list && po.ocr_retry && first.confidence < 55 && po.ocr_dpi < 400) {
-			const string second_base = PdfOcrTempBase(row.page, 2);
-			const string second_path = second_base + ".pdf";
-			temp_files.emplace_back(second_path);
-			auto second = RenderOcrLayer(page.get(), po, po.ocr_dpi * 2, second_base);
-			if (second.confidence > chosen.confidence) {
-				chosen_path = second_path;
-				chosen = second;
-			}
-		}
-		// OCR wins only when it read more than the native layer's readable
-		// words, mirroring the read_pdf grains — otherwise the added layer is
-		// OCR noise next to a stamp. force_ocr keeps its unconditional behaviour.
-		if (!force && native_not_usable && static_cast<size_t>(chosen.words) <= readable_native_words) {
-			rows.push_back(row);
-			continue;
-		}
-		row.ocr_applied = true;
-		row.words = chosen.words;
-		row.mean_confidence = chosen.confidence;
-		row.has_confidence = true;
-		row.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-		layers[static_cast<size_t>(page_idx)] = {chosen_path, chosen.rotation};
-		rows.push_back(row);
+	});
+	std::vector<pdf_qpdf::TextLayer> layers;
+	for (auto &page : pages) {
+		layers.push_back(page.layer);
+		rows.push_back(page.row);
 	}
 
 	try {

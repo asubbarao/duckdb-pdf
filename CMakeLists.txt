@@ -113,6 +113,8 @@ set(EXTENSION_SOURCES
     src/staged_file.cpp
     src/pdf_interrupt.cpp
     src/png_writer.cpp
+    src/page_tasks.cpp
+    src/page_image.cpp
     src/pdf_options.cpp
     src/pdf_layout.cpp
     src/pdf_ruled_tables.cpp

@@ -1,6 +1,7 @@
 // pdf_split, by page or at blank pages.
-#include "pdf_input.hpp"
-#include "pdf_options.hpp"
+#include "page_image.hpp"
+#include "page_scan.hpp"
+#include "page_tasks.hpp"
 #include "pdf_output.hpp"
 #include "registry.hpp"
 
@@ -44,8 +45,11 @@ static unique_ptr<GlobalTableFunctionState> PdfSplitInit(ClientContext &, TableF
 	return make_uniq<PdfSplitState>();
 }
 
-static void PdfSplitExecute(const string &input, const string &output_dir, const string &password,
-                            std::vector<std::pair<int, string>> &emitted) {
+static void PdfSplitExecute(ClientContext &context, const string &input, const string &output_dir,
+                            const string &password, std::vector<std::pair<int, string>> &emitted) {
+	InterruptScope interrupt(context);
+	PdfCheckAccess(context, input);
+	PdfCheckAccess(context, output_dir, FileType::FILE_TYPE_DIR);
 	PdfOpsCheckInputExists("pdf_split", input);
 	{
 		auto fs = FileSystem::CreateLocal();
@@ -65,9 +69,7 @@ static void PdfSplitScan(ClientContext &context, TableFunctionInput &data_p, Dat
 	auto &st = data_p.global_state->Cast<PdfSplitState>();
 	if (!st.executed) {
 		// Side effects happen at scan time (not bind), so EXPLAIN writes nothing.
-		PdfCheckAccess(context, bind.input);
-		PdfCheckAccess(context, bind.output_dir, FileType::FILE_TYPE_DIR);
-		PdfSplitExecute(bind.input, bind.output_dir, bind.password, st.emitted);
+		PdfSplitExecute(context, bind.input, bind.output_dir, bind.password, st.emitted);
 		st.executed = true;
 	}
 	idx_t count = 0;
@@ -96,23 +98,13 @@ static void PdfSplitScan(ClientContext &context, TableFunctionInput &data_p, Dat
 //===--------------------------------------------------------------------===//
 
 // Renders the page at a low DPI (detection doesn't need print resolution) and
-// reports whether the fraction of near-white pixels meets `threshold`. Shares
-// the exact render hints as OcrPage / RenderPageToPngBytes; reads the raw
-// argb32 buffer directly instead of round-tripping through PNG or tesseract.
-static bool PageRendersNearWhite(poppler::page *page, double threshold) {
-	PopplerDocGuard poppler_guard;
-	PreparePopplerForRendering();
-	poppler::page_renderer renderer;
-	renderer.set_render_hint(poppler::page_renderer::antialiasing, true);
-	renderer.set_render_hint(poppler::page_renderer::text_antialiasing, true);
-
-	const int32_t kBlankCheckDpi = 72; // low-res is enough to tell blank from content
-	poppler::image img = renderer.render_page(page, kBlankCheckDpi, kBlankCheckDpi);
-	if (!img.is_valid() || img.width() <= 0 || img.height() <= 0) {
-		// Can't render — never claim blank on a page we couldn't inspect.
-		return false;
-	}
-
+// reports whether the fraction of near-white pixels meets `threshold`.
+static bool PageRendersNearWhite(ClientContext &context, poppler::page &page, int page_no, double threshold) {
+	// Low resolution is enough to tell blank from content, and less will do for a poster.
+	const auto size = PageDisplayDimensions(page);
+	const double side = MaxValue(size.first, size.second);
+	const int32_t dpi = side > 4000 ? MaxValue(1, static_cast<int32_t>(72 * 4000 / side)) : 72;
+	const auto img = RenderPageImage(context, "pdf_split", page, page_no, dpi);
 	const int width = img.width();
 	const int height = img.height();
 	const int stride = img.bytes_per_row();
@@ -189,6 +181,7 @@ static unique_ptr<GlobalTableFunctionState> PdfSplitBlankInit(ClientContext &, T
 static void PdfSplitBlankExecute(ClientContext &context, const string &input, const string &output_dir,
                                  const string &password, double blank_threshold,
                                  std::vector<PdfSplitBlankEmitted> &emitted) {
+	InterruptScope interrupt(context);
 	PdfCheckAccess(context, input);
 	PdfCheckAccess(context, output_dir, FileType::FILE_TYPE_DIR);
 	PdfOpsCheckInputExists("pdf_split", input);
@@ -201,22 +194,29 @@ static void PdfSplitBlankExecute(ClientContext &context, const string &input, co
 
 	string bytes;
 	ReadAllBytes(context, input, bytes);
-	auto doc = LoadDoc("pdf_split", bytes, password, input);
-	const int page_count = doc->pages();
+	PdfOptions opt;
+	opt.function = "pdf_split";
+	opt.password = password;
+	PdfPageScan scan(context, bytes, input, opt);
+	const int page_count = scan.PageCount();
 
-	std::vector<bool> is_separator(page_count, false);
-	{
-		PopplerDocGuard poppler_guard;
-		for (int i = 0; i < page_count; i++) {
+	std::vector<char> is_separator(static_cast<size_t>(page_count), 0); // not bool: threads write neighbours
+	std::atomic<int> next {0};
+	RunOnThreads(context, static_cast<idx_t>(page_count), [&]() {
+		PdfDocument doc;
+		for (int i; (i = next++) < page_count;) {
+			if (!doc) {
+				doc = scan.BorrowDocument();
+			}
+			PopplerDocGuard poppler_guard;
 			auto page = doc.Page(i);
 			if (!page) {
 				continue; // unreadable page: never treat as a separator
 			}
-			string text = PopplerPageText(*page, poppler::page::physical_layout);
-			bool text_blank = !pdf_ocr::HasGlyphs(text);
-			is_separator[i] = text_blank && PageRendersNearWhite(page.get(), blank_threshold);
+			const bool has_text = pdf_ocr::HasGlyphs(PopplerPageText(*page, poppler::page::physical_layout));
+			is_separator[i] = !has_text && PageRendersNearWhite(context, *page, i + 1, blank_threshold);
 		}
-	}
+	});
 
 	// Contiguous runs of non-separator pages, 1-based inclusive. Leading /
 	// trailing / consecutive separator pages simply never open (or immediately
