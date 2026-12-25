@@ -23,32 +23,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # is unreliable there.
 include_directories(src/include)
 
-# libharu (HPDF) for native in-process write_pdf (no LibreOffice). Use find_path
-# (NOT pkg_check_modules) — brew libharu ships no .pc file. A single
-# find_path(HPDF_INCLUDE_DIR hpdf.h) works for BOTH branches: * vcpkg/CI
-# (static): vcpkg toolchain + include layout makes find_path locate it; also the
-# GLOB *.a later will auto-include libhpdf.a (and its libpng.a etc). * local
-# POSIX (brew): we seed common paths (homebrew on arm64/x86, macports, etc). The
-# include_directories below ensures headers are found for the compile of
-# write_pdf.cpp.
-find_path(
-  HPDF_INCLUDE_DIR
-  NAMES hpdf.h
-  PATHS ${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include
-        /opt/homebrew/opt/libharu/include /usr/local/opt/libharu/include
-        /opt/local/include /usr/local/include /usr/include
-  PATH_SUFFIXES include)
-if(HPDF_INCLUDE_DIR)
-  include_directories(${HPDF_INCLUDE_DIR})
-  message(STATUS "pdf: libharu headers at ${HPDF_INCLUDE_DIR}")
-else()
-  # last resort — compiler may still find it via defaults or prior -I
-  find_path(HPDF_INCLUDE_DIR NAMES hpdf.h)
-  if(HPDF_INCLUDE_DIR)
-    include_directories(${HPDF_INCLUDE_DIR})
-  endif()
-endif()
-
 # the other sources — DuckDB + poppler-cpp (no tesseract/leptonica/qpdf
 # headers). ocr_ops.cpp       — tesseract + leptonica only (no
 # duckdb/poppler/qpdf). qpdf_ops.cpp      — qpdf only, forced C++17 (see below).
@@ -132,8 +106,9 @@ set(EXTENSION_SOURCES
     src/render_pages.cpp
     src/ocr_image.cpp
     src/to_pdf.cpp
-    src/haru_document.cpp
+    src/text_font.cpp
     src/write_pdf.cpp
+    src/write_pdf_document.cpp
     src/write_pdf_table.cpp
     src/copy_pdf.cpp
     src/document_ops.cpp
@@ -148,6 +123,10 @@ set(EXTENSION_SOURCES
     src/qpdf_assemble_tags.cpp
     src/qpdf_ops.cpp
     src/qpdf_forms.cpp
+    src/qpdf_page_writer.cpp
+    src/qpdf_signatures.cpp
+    src/qpdf_stamp.cpp
+    src/qpdf_text.cpp
     src/poppler_private_ops.cpp
     src/glyph_names.cpp
     src/content_redactor.cpp
@@ -239,7 +218,11 @@ set_source_files_properties(
   src/qpdf_assemble_tags.cpp
   src/qpdf_ops.cpp
   src/qpdf_forms.cpp
+  src/qpdf_page_writer.cpp
   src/qpdf_redact.cpp
+  src/qpdf_signatures.cpp
+  src/qpdf_stamp.cpp
+  src/qpdf_text.cpp
   src/content_redactor.cpp
   src/pdfa_check.cpp
   src/pdfa_color.cpp
@@ -475,22 +458,6 @@ if(NOT WIN32)
       PkgConfig::OPENSSL
       ZLIB::ZLIB
       ${CMAKE_DL_LIBS})
-
-    # libharu for write_pdf (local brew path). Dynamic dylib; find explicitly
-    # (no pkg-config). Transitive (libpng, zlib) are satisfied by the dylib
-    # itself at runtime.
-    find_library(
-      HPDF_LIBRARY
-      NAMES hpdf libhpdf HPDF
-      PATHS /opt/homebrew/opt/libharu/lib /usr/local/opt/libharu/lib
-            /opt/local/lib /usr/local/lib /usr/lib)
-    if(NOT HPDF_LIBRARY)
-      message(
-        FATAL_ERROR
-          "pdf: libharu (libhpdf.dylib) not found. Run: brew install libharu")
-    endif()
-    target_link_libraries(${EXTENSION_NAME} ${HPDF_LIBRARY})
-    target_link_libraries(${LOADABLE_EXTENSION_NAME} ${HPDF_LIBRARY})
   endif()
 else()
   # ---- Windows path: vcpkg CONFIG packages + find_path/find_library ----

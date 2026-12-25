@@ -58,7 +58,7 @@ docs:
     TO 'findings.pdf' (FORMAT pdf, TITLE 'Findings', FOOTER 'page {page}');
 
   extended_description: |
-    **Everything PDF, in SQL** — Poppler, Tesseract (OCR), qpdf, and libharu,
+    **Everything PDF, in SQL** — Poppler, Tesseract (OCR) and qpdf,
     statically linked; Apple Vision on macOS. Paths or globs; no external tools
     at runtime for core ops. Full docs and recipes:
     [API reference](https://github.com/asubbarao/duckdb-pdf/blob/RELEASE_COMMIT_SHA/README.md) and

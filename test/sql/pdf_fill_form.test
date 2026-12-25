@@ -212,9 +212,9 @@ SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {code: '12345
 field 'code' holds at most 8 characters, but the value has 9
 
 statement error
-SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {notes: 'Привет'});
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {notes: '東京'});
 ----
-field 'notes' cannot show the value character 1, 'П' (U+041F), is not in WinAnsiEncoding
+field 'notes' cannot show the value character 1, '東' (U+6771), is not in the built-in font
 
 statement error
 SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {send: 'x'});

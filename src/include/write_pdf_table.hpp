@@ -1,7 +1,7 @@
 // COPY ... TO (FORMAT pdf, LAYOUT 'table'): query rows as a ruled table.
 #pragma once
 
-#include "haru_document.hpp"
+#include "write_pdf_document.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 
 namespace duckdb {
@@ -20,7 +20,7 @@ public:
 private:
 	// All widths are in ems, so that the font can shrink without measuring again.
 	struct Column {
-		string title;          // WinAnsi
+		string title;
 		bool right_aligned;    // numbers
 		double natural = 0;    // the widest line, unwrapped
 		double narrowest = 0;  // below this, words (or numbers) would break
@@ -30,22 +30,20 @@ private:
 	};
 	using RowLines = vector<std::vector<string>>;
 
-	void Measure(Column &column, const string &text, const FontWidths &widths);
+	void Measure(Column &column, const string &text, const pdf_text::LetterWidths &widths);
 	void ChooseWidths();
-	RowLines Wrap(const vector<string> &cells, const FontWidths &widths) const;
+	RowLines Wrap(const vector<string> &cells, const pdf_text::LetterWidths &widths) const;
 	double RowHeight(idx_t line_count) const;
 	void StartPage();
 	void FinishPage();
-	void DrawRow(const RowLines &row, const FontWidths &widths);
-	void DrawLines(const RowLines &row, const FontWidths &widths, idx_t first, idx_t count);
+	void DrawRow(const RowLines &row, const pdf_text::LetterWidths &widths);
+	void DrawLines(const RowLines &row, const pdf_text::LetterWidths &widths, idx_t first, idx_t count);
 
 	ClientContext &context;
 	PdfWriteOptions opts;
-	HaruDocument doc;
-	HPDF_Font font;
-	HPDF_Font header_font;
-	FontWidths body_widths;
-	FontWidths header_widths;
+	WrittenDocument doc;
+	const pdf_text::TextFont &body_font;
+	const pdf_text::TextFont &header_font;
 	vector<Column> columns;
 	ColumnDataCollection rows;
 	idx_t row_count = 0;
@@ -53,7 +51,6 @@ private:
 	double font_size;
 	RowLines header;
 	idx_t header_height = 0; // in lines
-	HPDF_Page page = nullptr;
 	double y = 0;
 	vector<double> rules; // y of every horizontal line on the page
 };

@@ -1,6 +1,5 @@
 // COPY ... TO (FORMAT pdf, LAYOUT 'table'): query rows as a ruled table.
 #include "write_pdf_table.hpp"
-#include "winansi.hpp"
 
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 
@@ -21,32 +20,32 @@ static constexpr double SMALLEST_FONT = 5.0;
 
 PdfTableWriter::PdfTableWriter(ClientContext &context, const PdfWriteOptions &opts_p, const vector<string> &names,
                                const vector<LogicalType> &types)
-    : context(context), opts(opts_p), doc(opts_p), font(doc.Font("Helvetica")), header_font(doc.Font("Helvetica-Bold")),
-      body_widths(HaruDocument::Widths(font)), header_widths(HaruDocument::Widths(header_font)),
-      rows(context, vector<LogicalType>(types.size(), LogicalType::BLOB)), font_size(opts_p.font_size) {
-	doc.Compress();
+    : context(context), opts(opts_p), doc(opts_p), body_font(pdf_text::TextFont::Regular()),
+      header_font(pdf_text::TextFont::Bold()), rows(context, vector<LogicalType>(types.size(), LogicalType::VARCHAR)),
+      font_size(opts_p.font_size) {
 	for (idx_t c = 0; c < names.size(); c++) {
 		Column column;
-		column.title = ExpandTabs(Utf8ToWinAnsi(names[c], "column name"));
+		column.title = PrintableOrThrow(names[c], "column name");
 		column.right_aligned = types[c].IsNumeric();
-		Measure(column, column.title, header_widths);
+		Measure(column, column.title, header_font);
 		columns.push_back(std::move(column));
 	}
 }
 
-void PdfTableWriter::Measure(Column &column, const string &text, const FontWidths &widths) {
+void PdfTableWriter::Measure(Column &column, const string &text, const pdf_text::LetterWidths &widths) {
 	// Only the title of a numeric column may break: a number split over two lines reads as two numbers.
-	const bool breakable = !column.right_aligned || &widths == &header_widths;
+	const bool breakable = !column.right_aligned || &widths == &header_font;
 	double line = 0, word = 0, widest_word = 0;
-	for (char ch : text) {
-		if (ch == '\n') {
+	uint32_t letter;
+	for (size_t pos = 0; pos < text.size() && pdf_text::NextLetter(text, pos, letter);) {
+		if (letter == '\n') {
 			column.natural = MaxValue(column.natural, line);
 			line = word = 0;
 			continue;
 		}
-		const double advance = widths.advance[static_cast<uint8_t>(ch)];
+		const double advance = widths.Width(letter);
 		line += advance;
-		word = ch == ' ' ? 0 : word + advance;
+		word = letter == ' ' ? 0 : word + advance;
 		widest_word = MaxValue(widest_word, word);
 	}
 	column.natural = MaxValue(column.natural, line);
@@ -68,15 +67,13 @@ void PdfTableWriter::Append(DataChunk &input) {
 				continue;
 			}
 			string cell;
-			auto error = pdf_winansi::Utf8ToWinAnsi(values[r].GetString(), "", cell);
+			auto error = pdf_text::PrintableText(values[r].GetString(), "", cell);
 			if (!error.empty()) {
 				throw InvalidInputException("write_pdf: column \"%s\" row %llu%s", columns[c].title, row_count + r + 1,
 				                            error);
 			}
-			cell = ExpandTabs(cell);
-			cell.erase(std::remove(cell.begin(), cell.end(), '\r'), cell.end());
-			Measure(columns[c], cell, body_widths);
-			target[r] = StringVector::AddStringOrBlob(encoded.data[c], cell);
+			Measure(columns[c], cell, body_font);
+			target[r] = StringVector::AddString(encoded.data[c], cell);
 		}
 	}
 	encoded.SetCardinality(input.size());
@@ -126,22 +123,10 @@ void PdfTableWriter::ChooseWidths() {
 	}
 }
 
-PdfTableWriter::RowLines PdfTableWriter::Wrap(const vector<string> &cells, const FontWidths &widths) const {
+PdfTableWriter::RowLines PdfTableWriter::Wrap(const vector<string> &cells, const pdf_text::LetterWidths &widths) const {
 	RowLines result(cells.size());
 	for (idx_t c = 0; c < cells.size(); c++) {
-		const double width = columns[c].width + ROUNDING;
-		std::istringstream lines(cells[c]);
-		string line;
-		while (std::getline(lines, line)) {
-			// A line that fits keeps its spaces.
-			if (widths.Of(line) <= width) {
-				result[c].push_back(std::move(line));
-				continue;
-			}
-			for (auto &part : WrapLine(widths, line, width)) {
-				result[c].push_back(std::move(part));
-			}
-		}
+		result[c] = pdf_text::WrapText(widths, cells[c], columns[c].width + ROUNDING);
 	}
 	return result;
 }
@@ -158,7 +143,7 @@ double PdfTableWriter::RowHeight(idx_t line_count) const {
 	return (static_cast<double>(line_count) * LINE_HEIGHT + 2 * PADDING_Y) * font_size;
 }
 
-void PdfTableWriter::DrawLines(const RowLines &row, const FontWidths &widths, idx_t first, idx_t count) {
+void PdfTableWriter::DrawLines(const RowLines &row, const pdf_text::LetterWidths &widths, idx_t first, idx_t count) {
 	for (idx_t c = 0; c < columns.size(); c++) {
 		auto &column = columns[c];
 		for (idx_t l = first; l < MinValue<idx_t>(first + count, row[c].size()); l++) {
@@ -168,7 +153,7 @@ void PdfTableWriter::DrawLines(const RowLines &row, const FontWidths &widths, id
 			}
 			const double x = column.right_aligned ? column.text_right - widths.Of(text) * font_size : column.text_left;
 			const double baseline = y - (PADDING_Y + ASCENT + static_cast<double>(l - first) * LINE_HEIGHT) * font_size;
-			CheckHaru(HPDF_Page_TextOut(page, x, baseline, text.c_str()), "HPDF_Page_TextOut");
+			doc.Page().Text(x, baseline, text, font_size, &widths == &header_font);
 		}
 	}
 	y -= RowHeight(count);
@@ -176,44 +161,33 @@ void PdfTableWriter::DrawLines(const RowLines &row, const FontWidths &widths, id
 }
 
 void PdfTableWriter::StartPage() {
-	page = doc.NewPage();
+	doc.NewPage();
 	y = doc.Top();
 	rules = {y};
-	CheckHaru(HPDF_Page_SetGrayFill(page, 0.93), "HPDF_Page_SetGrayFill");
 	const double left = columns.front().text_left - PADDING_X * font_size;
 	const double right = columns.back().text_right + PADDING_X * font_size;
 	const double height = RowHeight(header_height);
-	CheckHaru(HPDF_Page_Rectangle(page, left, y - height, right - left, height), "HPDF_Page_Rectangle");
-	CheckHaru(HPDF_Page_Fill(page), "HPDF_Page_Fill");
-	CheckHaru(HPDF_Page_SetGrayFill(page, 0), "HPDF_Page_SetGrayFill");
-	CheckHaru(HPDF_Page_BeginText(page), "HPDF_Page_BeginText");
-	CheckHaru(HPDF_Page_SetFontAndSize(page, header_font, font_size), "HPDF_Page_SetFontAndSize");
-	DrawLines(header, header_widths, 0, header_height);
-	CheckHaru(HPDF_Page_SetFontAndSize(page, font, font_size), "HPDF_Page_SetFontAndSize");
+	doc.Page().FillRectangle(left, y - height, right - left, height, 0.93);
+	DrawLines(header, header_font, 0, header_height);
 }
 
 void PdfTableWriter::FinishPage() {
-	CheckHaru(HPDF_Page_EndText(page), "HPDF_Page_EndText");
-	CheckHaru(HPDF_Page_SetLineWidth(page, 0.5), "HPDF_Page_SetLineWidth");
-	CheckHaru(HPDF_Page_SetGrayStroke(page, 0.7), "HPDF_Page_SetGrayStroke");
-	auto line = [&](double x0, double y0, double x1, double y1) {
-		CheckHaru(HPDF_Page_MoveTo(page, x0, y0), "HPDF_Page_MoveTo");
-		CheckHaru(HPDF_Page_LineTo(page, x1, y1), "HPDF_Page_LineTo");
-	};
 	const double padding = PADDING_X * font_size;
 	const double left = columns.front().text_left - padding;
+	const double right = columns.back().text_right + padding;
 	for (auto rule : rules) {
-		line(left, rule, columns.back().text_right + padding, rule);
+		doc.Page().Line(left, rule, right, rule);
 	}
-	line(left, rules.front(), left, rules.back());
+	doc.Page().Line(left, rules.front(), left, rules.back());
 	for (auto &column : columns) {
-		line(column.text_right + padding, rules.front(), column.text_right + padding, rules.back());
+		const double x = column.text_right + padding;
+		doc.Page().Line(x, rules.front(), x, rules.back());
 	}
-	CheckHaru(HPDF_Page_Stroke(page), "HPDF_Page_Stroke");
+	doc.Page().StrokeLines(0.5, 0.7);
 }
 
 // Moves a row to the next page when it does not fit, and splits it only when it is taller than a whole page.
-void PdfTableWriter::DrawRow(const RowLines &row, const FontWidths &widths) {
+void PdfTableWriter::DrawRow(const RowLines &row, const pdf_text::LetterWidths &widths) {
 	const double page_room = doc.Top() - RowHeight(header_height) - doc.Bottom();
 	idx_t first = 0;
 	idx_t left = LineCount(row);
@@ -244,7 +218,7 @@ void PdfTableWriter::Save(const string &output_path) {
 	for (auto &column : columns) {
 		cells.push_back(column.title);
 	}
-	header = Wrap(cells, header_widths);
+	header = Wrap(cells, header_font);
 	header_height = LineCount(header);
 	if (RowHeight(header_height) + RowHeight(1) > doc.Top() - doc.Bottom()) {
 		throw InvalidInputException("write_pdf: the column names take %llu lines, which leaves no room for rows on "
@@ -258,7 +232,7 @@ void PdfTableWriter::Save(const string &output_path) {
 			for (idx_t c = 0; c < columns.size(); c++) {
 				cells[c] = FlatVector::GetData<string_t>(chunk.data[c])[r].GetString();
 			}
-			DrawRow(Wrap(cells, body_widths), body_widths);
+			DrawRow(Wrap(cells, body_font), body_font);
 		}
 	}
 	FinishPage();

@@ -505,6 +505,7 @@ void DocumentAssembler::Write(const std::string &output) {
 		out.getRoot().replaceKey("/PageLabels", tree);
 	}
 	QPDFWriter writer(out, output.c_str());
+	writer.setNewlineBeforeEndstream(true);
 	bool encrypted = false;
 	for (auto *source : sources) {
 		if (source->doc.isEncrypted() && !encrypted) {

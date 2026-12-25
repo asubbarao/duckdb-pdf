@@ -15,8 +15,7 @@
 //===--------------------------------------------------------------------===//
 #include "qpdf_ops.hpp"
 #include "qpdf_internal.hpp"
-#include "staged_file.hpp"
-#include "winansi.hpp"
+#include "qpdf_text.hpp"
 
 #include <qpdf/Buffer.hh>
 #include <qpdf/Constants.h>
@@ -36,14 +35,6 @@
 #include <qpdf/QPDFWriter.hh>
 #include <qpdf/QPDFXRefEntry.hh>
 #include <qpdf/QUtil.hh>
-
-// OpenSSL — CMS/PKCS#7 verification for pdf_objects(kind := 'signatures') (tier 2). Plain C API;
-// touches neither duckdb nor poppler, so it is safe to include in this TU.
-#include <openssl/bio.h>
-#include <openssl/cms.h>
-#include <openssl/err.h>
-#include <openssl/pem.h>
-#include <openssl/x509.h>
 
 // zlib — DEFLATE + CRC32 for the minimal PNG encoder used by ReadImages to wrap
 // fully-decoded raster samples. libqpdf already links zlib, and <zlib.h> is on
@@ -127,6 +118,12 @@ std::vector<QPDFPageObjectHelper> PagesOf(QPDF &doc, const std::string &path) {
 	return pages;
 }
 
+void WriteDocument(QPDF &doc, const std::string &output) {
+	QPDFWriter writer(doc, output.c_str());
+	writer.setNewlineBeforeEndstream(true);
+	writer.write();
+}
+
 void Rotate(const std::string &input, const std::string &output, int degrees, bool all_pages,
             const std::string &pages_spec, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
@@ -147,8 +144,28 @@ void Rotate(const std::string &input, const std::string &output, int degrees, bo
 	for (int page_no : selected) {
 		pages[page_no - 1].rotatePage(degrees, true /* relative to existing rotation */);
 	}
-	QPDFWriter writer(doc, output.c_str());
-	writer.write();
+	WriteDocument(doc, output);
+}
+
+// Streams that Flate packs better with a predictor, which qpdf would undo and not apply again.
+static void KeepPredictedStreams(QPDF &doc) {
+	for (auto &object : doc.getAllObjects()) {
+		if (!object.isStream()) {
+			continue;
+		}
+		auto parameters = object.getDict().getKey("/DecodeParms");
+		if (parameters.isArray() && parameters.getArrayNItems() > 0) {
+			parameters = parameters.getArrayItem(parameters.getArrayNItems() - 1);
+		}
+		auto predictor = parameters.getKeyIfDict("/Predictor");
+		if (predictor.isInteger() && predictor.getIntValue() > 1) {
+			object.setFilterOnWrite(false);
+		}
+	}
+}
+
+static std::ifstream::pos_type FileSize(const std::string &path) {
+	return std::ifstream(path, std::ios::binary | std::ios::ate).tellg();
 }
 
 void Compress(const std::string &input, const std::string &output, const std::string &password) {
@@ -156,18 +173,34 @@ void Compress(const std::string &input, const std::string &output, const std::st
 	QPDF doc;
 	OpenQpdfFile(doc, input, password);
 	PagesOf(doc, input);
+	KeepPredictedStreams(doc);
+	// The level is global in qpdf; the lock above keeps it to this function.
+	struct BestCompression {
+		BestCompression() {
+			Pl_Flate::setCompressionLevel(9);
+		}
+		~BestCompression() {
+			Pl_Flate::setCompressionLevel(-1);
+		}
+	} best_compression;
 	auto write = [&](bool linearize) {
 		QPDFWriter writer(doc, output.c_str());
+		writer.setNewlineBeforeEndstream(true);
 		writer.setObjectStreamMode(qpdf_o_generate);
 		writer.setCompressStreams(true);
 		writer.setRecompressFlate(true);
 		writer.setLinearization(linearize);
 		writer.write();
 	};
+	// Fast web view repeats the table of objects, which a small file of many objects does not make up for. qpdf also
+	// cannot order the objects of some damaged files for it.
+	bool written = false;
 	try {
 		write(true);
+		written = FileSize(output) < FileSize(input);
 	} catch (const QPDFExc &) {
-		// qpdf cannot order the objects of some damaged files for fast web view.
+	}
+	if (!written) {
 		write(false);
 	}
 }
@@ -223,13 +256,10 @@ void AddTextLayers(const std::string &input, const std::string &output, const st
 		pages[i].getObjectHandle().replaceKey("/Resources", resources);
 		auto crop = pages[i].getCropBox().getArrayAsRectangle();
 		std::string placement = pages[i].placeFormXObject(form, name, crop, true, true, true);
-		// Isolate both the original content's graphics state and the OCR layer.
-		pages[i].addPageContents(QPDFObjectHandle::newStream(&doc, "q\n"), true);
-		pages[i].addPageContents(QPDFObjectHandle::newStream(&doc, "Q\n" + placement), false);
+		DrawOnTop(doc, pages[i], placement);
 		layer_docs.push_back(std::move(layer_doc));
 	}
-	QPDFWriter writer(doc, output.c_str());
-	writer.write();
+	WriteDocument(doc, output);
 }
 
 void Encrypt(const std::string &input, const std::string &output, const std::string &user_password,
@@ -246,6 +276,7 @@ void Encrypt(const std::string &input, const std::string &output, const std::str
 	}
 	PagesOf(doc, input);
 	QPDFWriter writer(doc, output.c_str());
+	writer.setNewlineBeforeEndstream(true);
 	writer.setR6EncryptionParameters(user_password.c_str(), owner_password.c_str(), true /* accessibility */,
 	                                 true /* extract */, true /* assemble */, true /* annotate_and_form */,
 	                                 true /* form_filling */, true /* modify_other */, qpdf_r3p_full,
@@ -258,6 +289,7 @@ void Decrypt(const std::string &input, const std::string &output, const std::str
 	QPDF doc;
 	OpenQpdfFile(doc, input, password);
 	QPDFWriter writer(doc, output.c_str());
+	writer.setNewlineBeforeEndstream(true);
 	writer.setPreserveEncryption(false);
 	writer.write();
 }
@@ -537,235 +569,6 @@ std::vector<StructureElement> ReadStructure(const std::string &pdf_bytes, const 
 }
 
 //===--------------------------------------------------------------------===//
-// pdf_objects(kind := 'signatures') — detect + cryptographically verify existing PDF signatures.
-//
-// One SignatureInfo per filled AcroForm /Sig field. Tier 1: parse the signature
-// dictionary (/SubFilter, /M, /Name, /Reason, /Location, /ByteRange) and compute
-// covers_whole_file (ByteRange starts at 0 and ends at EOF — the cheap "nothing
-// was appended after signing" tamper signal). Tier 2: rebuild the signed message
-// from the ByteRange spans and CMS_verify the /Contents PKCS#7/CMS blob with
-// OpenSSL. Signing (creation) is out of scope; detection + verification only.
-//===--------------------------------------------------------------------===//
-
-// Read a PDF-string value from a dict key as UTF-8; empty string means absent
-// (the caller maps empty to SQL NULL).
-static std::string DictStringOrEmpty(QPDFObjectHandle dict, const char *key) {
-	if (!dict.isDictionary()) {
-		return std::string();
-	}
-	auto v = dict.getKey(key);
-	if (!v.isString()) {
-		return std::string();
-	}
-	return v.getUTF8Value();
-}
-
-// Extract CN= from an X509 subject name; empty if none.
-static std::string X509CommonName(X509 *cert) {
-	if (!cert) {
-		return std::string();
-	}
-	// const: OpenSSL 4 returns a const name; OpenSSL 3 accepts one below.
-	const X509_NAME *name = X509_get_subject_name(cert);
-	if (!name) {
-		return std::string();
-	}
-	char buf[256];
-	int n = X509_NAME_get_text_by_NID(name, NID_commonName, buf, sizeof(buf));
-	if (n <= 0) {
-		return std::string();
-	}
-	return std::string(buf, static_cast<size_t>(n));
-}
-
-// Tier 2: verify a detached (or attached) CMS/PKCS#7 signature over the
-// ByteRange-covered bytes. Returns true only when CMS_verify succeeds.
-static bool CmsVerify(const std::string &message, const std::string &cms_der) {
-	if (cms_der.empty() || message.empty()) {
-		return false;
-	}
-	const unsigned char *p = reinterpret_cast<const unsigned char *>(cms_der.data());
-	CMS_ContentInfo *cms = d2i_CMS_ContentInfo(nullptr, &p, static_cast<long>(cms_der.size()));
-	if (!cms) {
-		ERR_clear_error();
-		return false;
-	}
-	BIO *data_bio = BIO_new_mem_buf(message.data(), static_cast<int>(message.size()));
-	if (!data_bio) {
-		CMS_ContentInfo_free(cms);
-		return false;
-	}
-	// CMS_NO_SIGNER_CERT_VERIFY: do not require a trusted CA chain — we only
-	// check that the digest over ByteRange matches the SignedData (integrity).
-	// CMS_BINARY: PDF bytes are raw, not canonicalized text.
-	// CMS_DETACHED: eContent is absent; message is the ByteRange concatenation.
-	unsigned flags = CMS_NO_SIGNER_CERT_VERIFY | CMS_BINARY | CMS_DETACHED;
-	int rc = CMS_verify(cms, nullptr, nullptr, data_bio, nullptr, flags);
-	if (rc != 1) {
-		// Some writers embed content (non-detached). Retry without DETACHED.
-		ERR_clear_error();
-		BIO_reset(data_bio);
-		flags = CMS_NO_SIGNER_CERT_VERIFY | CMS_BINARY;
-		rc = CMS_verify(cms, nullptr, nullptr, data_bio, nullptr, flags);
-	}
-	BIO_free(data_bio);
-	CMS_ContentInfo_free(cms);
-	ERR_clear_error();
-	return rc == 1;
-}
-
-// Best-effort CN from the CMS signer certificate (for signer_name fallback).
-static std::string CmsSignerCN(const std::string &cms_der) {
-	if (cms_der.empty()) {
-		return std::string();
-	}
-	const unsigned char *p = reinterpret_cast<const unsigned char *>(cms_der.data());
-	CMS_ContentInfo *cms = d2i_CMS_ContentInfo(nullptr, &p, static_cast<long>(cms_der.size()));
-	if (!cms) {
-		ERR_clear_error();
-		return std::string();
-	}
-	std::string cn;
-	STACK_OF(X509) *signers = CMS_get0_signers(cms);
-	if (signers && sk_X509_num(signers) > 0) {
-		cn = X509CommonName(sk_X509_value(signers, 0));
-	}
-	// CMS_get0_signers may be empty until verify; fall back to embedded certs.
-	if (cn.empty()) {
-		STACK_OF(X509) *certs = CMS_get1_certs(cms);
-		if (certs) {
-			if (sk_X509_num(certs) > 0) {
-				cn = X509CommonName(sk_X509_value(certs, 0));
-			}
-			sk_X509_pop_free(certs, X509_free);
-		}
-	}
-	CMS_ContentInfo_free(cms);
-	ERR_clear_error();
-	return cn;
-}
-
-std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const std::string &password) {
-	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
-	std::vector<SignatureInfo> sigs;
-
-	// The same bytes serve the ByteRange coverage check and the CMS message rebuild.
-	const std::string &file_bytes = pdf_bytes;
-	const int64_t file_size = static_cast<int64_t>(file_bytes.size());
-
-	QPDF doc;
-	OpenQpdfBytes(doc, pdf_bytes, password);
-	QPDFAcroFormDocumentHelper acroform(doc);
-	if (!acroform.hasAcroForm()) {
-		return sigs;
-	}
-	for (auto &field : acroform.getFormFields()) {
-		if (field.getFieldType() != "/Sig") {
-			continue;
-		}
-		auto value = field.getValue();
-		// Empty / unsigned signature field: skip (no signature dictionary).
-		if (!value.isDictionary()) {
-			continue;
-		}
-		SignatureInfo out;
-		out.field_name = field.getFullyQualifiedName();
-
-		// /SubFilter is a name (/adbe.pkcs7.detached); strip the leading slash.
-		auto sf = value.getKey("/SubFilter");
-		if (sf.isName()) {
-			std::string n = sf.getName();
-			out.subfilter = (!n.empty() && n[0] == '/') ? n.substr(1) : n;
-		} else if (sf.isString()) {
-			out.subfilter = sf.getUTF8Value();
-		}
-
-		out.signing_time_raw = DictStringOrEmpty(value, "/M");
-		// Prefer dictionary /Name; fall back to CMS cert CN after parsing Contents.
-		out.signer_name = DictStringOrEmpty(value, "/Name");
-		out.reason = DictStringOrEmpty(value, "/Reason");
-		out.location = DictStringOrEmpty(value, "/Location");
-
-		// /ByteRange: array of integers [off0 len0 off1 len1 ...]
-		std::vector<int64_t> byte_range;
-		auto br = value.getKey("/ByteRange");
-		if (br.isArray()) {
-			int n = br.getArrayNItems();
-			for (int i = 0; i < n; i++) {
-				auto item = br.getArrayItem(i);
-				if (item.isInteger()) {
-					byte_range.push_back(item.getIntValue());
-				}
-			}
-		}
-
-		std::string message; // concatenation of ByteRange spans
-		if (byte_range.size() >= 2 && byte_range.size() % 2 == 0) {
-			out.covers_whole_file = (byte_range[0] == 0);
-			int64_t last_off = byte_range[byte_range.size() - 2];
-			int64_t last_len = byte_range[byte_range.size() - 1];
-			if (last_off < 0 || last_len < 0 || last_off > file_size || last_len > file_size - last_off) {
-				out.covers_whole_file = false;
-			} else if (last_off + last_len != file_size) {
-				out.covers_whole_file = false;
-			}
-			// Build the signed message; also validates each span.
-			bool spans_ok = true;
-			for (size_t i = 0; i + 1 < byte_range.size(); i += 2) {
-				int64_t off = byte_range[i];
-				int64_t len = byte_range[i + 1];
-				if (off < 0 || len < 0 || off > file_size || len > file_size - off) {
-					spans_ok = false;
-					break;
-				}
-				message.append(file_bytes.data() + off, static_cast<size_t>(len));
-			}
-			if (!spans_ok) {
-				out.covers_whole_file = false;
-				message.clear();
-			}
-		}
-
-		// /Contents: hex (or binary) string holding the CMS/PKCS#7 blob.
-		std::string cms_der;
-		auto contents = value.getKey("/Contents");
-		if (contents.isString()) {
-			// qpdf returns the decoded string bytes (hex already unhexed).
-			cms_der = contents.getStringValue();
-			// Writers pad the fixed-width hole with NULs after the DER. The DER
-			// itself can end in 0x00 — its last bytes are the signature value —
-			// so stripping NULs would truncate one signature in 256. d2i takes
-			// the length from the DER header and ignores the padding; only an
-			// all-NUL hole (an unfilled placeholder) means there is no blob.
-			if (cms_der.find_first_not_of('\0') == std::string::npos) {
-				cms_der.clear();
-			}
-		}
-
-		// Tier 2 cryptographic verification.
-		if (!cms_der.empty() && !message.empty()) {
-			out.has_verified = true;
-			out.verified = CmsVerify(message, cms_der);
-		} else if (!cms_der.empty() && message.empty()) {
-			// Have a signature blob but an unusable ByteRange → not verified.
-			out.has_verified = true;
-			out.verified = false;
-		}
-		// else: no Contents → leave verified NULL (empty/incomplete sig dict).
-
-		if (out.signer_name.empty() && !cms_der.empty()) {
-			std::string cn = CmsSignerCN(cms_der);
-			if (!cn.empty()) {
-				out.signer_name = cn;
-			}
-		}
-
-		sigs.push_back(std::move(out));
-	}
-	return sigs;
-}
-
-//===--------------------------------------------------------------------===//
 // pdf_objects(kind := 'images') — extract embedded raster image XObjects (the stored JPEG/bitmap,
 // not a page render). Walk each page's image resources via
 // QPDFPageObjectHelper::getImages(); per image, inspect the filter chain and
@@ -948,20 +751,6 @@ bool IsRgbColorSpace(const std::string &cs) {
 
 } // namespace
 
-// pdf_stamp — stamp real Helvetica text on top of every page.
-//
-// Both build a fresh content stream per page and append it to the page's
-// existing /Contents (so the stamp draws ON TOP), registering a standard
-// Helvetica base-14 font (and, for the watermark, an ExtGState alpha) in that
-// page's own /Resources. Because the stamp is real text drawn with BT/Tf/Tj/ET,
-// it survives into the extracted text layer. To keep the combined content
-// stream well-formed regardless of what the original left on the graphics
-// state, the original content is bracketed: a `q` is prepended and the appended
-// stream opens with `Q` (restoring to the default state saved by that `q`)
-// before drawing its own `q ... Q` block. Each page is sized/positioned from
-// its own MediaBox so mixed-size documents stamp correctly.
-//===--------------------------------------------------------------------===//
-
 // Escape a byte string for use inside a PDF literal string `( ... )`: backslash,
 // parentheses get a `\` prefix; any non-printable / non-ASCII byte becomes a
 // `\ddd` octal escape so the content stream stays well-formed for any input.
@@ -990,89 +779,6 @@ std::string Num(double v) {
 	std::snprintf(buf, sizeof(buf), "%.4f", v);
 	return std::string(buf);
 }
-
-namespace {
-
-struct MediaBox {
-	double llx = 0, lly = 0, urx = 612, ury = 792;
-};
-
-// MediaBox is inheritable, so resolve it via getAttribute (read-only, no copy).
-MediaBox PageMediaBox(QPDFPageObjectHelper &page) {
-	MediaBox b;
-	QPDFObjectHandle mb = page.getAttribute("/MediaBox", false);
-	if (mb.isArray() && mb.getArrayNItems() >= 4) {
-		b.llx = mb.getArrayItem(0).getNumericValue();
-		b.lly = mb.getArrayItem(1).getNumericValue();
-		b.urx = mb.getArrayItem(2).getNumericValue();
-		b.ury = mb.getArrayItem(3).getNumericValue();
-	}
-	return b;
-}
-
-// Return the page's own /Resources dictionary, copying an inherited/shared one
-// down onto the page so it is safe to mutate; creates an empty one if absent.
-QPDFObjectHandle EnsurePageResources(QPDFPageObjectHelper &page) {
-	QPDFObjectHandle resources = page.getAttribute("/Resources", true);
-	if (!resources.isDictionary()) {
-		resources = QPDFObjectHandle::newDictionary();
-		page.getObjectHandle().replaceKey("/Resources", resources);
-	}
-	return resources;
-}
-
-// Add a standard Helvetica base-14 Type1 font to /Resources /Font under a key
-// that does not collide with an existing one; return the chosen key ('/F-wm').
-std::string AddHelvetica(QPDFObjectHandle resources) {
-	QPDFObjectHandle fonts = resources.getKey("/Font");
-	if (!fonts.isDictionary()) {
-		fonts = QPDFObjectHandle::newDictionary();
-		resources.replaceKey("/Font", fonts);
-	}
-	std::string key = "/F-wm";
-	int suffix = 0;
-	while (fonts.hasKey(key)) {
-		key = "/F-wm" + std::to_string(++suffix);
-	}
-	QPDFObjectHandle font = QPDFObjectHandle::newDictionary();
-	font.replaceKey("/Type", QPDFObjectHandle::newName("/Font"));
-	font.replaceKey("/Subtype", QPDFObjectHandle::newName("/Type1"));
-	font.replaceKey("/BaseFont", QPDFObjectHandle::newName("/Helvetica"));
-	font.replaceKey("/Encoding", QPDFObjectHandle::newName("/WinAnsiEncoding"));
-	fonts.replaceKey(key, font);
-	return key;
-}
-
-// Add a constant-alpha ExtGState to /Resources /ExtGState under a non-colliding
-// key; return the chosen key ('/GS-wm').
-std::string AddAlphaGState(QPDFObjectHandle resources, double opacity) {
-	QPDFObjectHandle egs = resources.getKey("/ExtGState");
-	if (!egs.isDictionary()) {
-		egs = QPDFObjectHandle::newDictionary();
-		resources.replaceKey("/ExtGState", egs);
-	}
-	std::string key = "/GS-wm";
-	int suffix = 0;
-	while (egs.hasKey(key)) {
-		key = "/GS-wm" + std::to_string(++suffix);
-	}
-	QPDFObjectHandle gs = QPDFObjectHandle::newDictionary();
-	gs.replaceKey("/Type", QPDFObjectHandle::newName("/ExtGState"));
-	gs.replaceKey("/ca", QPDFObjectHandle::newReal(opacity, 3));
-	gs.replaceKey("/CA", QPDFObjectHandle::newReal(opacity, 3));
-	egs.replaceKey(key, gs);
-	return key;
-}
-
-// Bracket the original content with a saved graphics state and append `drawing`
-// on top: prepend `q`, then append `Q` (restore to that saved default) followed
-// by the caller's already-`q`/`Q`-balanced drawing block.
-void AppendStampOnTop(QPDF &doc, QPDFPageObjectHelper &page, const std::string &drawing) {
-	page.addPageContents(QPDFObjectHandle::newStream(&doc, "q\n"), true /* prepend */);
-	page.addPageContents(QPDFObjectHandle::newStream(&doc, "Q\n" + drawing), false /* append */);
-}
-
-} // namespace
 
 std::vector<EmbeddedImage> ReadImages(const std::string &pdf_bytes, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
@@ -1148,432 +854,6 @@ std::vector<EmbeddedImage> ReadImages(const std::string &pdf_bytes, const std::s
 		}
 	}
 	return images;
-}
-
-void Watermark(const std::string &input, const std::string &output, const std::string &text, double opacity,
-               const std::string &password) {
-	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
-	std::string winansi_text;
-	auto error = pdf_winansi::Utf8ToWinAnsi(text, "watermark text", winansi_text);
-	if (!error.empty()) {
-		throw std::runtime_error("" + error);
-	}
-	QPDF doc;
-	OpenQpdfFile(doc, input, password);
-
-	const std::string escaped = EscapePdfLiteral(winansi_text);
-	const double len = static_cast<double>(std::max<size_t>(winansi_text.size(), size_t(1)));
-	const double cos45 = 0.70710678, sin45 = 0.70710678; // 45° diagonal
-
-	for (auto &page : PagesOf(doc, input)) {
-		MediaBox b = PageMediaBox(page);
-		double w = b.urx - b.llx;
-		double h = b.ury - b.lly;
-		if (w <= 0) {
-			w = 612;
-		}
-		if (h <= 0) {
-			h = 792;
-		}
-		QPDFObjectHandle resources = EnsurePageResources(page);
-		std::string font_key = AddHelvetica(resources);
-		std::string gs_key = AddAlphaGState(resources, opacity);
-
-		double cx = b.llx + w / 2.0;
-		double cy = b.lly + h / 2.0;
-		// Size the text so it spans most of the page diagonal (Helvetica averages
-		// ~0.5em/char), clamped to a sane range.
-		double diag = std::sqrt(w * w + h * h);
-		double font_size = 1.6 * diag / len;
-		font_size = std::max(12.0, std::min(font_size, 140.0));
-		double text_w = 0.5 * font_size * len;
-		// Center the rotated baseline midpoint on the page center; drop the origin
-		// half a cap-height along the perpendicular for rough vertical centering.
-		double tx = cx - (text_w / 2.0) * cos45 + (font_size * 0.35) * sin45;
-		double ty = cy - (text_w / 2.0) * sin45 - (font_size * 0.35) * cos45;
-
-		std::ostringstream draw;
-		draw << "q\n"
-		     << gs_key << " gs\n"
-		     << "0.5 0.5 0.5 rg\n"
-		     << "0.5 0.5 0.5 RG\n"
-		     << "BT\n"
-		     << font_key << " " << Num(font_size) << " Tf\n"
-		     << Num(cos45) << " " << Num(sin45) << " " << Num(-sin45) << " " << Num(cos45) << " " << Num(tx) << " "
-		     << Num(ty) << " Tm\n"
-		     << "(" << escaped << ") Tj\n"
-		     << "ET\n"
-		     // Text extractors assemble words from glyph geometry and cannot regroup
-		     // glyphs laid along a 45° baseline — the visible diagonal run comes out
-		     // fragmented ('D R AF T'). Emit a small INVISIBLE (render mode 3)
-		     // horizontal copy of the same text so the watermark stays searchable /
-		     // extractable — the same technique OCR text layers use.
-		     << "BT\n"
-		     << font_key << " 8 Tf\n"
-		     << "3 Tr\n"
-		     << "1 0 0 1 " << Num(b.llx + 6) << " " << Num(b.lly + 6) << " Tm\n"
-		     << "(" << escaped << ") Tj\n"
-		     << "ET\n"
-		     << "Q\n";
-		AppendStampOnTop(doc, page, draw.str());
-	}
-
-	QPDFWriter writer(doc, output.c_str());
-	writer.write();
-}
-
-void Bates(const std::string &input, const std::string &output, const std::string &prefix, long long start_number,
-           const std::string &password) {
-	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
-	std::string winansi_prefix;
-	auto error = pdf_winansi::Utf8ToWinAnsi(prefix, "Bates prefix", winansi_prefix);
-	if (!error.empty()) {
-		throw std::runtime_error("" + error);
-	}
-	QPDF doc;
-	OpenQpdfFile(doc, input, password);
-
-	const double font_size = 10.0;
-	const double margin = 36.0; // half-inch from the page edges
-
-	long long number = start_number;
-	for (auto &page : PagesOf(doc, input)) {
-		MediaBox b = PageMediaBox(page);
-
-		unsigned long long magnitude = (number < 0) ? static_cast<unsigned long long>(-(number + 1)) + 1ULL
-		                                            : static_cast<unsigned long long>(number);
-		std::string digits = std::to_string(magnitude);
-		while (digits.size() < 6) {
-			digits = "0" + digits;
-		}
-		std::string winansi_label = winansi_prefix + (number < 0 ? "-" : "") + digits;
-		std::string escaped = EscapePdfLiteral(winansi_label);
-
-		QPDFObjectHandle resources = EnsurePageResources(page);
-		std::string font_key = AddHelvetica(resources);
-
-		double text_w = 0.5 * font_size * static_cast<double>(winansi_label.size());
-		double tx = b.urx - margin - text_w;
-		double ty = b.lly + margin;
-
-		std::ostringstream draw;
-		draw << "q\n"
-		     << "0 0 0 rg\n"
-		     << "BT\n"
-		     << font_key << " " << Num(font_size) << " Tf\n"
-		     << Num(tx) << " " << Num(ty) << " Td\n"
-		     << "(" << escaped << ") Tj\n"
-		     << "ET\n"
-		     << "Q\n";
-		AppendStampOnTop(doc, page, draw.str());
-
-		number++;
-	}
-
-	QPDFWriter writer(doc, output.c_str());
-	writer.write();
-}
-
-//===--------------------------------------------------------------------===//
-// pdf_sign — create an adbe.pkcs7.detached CMS signature. See qpdf_ops.hpp for
-// the contract. Strategy: qpdf writes the AcroForm /Sig field with a /ByteRange
-// and a fixed-width /Contents hex placeholder (all-NUL bytes → qpdf serializes a
-// hex string `<0000...>`) to a memory buffer, deterministically (static /ID, no
-// object streams, streams preserved) so the placeholder appears verbatim. We
-// then locate the placeholder, patch /ByteRange in place, CMS_sign the two spans,
-// and hex-fill the DER into the /Contents hole.
-//===--------------------------------------------------------------------===//
-
-// Fixed /Contents hex budget: 8192 DER bytes → 16384 hex chars. A self-signed
-// RSA-2048 detached CMS blob is ~1.5-2 KB, so this leaves generous headroom.
-static const size_t kSignContentsBytes = 8192;
-
-// pem_password_cb: hands the (possibly empty) key password to OpenSSL's PEM
-// reader. An empty password on an encrypted key surfaces as a decrypt failure,
-// which the caller reports as a wrong-password error.
-static int SignPemPasswordCb(char *buf, int size, int /*rwflag*/, void *user) {
-	const std::string *pw = static_cast<const std::string *>(user);
-	if (!pw) {
-		return 0;
-	}
-	int len = static_cast<int>(pw->size());
-	if (len > size) {
-		len = size;
-	}
-	if (len > 0) {
-		std::memcpy(buf, pw->data(), static_cast<size_t>(len));
-	}
-	return len;
-}
-
-static std::string ReadWholeFile(const std::string &path) {
-	std::ifstream f(path, std::ios::binary);
-	if (!f) {
-		throw std::runtime_error("could not read '" + path + "'");
-	}
-	std::ostringstream ss;
-	ss << f.rdbuf();
-	return ss.str();
-}
-
-// CMS_sign the message with a PEM cert + PEM (optionally encrypted) key. Returns
-// the detached SignedData as DER bytes. Throws on any load / sign failure.
-static std::string CmsSignDetached(const std::string &message, const std::string &cert_pem, const std::string &key_pem,
-                                   const std::string &key_password) {
-	std::unique_ptr<BIO, decltype(&BIO_free)> cert_bio(
-	    BIO_new_mem_buf(cert_pem.data(), static_cast<int>(cert_pem.size())), BIO_free);
-	if (!cert_bio) {
-		throw std::runtime_error("out of memory reading certificate");
-	}
-	std::unique_ptr<X509, decltype(&X509_free)> cert(PEM_read_bio_X509(cert_bio.get(), nullptr, nullptr, nullptr),
-	                                                 X509_free);
-	if (!cert) {
-		ERR_clear_error();
-		throw std::runtime_error("could not parse certificate PEM (expected an X.509 certificate)");
-	}
-
-	std::unique_ptr<BIO, decltype(&BIO_free)> key_bio(BIO_new_mem_buf(key_pem.data(), static_cast<int>(key_pem.size())),
-	                                                  BIO_free);
-	if (!key_bio) {
-		throw std::runtime_error("out of memory reading private key");
-	}
-	std::string pw_copy = key_password;
-	std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(
-	    PEM_read_bio_PrivateKey(key_bio.get(), nullptr, SignPemPasswordCb, &pw_copy), EVP_PKEY_free);
-	if (!key) {
-		ERR_clear_error();
-		throw std::runtime_error("could not read private key (wrong key_password, or unsupported PEM)");
-	}
-
-	std::unique_ptr<BIO, decltype(&BIO_free)> data_bio(
-	    BIO_new_mem_buf(message.data(), static_cast<int>(message.size())), BIO_free);
-	if (!data_bio) {
-		throw std::runtime_error("out of memory building signed message");
-	}
-
-	// CMS_DETACHED: eContent absent (the /Contents blob signs external bytes).
-	// CMS_BINARY: PDF bytes are raw, not S/MIME canonical text.
-	// CMS_NOSMIMECAP: omit S/MIME capabilities to keep the blob compact.
-	unsigned flags = CMS_DETACHED | CMS_BINARY | CMS_NOSMIMECAP;
-	std::unique_ptr<CMS_ContentInfo, decltype(&CMS_ContentInfo_free)> cms(
-	    CMS_sign(cert.get(), key.get(), nullptr, data_bio.get(), flags), CMS_ContentInfo_free);
-	if (!cms) {
-		ERR_clear_error();
-		throw std::runtime_error("CMS signing failed");
-	}
-
-	int der_len = i2d_CMS_ContentInfo(cms.get(), nullptr);
-	if (der_len <= 0) {
-		ERR_clear_error();
-		throw std::runtime_error("CMS DER encoding failed");
-	}
-	std::string der(static_cast<size_t>(der_len), '\0');
-	unsigned char *out_ptr = reinterpret_cast<unsigned char *>(&der[0]);
-	if (i2d_CMS_ContentInfo(cms.get(), &out_ptr) != der_len) {
-		ERR_clear_error();
-		throw std::runtime_error("CMS DER encoding failed");
-	}
-	return der;
-}
-
-void SignDetached(const std::string &input, const std::string &output, const std::string &cert_path,
-                  const std::string &key_path, const std::string &key_password, const std::string &reason,
-                  const std::string &location, const std::string &signer_name, const std::string &field_name,
-                  const std::string &password) {
-	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
-
-	// Load the signing material up front so bad cert/key paths fail before we
-	// touch the PDF.
-	std::string cert_pem = ReadWholeFile(cert_path);
-	std::string key_pem = ReadWholeFile(key_path);
-
-	QPDF doc;
-	OpenQpdfFile(doc, input, password);
-
-	QPDFAcroFormDocumentHelper existing_forms(doc);
-	if (existing_forms.hasAcroForm()) {
-		for (auto &field : existing_forms.getFormFields()) {
-			if (field.getFieldType() == "/Sig" && field.getValue().isDictionary()) {
-				throw std::runtime_error(
-				    "pdf_sign: signing an already-signed PDF requires incremental writing, which is not supported");
-			}
-		}
-	}
-
-	// Build the signature value dictionary with wide placeholders.
-	auto sig_dict = QPDFObjectHandle::newDictionary();
-	sig_dict.replaceKey("/Type", QPDFObjectHandle::newName("/Sig"));
-	sig_dict.replaceKey("/Filter", QPDFObjectHandle::newName("/Adobe.PPKLite"));
-	sig_dict.replaceKey("/SubFilter", QPDFObjectHandle::newName("/adbe.pkcs7.detached"));
-	// /ByteRange placeholder: three 10-digit sentinels (supports files < 10 GB);
-	// patched in place after the deterministic write.
-	sig_dict.replaceKey("/ByteRange",
-	                    QPDFObjectHandle::newArray(std::vector<QPDFObjectHandle> {
-	                        QPDFObjectHandle::newInteger(0), QPDFObjectHandle::newInteger(9999999999LL),
-	                        QPDFObjectHandle::newInteger(9999999999LL), QPDFObjectHandle::newInteger(9999999999LL)}));
-	// All-NUL string → qpdf writes a hex string `<0000...>` of exactly
-	// 2*kSignContentsBytes digits, which becomes the signature hole.
-	sig_dict.replaceKey("/Contents", QPDFObjectHandle::newString(std::string(kSignContentsBytes, '\0')));
-	// Signing time /M (current UTC), plus optional metadata.
-	{
-		std::time_t now = std::time(nullptr);
-		std::tm tm_utc {};
-#if defined(_WIN32)
-		gmtime_s(&tm_utc, &now);
-#else
-		gmtime_r(&now, &tm_utc);
-#endif
-		char m_buf[32];
-		std::strftime(m_buf, sizeof(m_buf), "D:%Y%m%d%H%M%S+00'00'", &tm_utc);
-		sig_dict.replaceKey("/M", QPDFObjectHandle::newString(std::string(m_buf)));
-	}
-	if (!signer_name.empty()) {
-		sig_dict.replaceKey("/Name", QPDFObjectHandle::newUnicodeString(signer_name));
-	}
-	if (!reason.empty()) {
-		sig_dict.replaceKey("/Reason", QPDFObjectHandle::newUnicodeString(reason));
-	}
-	if (!location.empty()) {
-		sig_dict.replaceKey("/Location", QPDFObjectHandle::newUnicodeString(location));
-	}
-	auto sig_obj = doc.makeIndirectObject(sig_dict);
-
-	// Merged signature field / widget annotation on page 1 (invisible: zero Rect).
-	auto pages = PagesOf(doc, input);
-	auto page0 = pages[0].getObjectHandle();
-	auto widget = QPDFObjectHandle::newDictionary();
-	widget.replaceKey("/Type", QPDFObjectHandle::newName("/Annot"));
-	widget.replaceKey("/Subtype", QPDFObjectHandle::newName("/Widget"));
-	widget.replaceKey("/FT", QPDFObjectHandle::newName("/Sig"));
-	widget.replaceKey("/T", QPDFObjectHandle::newUnicodeString(field_name));
-	widget.replaceKey("/V", sig_obj);
-	widget.replaceKey("/P", page0);
-	widget.replaceKey("/F", QPDFObjectHandle::newInteger(132)); // Print | Locked
-	widget.replaceKey("/Rect", QPDFObjectHandle::newArray(std::vector<QPDFObjectHandle> {
-	                               QPDFObjectHandle::newInteger(0), QPDFObjectHandle::newInteger(0),
-	                               QPDFObjectHandle::newInteger(0), QPDFObjectHandle::newInteger(0)}));
-	auto widget_obj = doc.makeIndirectObject(widget);
-
-	// Attach the widget to page 1's /Annots.
-	auto annots = page0.getKey("/Annots");
-	if (!annots.isArray()) {
-		annots = QPDFObjectHandle::newArray();
-	}
-	annots.appendItem(widget_obj);
-	page0.replaceKey("/Annots", annots);
-
-	// Register the field in the document AcroForm (create it if absent).
-	auto root = doc.getRoot();
-	auto acroform = root.getKey("/AcroForm");
-	if (!acroform.isDictionary()) {
-		acroform = doc.makeIndirectObject(QPDFObjectHandle::newDictionary());
-		root.replaceKey("/AcroForm", acroform);
-	}
-	auto fields = acroform.getKey("/Fields");
-	if (!fields.isArray()) {
-		fields = QPDFObjectHandle::newArray();
-	}
-	fields.appendItem(widget_obj);
-	acroform.replaceKey("/Fields", fields);
-	// SigFlags: bit1 SignaturesExist, bit2 AppendOnly.
-	acroform.replaceKey("/SigFlags", QPDFObjectHandle::newInteger(3));
-
-	// Deterministic write to memory: static /ID, no object streams (so the /Sig
-	// dict is a plain visible object), streams preserved (predictable bytes), no
-	// encryption (encrypting the /Contents string would break the placeholder).
-	QPDFWriter writer(doc);
-	writer.setOutputMemory();
-	writer.setStaticID(true);
-	writer.setObjectStreamMode(qpdf_o_disable);
-	writer.setStreamDataMode(qpdf_s_preserve);
-	writer.setPreserveEncryption(false);
-	writer.write();
-	auto buffer = writer.getBufferSharedPointer();
-	std::string bytes(reinterpret_cast<const char *>(buffer->getBuffer()), buffer->getSize());
-
-	// Locate the /Contents hex hole via its long zero run (unique in the file).
-	const std::string zero_run = "<" + std::string(256, '0');
-	size_t c_lt = bytes.find(zero_run);
-	if (c_lt == std::string::npos) {
-		throw std::runtime_error("could not locate /Contents placeholder in written PDF");
-	}
-	size_t c_gt = bytes.find('>', c_lt);
-	if (c_gt == std::string::npos) {
-		throw std::runtime_error("malformed /Contents placeholder in written PDF");
-	}
-	// Hole capacity in hex digits (between '<' and '>').
-	size_t hole_hex = c_gt - c_lt - 1;
-
-	// Locate and patch /ByteRange in place. The array occupies [lb, rb].
-	size_t br_key = bytes.find("/ByteRange");
-	if (br_key == std::string::npos) {
-		throw std::runtime_error("could not locate /ByteRange in written PDF");
-	}
-	size_t lb = bytes.find('[', br_key);
-	size_t rb = (lb == std::string::npos) ? std::string::npos : bytes.find(']', lb);
-	if (lb == std::string::npos || rb == std::string::npos) {
-		throw std::runtime_error("malformed /ByteRange array in written PDF");
-	}
-
-	// ByteRange = [0, len_before_hole, offset_after_hole, len_after_hole]. The
-	// hole is the /Contents string including its `<` and `>` delimiters.
-	const int64_t total = static_cast<int64_t>(bytes.size());
-	const int64_t b0 = 0;
-	const int64_t b1 = static_cast<int64_t>(c_lt);     // bytes [0, c_lt)
-	const int64_t b2 = static_cast<int64_t>(c_gt) + 1; // first byte after '>'
-	const int64_t b3 = total - b2;                     // bytes [b2, total)
-	std::string br_body = "[0 " + std::to_string(b1) + " " + std::to_string(b2) + " " + std::to_string(b3);
-	const size_t span_width = rb - lb + 1; // includes '[' and ']'
-	if (br_body.size() + 1 > span_width) { // +1 for the closing ']'
-		throw std::runtime_error("ByteRange placeholder too small for computed offsets");
-	}
-	std::string br_final = br_body + std::string(span_width - br_body.size() - 1, ' ') + "]";
-	bytes.replace(lb, span_width, br_final);
-
-	// Build the signed message from the (now patched) spans and CMS-sign it.
-	std::string message;
-	message.reserve(static_cast<size_t>(b1 + b3));
-	message.append(bytes.data() + b0, static_cast<size_t>(b1));
-	message.append(bytes.data() + b2, static_cast<size_t>(b3));
-	std::string der = CmsSignDetached(message, cert_pem, key_pem, key_password);
-
-	// Hex-encode the DER (uppercase) into the /Contents hole; zero-pad the rest.
-	if (der.size() * 2 > hole_hex) {
-		throw std::runtime_error("signature (" + std::to_string(der.size()) +
-		                         " bytes) exceeds the /Contents placeholder capacity (" + std::to_string(hole_hex / 2) +
-		                         " bytes)");
-	}
-	static const char kHex[] = "0123456789ABCDEF";
-	std::string filled(hole_hex, '0');
-	for (size_t i = 0; i < der.size(); i++) {
-		unsigned char byte = static_cast<unsigned char>(der[i]);
-		filled[2 * i] = kHex[(byte >> 4) & 0xF];
-		filled[2 * i + 1] = kHex[byte & 0xF];
-	}
-	bytes.replace(c_lt + 1, hole_hex, filled);
-
-	// Do not report success for a malformed or unverified signature.
-	auto signatures = ReadSignatures(bytes, "");
-	bool verified = false;
-	for (const auto &signature : signatures) {
-		if (signature.field_name == field_name && signature.covers_whole_file && signature.has_verified &&
-		    signature.verified) {
-			verified = true;
-			break;
-		}
-	}
-	if (!verified)
-		throw std::runtime_error("generated signature failed verification");
-
-	// Write the final signed bytes to the output path.
-	std::ofstream out(output, std::ios::binary | std::ios::trunc);
-	if (!out) {
-		throw std::runtime_error("could not open output '" + output + "' for writing");
-	}
-	out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-	if (!out) {
-		throw std::runtime_error("failed writing signed PDF to '" + output + "'");
-	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -1682,15 +962,12 @@ void Repair(const std::string &input, const std::string &output, const std::stri
 	QPDF doc;
 	OpenQpdfFile(doc, input, password);
 	PagesOf(doc, input);
-	// Resolve dangling indirect refs (PDF-spec: treat as null) and rewrite with
-	// content-stream normalization + stream recompression. This is the portable
-	// "qpdf --check --normalize-content=y --compress-streams=y" repair path,
-	// not a full binary-level reconstruct.
+	// qpdf has rebuilt a damaged table of objects while it opened the file. References to objects that do not exist
+	// become null, and everything is written anew. The content of the pages stays as it is: rewriting its tokens can
+	// change content that viewers still understand.
 	doc.fixDanglingReferences(/*force=*/true);
 	QPDFWriter writer(doc, output.c_str());
-	writer.setContentNormalization(true);
-	writer.setCompressStreams(true);
-	writer.setRecompressFlate(true);
+	writer.setNewlineBeforeEndstream(true);
 	writer.setPreserveEncryption(false);
 	writer.write();
 }

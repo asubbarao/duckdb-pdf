@@ -13,7 +13,7 @@ namespace pdf {
 // pdf_objects(kind := 'signatures') -> one row per filled AcroForm /Sig field.
 //
 // The qpdf signature-dictionary walk, ByteRange coverage, and OpenSSL CMS
-// verification all live in qpdf_ops.cpp (the C++17 qpdf/openssl TU). This file
+// verification all live in qpdf_signatures.cpp. This file
 // only resolves the file glob, parses the raw /M date into a TIMESTAMP, and
 // shapes the plain SignatureInfo structs into rows.
 //===--------------------------------------------------------------------===//
@@ -143,7 +143,7 @@ static void PdfSignaturesScan(ClientContext &context, TableFunctionInput &data_p
 //
 // Creates an adbe.pkcs7.detached CMS signature over the whole file. The qpdf
 // field construction, deterministic write, ByteRange patch, and OpenSSL CMS_sign
-// all live in qpdf_ops.cpp (the C++17 qpdf/openssl TU). This file only validates
+// all live in qpdf_signatures.cpp. This file only validates
 // paths, resolves the named parameters, and shapes the single result row. The
 // signed output verifies through pdf_objects(kind := 'signatures') with covers_whole_file = true and
 // verified = true.

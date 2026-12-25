@@ -20,6 +20,9 @@ void OpenQpdfFile(QPDF &doc, const std::string &path, const std::string &passwor
 // The pages of the document at `path`, of which there is at least one: else DocumentError.
 std::vector<QPDFPageObjectHelper> PagesOf(QPDF &doc, const std::string &path);
 
+// Writes the document, with streams, object streams and encryption as in the source.
+void WriteDocument(QPDF &doc, const std::string &output);
+
 // Escapes a byte string for use inside a PDF literal string `( ... )`.
 std::string EscapePdfLiteral(const std::string &s);
 

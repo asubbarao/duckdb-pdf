@@ -86,6 +86,7 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 	}
 	if (std::none_of(pages.begin(), pages.end(), [](const RebuiltPage &p) { return p.redacted; })) {
 		QPDFWriter writer(doc, output.c_str());
+		writer.setNewlineBeforeEndstream(true);
 		writer.write();
 		return failures;
 	}
@@ -169,6 +170,7 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 		clean_pages.addPage(page, false);
 	}
 	QPDFWriter writer(clean, output.c_str());
+	writer.setNewlineBeforeEndstream(true);
 	writer.write();
 	return failures;
 }

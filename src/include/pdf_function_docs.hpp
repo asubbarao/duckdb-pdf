@@ -82,7 +82,8 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "SELECT * FROM pdf_split('document.pdf', 'parts', mode := 'blank');"},
     {"pdf_stamp", "input,output,options",
      "Stamp a local PDF. STRUCT mode watermark requires text, optional opacity defaults to 0.30; mode bates requires "
-     "prefix and start. password opens an encrypted input, and the output stays encrypted. Output is atomically "
+     "prefix and start. Text prints Latin, Greek and Cyrillic letters, upright on the page as it is shown. password "
+     "opens an encrypted input, and the output stays encrypted. Output is atomically "
      "published.",
      "SELECT pdf_stamp('document.pdf', 'marked.pdf', {mode: 'watermark', text: 'DRAFT'});"},
     {"pdf_fill_form", "input,output,fields,options",
@@ -90,7 +91,7 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "every viewer shows them. Check boxes take true, false or a state name; radio groups and choices take one of "
      "their values; NULL clears a field. An unknown name or value raises an error that lists the valid ones. Optional "
      "STRUCT: flatten (default false) turns the fields into page content, password opens an encrypted input. Values "
-     "print in WinAnsiEncoding (cp1252). List the fields with pdf_objects kind form_fields.",
+     "print Latin, Greek and Cyrillic letters. List the fields with pdf_objects kind form_fields.",
      "SELECT pdf_fill_form('form.pdf', 'filled.pdf', {name: 'Ada', subscribe: true});"},
     {"pdf_rewrite", "input,output,options",
      "Rewrite a local PDF. STRUCT mode is compress, repair, encrypt or decrypt. Encrypt/decrypt require password; "
@@ -106,12 +107,13 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "SELECT * FROM pdf_redact_lateral('document.pdf', 'redacted.pdf', [{page: 1, x: 0.0, y: 0.0, w: 100.0, h: "
      "30.0}]);"},
     {"pdf_sign", "input,output,certificate,key",
-     "Sign using a PEM certificate and key. Existing signatures are rejected: incremental signing is unsupported. "
+     "Sign using a PEM certificate and key. An empty signature field called field_name is signed visibly; without one "
+     "the signature is invisible. Existing signatures are rejected: incremental signing is unsupported. "
      "Inspect with pdf_objects kind signatures.",
      "SELECT * FROM pdf_sign('document.pdf', 'signed.pdf', 'cert.pem', 'key.pem');"},
     {"write_pdf", "content,output_path",
      "Write text to PDF using the in-process writer. Omit output_path to create a temporary PDF and return its path. "
-     "Text prints in Helvetica with WinAnsiEncoding (cp1252); a character outside it raises an error.",
+     "Text prints in Helvetica with Latin, Greek and Cyrillic letters; any other character raises an error.",
      "SELECT write_pdf('Hello', 'hello.pdf');"},
     {"to_pdf", "input_path,output_path",
      "Convert a local Office document. macOS tries the matching Microsoft app, then its Apple equivalent, then "
