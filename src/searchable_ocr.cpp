@@ -59,6 +59,7 @@ static pdf_ocr::PdfResult RenderOcrLayer(poppler::page *page, const PdfOptions &
 		                                    image.height(), image.bytes_per_row(), PopplerFormatToOcr(image.format()),
 		                                    base, opt);
 	} catch (const std::exception &e) {
+		pdf_interrupt::Check(); // a cancelled query looks like a failure
 		throw IOException("pdf_ocr: %s", string(e.what()));
 	}
 }

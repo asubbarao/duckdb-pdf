@@ -317,6 +317,7 @@ static pdf_ocr::TextResult OcrBitmapText(const poppler::image &img, const pdf_oc
 		return pdf_ocr::RecognizeText(reinterpret_cast<const unsigned char *>(img.const_data()), img.width(),
 		                              img.height(), img.bytes_per_row(), PopplerFormatToOcr(img.format()), opt);
 	} catch (const std::exception &e) {
+		pdf_interrupt::Check(); // a cancelled query looks like a failure
 		throw IOException("%s", string(e.what()));
 	}
 }
@@ -329,6 +330,7 @@ static pdf_ocr::WordsResult OcrBitmapWords(const poppler::image &img, const pdf_
 		return pdf_ocr::RecognizeWords(reinterpret_cast<const unsigned char *>(img.const_data()), img.width(),
 		                               img.height(), img.bytes_per_row(), PopplerFormatToOcr(img.format()), opt);
 	} catch (const std::exception &e) {
+		pdf_interrupt::Check(); // a cancelled query looks like a failure
 		throw IOException("%s", string(e.what()));
 	}
 }
