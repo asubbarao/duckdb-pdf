@@ -75,7 +75,138 @@ for i, title in enumerate(["Introduction", "Methods", "Results", "Discussion"]):
 # turned and cropped page.
 form = grid(XS, YS) + cells(XS, YS, ROWS)
 
-PAGES = [page1, page2, page3, page4, page5, "q 0 1 -1 0 760 100 cm /X1 Do Q\n"]
+page6 = "q 0 1 -1 0 760 100 cm /X1 Do Q\n"
+
+
+def upright_heading(x, y, value):
+    return f"BT /F1 10 Tf 0 1 -1 0 {x} {y} Tm ({value}) Tj ET\n"
+
+
+# 7: a whole table set sideways, bottom to top, below upright text.
+page7 = text(72, 740, "The next table is set sideways.")
+page7 += "q 0 1 -1 0 760 100 cm\n" + form + "Q\n"
+
+# 8: a table inside a cell of another table.
+page8 = grid([72, 172, 432], [700, 660, 520]) + text(76, 676, "Term") + text(176, 676, "Whole life")
+page8 += text(76, 640, "Benefit") + text(176, 640, "Paid at death, more by age:")
+page8 += grid([200, 280, 360], [620, 600, 580, 560]) + cells(
+    [200, 280], [620, 600, 580], [["Age", "Extra"], ["18-75", "1%"], ["76-80", "2%"]]
+)
+page8 += text(176, 536, "No other benefit.")
+
+# 9: the rules leave out the labels to the left, and the column names stand upright.
+page9 = grid([172, 212, 252], [700, 640, 620, 600, 580])
+page9 += upright_heading(196, 646, "Total") + upright_heading(236, 646, "Jim Hines")
+for i, (town, total, votes) in enumerate([("Alcona", "439", "47"), ("Curtis", "349", "25"), ("Hawes", "293", "27")]):
+    page9 += text(100, 626 - 20 * i, town) + text(180, 626 - 20 * i, total) + text(220, 626 - 20 * i, votes)
+
+# 10: a form to fill in; a list with a rule under each entry; one row between rules.
+page10 = grid([72, 172, 252, 332], [740, 720, 700, 680, 660]) + cells(
+    [72, 172, 252], [740, 720, 700, 680], [["", "Mitosis", "Meiosis"], ["Copies"], ["Divisions"], ["Purpose"]]
+)
+page10 += grid([72, 332], [600, 580, 560, 540]) + cells([72], [600, 580, 560], [["Areas"], ["Reuse"], ["Energy"]])
+page10 += line(72, 480, 332, 480) + line(72, 464, 332, 464) + line(72, 448, 332, 448)
+for x, (name, value) in zip([80, 150, 220, 290], [("ARC", "0.06"), ("MMLU", "0.15"), ("GSM", "0.70"), ("QA", "N/A")]):
+    page10 += text(x, 468, name, 8) + text(x, 452, value, 8)
+
+# 11: a running head far above the table, a numbered caption with its unit, a rule made of
+# dashes, and names so close together that they read like one sentence.
+page11 = text(72, 750, "ANNUAL REPORT") + text(500, 750, "2024")
+page11 += text(72, 700, "Table 5: Outlay") + text(480, 700, "in 000")
+page11 += text(72, 686, "Saccharometer") + text(142, 686, "Water") + text(172, 686, "Glucose") + text(212, 686, "Yeast")
+page11 += text(72, 672, "-----------") + text(142, 672, "----") + text(172, 672, "------") + text(212, 672, "-----")
+for i, row in enumerate([("1", "24", "0", "4"), ("2", "12", "8", "4"), ("3", "4", "9", "7")]):
+    page11 += "".join(text(x, 658 - 14 * i, value) for x, value in zip([72, 142, 172, 212], row))
+
+# 12: titles and page numbers without dots, and the grid lines of a chart: no tables.
+page12 = ""
+for i, (title, number) in enumerate(
+    [("Introduction", 1), ("Methods", 4), ("Results", 9), ("Discussion", 15), ("Notes", 21), ("Index", 30)]
+):
+    page12 += text(72, 740 - 14 * i, title) + text(400, 740 - 14 * i, str(number))
+page12 += grid([72, 132, 192, 252, 312], [500, 480, 460, 440, 420])
+page12 += text(80, 486, "60") + text(200, 486, "46") + text(140, 466, "30") + text(260, 466, "17") + text(80, 446, "20")
+
+# 13: a balance sheet: indented labels, currency signs in a column of their own, negative
+# numbers in brackets, a wrapped label beside filled rows, and a rule above the total.
+page13 = text(260, 716, "2024") + text(350, 716, "2023")
+for i, (indent, label, a, b) in enumerate(
+    [
+        (0, "Assets", "", ""),
+        (12, "Cash", "1,204", "980"),
+        (12, "Receivables, net", "(310)", "(295)"),
+        (12, "Inventories", "2,113", "1,870"),
+        (0, "Total assets", "3,007", "2,555"),
+    ]
+):
+    y = 700 - 14 * i
+    page13 += text(72 + indent, y, label)
+    if a:
+        page13 += text(250, y, "$") + text(340, y, "$") if i in (1, 4) else ""
+        page13 += text(300 - 5 * len(a), y, a) + text(390 - 5 * len(b), y, b)
+page13 += line(250, 655, 302, 655) + line(340, 655, 392, 655)
+
+# 14: every second row is shaded, no rule parts the rows, and labels wrap.
+page14 = grid([72, 112, 252, 332], [700, 680, 580])
+page14 += cells([72, 112, 252], [700], [["No.", "Name", "Observers"]])
+for y, number, name, more, count in [
+    (666, "1", "Union of Youth", "Federations", "17,266"),
+    (638, "2", "Women for Peace", "and Development", "9,835"),
+    (610, "3", "Our Friends", "", "27"),
+]:
+    page14 += text(76, y, number) + text(116, y, name) + text(116, y - 12, more) + text(256, y, count)
+
+# 15: the notes under a table are not a table.
+page15 = ""
+for i, (mark, note) in enumerate([("(1)", "Provisional."), ("(:)", "Not available."), ("Source:", "Eurostat.")]):
+    page15 += text(72, 600 - 14 * i, mark) + text(130, 600 - 14 * i, note)
+
+# 16: numbered labels and a value with a dash in front do not make a list.
+page16 = ""
+for i, (label, a, b, c) in enumerate(
+    [
+        ("Department", "Revenue", "Capital", "Total"),
+        ("1. Agriculture", "22,260", "48", "22,309"),
+        ("2. Research", "3,715", "\\261 38", "3,677"),
+        ("3. Animals", "2,154", "19", "2,174"),
+        ("4. Energy", "1,483", "3,427", "4,910"),
+    ]
+):
+    y = 700 - 14 * i
+    page16 += text(72, y, label) + text(200, y, a) + text(290, y, b) + text(380, y, c)
+
+# 17: two lists side by side.
+page17 = ""
+for i, (a, b) in enumerate(
+    [("Bring water", "Close doors"), ("Wear boots", "Turn off lights"), ("Take maps", "Lock up")]
+):
+    page17 += text(72, 700 - 14 * i, f"{i + 1}. {a}") + text(300, 700 - 14 * i, f"{i + 4}. {b}")
+
+# 18: a contents page with numbered headings.
+page18 = ""
+for i, (heading, number) in enumerate([("Purpose", "2"), ("Method", "5"), ("Results", "11"), ("Summary", "19")]):
+    page18 += text(72, 700 - 14 * i, f"{i + 1}. {heading}") + text(400, 700 - 14 * i, number)
+
+PAGES = [
+    page1,
+    page2,
+    page3,
+    page4,
+    page5,
+    page6,
+    page7,
+    page8,
+    page9,
+    page10,
+    page11,
+    page12,
+    page13,
+    page14,
+    page15,
+    page16,
+    page17,
+    page18,
+]
 
 
 def make_pdf() -> None:

@@ -33,6 +33,9 @@ struct LayoutWord {
 	// Whether the page draws a space character right before or after the word.
 	bool space_drawn_before = false;
 	bool space_drawn_after = false;
+	// As in pdf_page::Word.
+	bool right_to_left = false;
+	int turned_run = -1;
 	// The box of a whole table instead of a word. It has no part in finding the columns,
 	// and is a line of its own whatever stands beside it.
 	bool is_table = false;
@@ -105,6 +108,17 @@ std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, dou
 std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<int32_t> &bands,
                                    const std::vector<std::pair<double, double>> &gutters = {},
                                    std::vector<bool> *spanning_lines = nullptr);
+
+// How many words a box of text counts for. Chinese, Japanese and Thai put no space between
+// words, so a whole line can be one box; a word there is about two letters long.
+size_t LayoutWordsIn(const string &text);
+
+// Puts a line sorted from left to right into the order it is read, if it has text that runs to
+// the left; false for all other lines.
+bool LayoutTurnLine(const std::vector<LayoutWord> &words, std::vector<size_t> &line);
+
+// Whether two lines of one paragraph are joined with a space, which these scripts are not.
+bool LayoutLinesNeedSpace(const string &line_end, const string &next);
 
 // Byte length of a hyphen at the end of a line that goes on in the next one, or 0.
 size_t TrailingLineHyphenBytes(const string &line);

@@ -1,0 +1,82 @@
+# name: test/sql/read_pdf_scripts.test
+# description: text that is not written like English: right to left, vertical, without spaces
+# group: [sql]
+
+# fixtures: test/data/gen_scripts.py
+
+require pdf
+
+# Hebrew is drawn from the left but read from the right; numbers and Latin words in it are not
+query I
+SELECT text FROM read_pdf('test/data/right_to_left.pdf', grain := 'line') WHERE page = 1 ORDER BY line;
+----
+שלום
+יש לשלם 1,284.50 (שקלים) עד 31 במרץ 2025
+חברת Example Systems בשורה הראשונה
+שלום
+
+# the shapes of Arabic letters become the letters
+query I
+SELECT text FROM read_pdf('test/data/right_to_left.pdf', grain := 'line') WHERE page = 2 ORDER BY line;
+----
+سلام
+السعر ١٢.٥
+
+# words come in the order they are read
+query I
+SELECT string_agg(word, '|') FROM read_pdf_words('test/data/right_to_left.pdf') WHERE page = 1 AND line = 2;
+----
+יש|לשלם|1,284.50|(שקלים)|עד|31|במרץ|2025
+
+query I
+SELECT string_agg(text, '|' ORDER BY element_idx) LIKE '%חברת Example Systems בשורה הראשונה%'
+FROM read_pdf_elements('test/data/right_to_left.pdf') WHERE page_number = 1;
+----
+true
+
+query I
+SELECT cells FROM read_pdf('test/data/right_to_left.pdf', grain := 'table') WHERE page = 3 ORDER BY row_index;
+----
+[סך מחיר, שם מוצר]
+[20.00, עט כחול]
+[35.50, מחברת קטנה]
+
+# encodings that the file names without defining them, and glyph numbers of Adobe-Japan1
+query I
+SELECT text FROM read_pdf('test/data/cjk_encodings.pdf', auto_ocr := false, grain := 'line') WHERE page = 1 ORDER BY line;
+----
+日本語 ﾃｽﾄ ABC
+中文简体
+中文繁體
+한국어 문장
+人権宣言
+ぁあぃ
+
+# vertical lines, from the right one to the left one
+query I
+SELECT text FROM read_pdf('test/data/cjk_encodings.pdf', auto_ocr := false, grain := 'line') WHERE page = 2 ORDER BY line;
+----
+縦書きの文章です。
+右から左へ進む。
+
+# lines of one paragraph join without a space
+query I
+SELECT text FROM read_pdf_elements('test/data/cjk_encodings.pdf', auto_ocr := false) WHERE page_number = 2;
+----
+縦書きの文章です。右から左へ進む。
+
+# Chromium's fonts of shapes, whose letters are upside down in them: level lines, and letters
+# one below another
+query II
+SELECT page, text FROM read_pdf('test/data/type3_flipped.pdf', grain := 'line') ORDER BY ALL;
+----
+1	世界人権宣言
+1	言宣権人界世
+2	世界人権宣言
+2	言宣権人
+
+query III
+SELECT word, font_size, round(y1 - y0) FROM read_pdf_words('test/data/type3_flipped.pdf') WHERE page = 1;
+----
+世界人権宣言	12.0	12.0
+言宣権人界世	12.0	12.0

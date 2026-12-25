@@ -53,6 +53,10 @@ bool HasLetterOrDigit(const string &text) {
 	return std::any_of(text.begin(), text.end(), [](unsigned char c) { return isalnum(c) || c >= 0x80; });
 }
 
+bool HasLetter(const string &text) {
+	return std::any_of(text.begin(), text.end(), [](unsigned char c) { return isalpha(c) || c >= 0x80; });
+}
+
 bool StartsLowerCase(const string &text) {
 	utf8proc_int32_t first = 0;
 	utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data()), UnsafeNumericCast<int64_t>(text.size()),
@@ -81,7 +85,8 @@ std::vector<Span> JoinLines(LineIterator line, LineIterator end) {
 	for (; line != end; ++line) {
 		for (size_t i = 0; i < line->words.size(); i++) {
 			auto &word = line->words[i];
-			bool space_before = i == 0 ? !words.empty() : word.space_before;
+			bool space_before =
+			    i == 0 ? !words.empty() && LayoutLinesNeedSpace(words.back().text, word.text) : word.space_before;
 			if (i == 0 && !words.empty() && BreaksInsideWord(words.back().text)) {
 				space_before = false;
 			} else if (i == 0 && !words.empty() && HyphenDividesWord(words.back().text, word.text)) {
@@ -129,7 +134,9 @@ string StyledText(std::vector<Span> words) {
 	string out;
 	for (auto &span : spans) {
 		string mark;
-		if (span.style.monospaced) {
+		if (span.style.monospaced && spans.size() == 1 && !HasLetter(span.text)) {
+			mark = ""; // a page number
+		} else if (span.style.monospaced) {
 			mark = span.text.find('`') == string::npos ? "`" : "";
 		} else if (span.style.bold || span.style.italic) {
 			mark = span.style.bold && span.style.italic ? "***" : span.style.bold ? "**" : "*";
@@ -143,8 +150,63 @@ string StyledText(std::vector<Span> words) {
 // Blocks
 //===--------------------------------------------------------------------===//
 
+// The number of a page, "12" or "iv"; 0 for any other text.
+int64_t PageNumber(const string &text) {
+	if (text.empty() || text.size() > 6) {
+		return 0;
+	}
+	if (text.find_first_not_of("0123456789") == string::npos) {
+		return std::stoll(text);
+	}
+	static const string numerals = "ivxlc";
+	static const int64_t values[] = {1, 5, 10, 50, 100};
+	int64_t number = 0, previous = 0;
+	for (auto c = text.rbegin(); c != text.rend(); ++c) {
+		const auto at = numerals.find(*c);
+		if (at == string::npos) {
+			return 0;
+		}
+		number += values[at] < previous ? -values[at] : values[at];
+		previous = MaxValue(previous, values[at]);
+	}
+	return number;
+}
+
+// Titles with page numbers that go up from the first row to the last. A table would make
+// its first entry the heading of the others.
+bool IsTableOfContents(const std::vector<std::vector<string>> &cells) {
+	size_t numbered = 0, steps = 0;
+	int64_t previous = 0;
+	bool roman = true; // the pages before the first chapter often count on their own
+	for (auto &row : cells) {
+		if (row.size() != 2 || !HasLetterOrDigit(row[0])) {
+			return false;
+		}
+		if (row[1].empty()) {
+			continue;
+		}
+		const auto number = PageNumber(row[1]);
+		const bool is_roman = !isdigit(static_cast<unsigned char>(row[1][0]));
+		if (number <= 0 || (is_roman && !roman) || (is_roman == roman && number < previous)) {
+			return false;
+		}
+		steps += number != previous;
+		roman = is_roman;
+		previous = number;
+		numbered++;
+	}
+	return steps >= 5 && numbered * 2 > cells.size() && !cells.front()[1].empty();
+}
+
 string TableToMarkdown(const std::vector<std::vector<string>> &cells) {
 	string out;
+	if (IsTableOfContents(cells)) {
+		for (size_t row = 0; row < cells.size(); row++) {
+			out += cells[row][0] + (cells[row][1].empty() ? "" : " " + cells[row][1]);
+			out += row + 1 == cells.size() ? "\n" : "  \n"; // two spaces keep the line
+		}
+		return out;
+	}
 	for (size_t row = 0; row < cells.size(); row++) {
 		out += "|";
 		for (auto &cell : cells[row]) {
@@ -208,6 +270,13 @@ bool StartsWithLetterMarker(const ElemLine &line) {
 	                           (marker.size() <= 4 && only("ivx")) || (marker.size() <= 3 && only("0123456789")));
 }
 
+// Whether a line ends in a comma or a word that asks for another, as no paragraph does.
+bool SentenceGoesOn(const ElemLine &line) {
+	static const std::set<string> joining = {"a",  "an", "and", "at",  "by", "for", "from",
+	                                         "in", "of", "or",  "the", "to", "with"};
+	return line.text.back() == ',' || joining.count(line.words.back().text) > 0;
+}
+
 // Whether the start of `next` up to its first space had room at the end of `line`, which
 // then ended for another reason than the width of the column.
 bool HadRoomFor(const ElemLine &line, const ElemLine &next, double left, double right) {
@@ -238,6 +307,23 @@ double RightEdge(LineIterator begin, LineIterator end, double left) {
 	return breaks >= 2 && full * 10 >= breaks * 7 ? right : MaxValue(right, begin->column_x1);
 }
 
+bool IsBold(const ElemLine &line) {
+	return std::all_of(line.words.begin(), line.words.end(),
+	                   [](const ElemWord &word) { return word.style.bold || !HasLetterOrDigit(word.text); }) &&
+	       HasLetterOrDigit(line.text);
+}
+
+// Whether a line in bold type begins or ends between two lines, which parts a title from
+// the text above and below it. Bold words within a sentence may fill a line as well.
+bool TypeChanges(const ElemLine &line, const ElemLine &next) {
+	const bool next_is_bold = IsBold(next);
+	if (IsBold(line) == next_is_bold) {
+		return false;
+	}
+	return next_is_bold ? strchr(".:;!?", line.text.back()) != nullptr && !StartsLowerCase(next.words.front().text)
+	                    : !next.words.front().style.bold && !StartsLowerCase(next.words.front().text);
+}
+
 // Where the paragraphs of a block start. The block ends at a gap; many documents have none
 // between paragraphs, but indent the first line or just end the last one early.
 std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end) {
@@ -264,10 +350,14 @@ std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end) 
 			// A second indented line in a row is a hanging indent or centred text.
 			bool starts_here = is_indented(line) && (line == column || !is_indented(line - 1)) &&
 			                   (line + 1 == column_end || !is_indented(line + 1));
-			if (line != column) {
-				const bool goes_on = StartsLowerCase(line->words.front().text) && !StartsWithLetterMarker(*line);
-				starts_here = !goes_on && TrailingLineHyphenBytes((line - 1)->text) == 0 &&
-				              (starts_here || HadRoomFor(*(line - 1), *line, left, right));
+			if (line == column) {
+				starts_here = starts_here || TypeChanges(*(line - 1), *line);
+			} else {
+				const bool goes_on = (StartsLowerCase(line->words.front().text) && !StartsWithLetterMarker(*line)) ||
+				                     SentenceGoesOn(*(line - 1));
+				starts_here =
+				    !goes_on && TrailingLineHyphenBytes((line - 1)->text) == 0 &&
+				    (starts_here || HadRoomFor(*(line - 1), *line, left, right) || TypeChanges(*(line - 1), *line));
 			}
 			if (starts_here) {
 				starts.push_back(line);
@@ -278,10 +368,6 @@ std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end) 
 	return starts;
 }
 
-bool HasLetter(const string &text) {
-	return std::any_of(text.begin(), text.end(), [](unsigned char c) { return isalpha(c) || c >= 0x80; });
-}
-
 // "2.1", "IV." or "B." in front of a section's title.
 bool IsSectionNumber(const string &text) {
 	return isupper(static_cast<unsigned char>(text[0])) != 0
@@ -290,12 +376,20 @@ bool IsSectionNumber(const string &text) {
 	                 text.find_first_not_of("0123456789.") == string::npos && text.find('.') != string::npos;
 }
 
-// "Table 3" or "Fig. 2.1" starts a caption, which is no heading even in bold type.
+// "Table 3" or "Fig. 2.1" or "Table:" starts a caption, which is no heading even in bold or
+// larger type.
 bool IsCaption(const std::vector<Span> &words) {
-	static const std::set<string> names = {"table", "tabelle", "tableau", "tabla",    "figure",
-	                                       "fig.",  "figura",  "abb.",    "abbildung"};
-	return words.size() > 1 && names.count(StringUtil::Lower(words[0].text)) > 0 &&
-	       isdigit(static_cast<unsigned char>(words[1].text[0]));
+	static const std::set<string> names = {"table",  "tabelle", "tableau",   "tabla",   "figure", "fig.",
+	                                       "figura", "abb.",    "abbildung", "diagram", "chart",  "graph"};
+	if (words.size() < 2) {
+		return false;
+	}
+	auto name = StringUtil::Lower(words[0].text);
+	if (name.back() == ':') {
+		name.pop_back();
+		return names.count(name) > 0;
+	}
+	return names.count(name) > 0 && isdigit(static_cast<unsigned char>(words[1].text[0]));
 }
 
 // A title in capitals, or in small capitals: those are smaller, but a word starts in the
@@ -315,20 +409,60 @@ bool IsInCapitals(const ElemLine &line, double body_size) {
 	return letters >= 4 && letters * 2 > line.text.size() && largest >= 0.95 * body_size;
 }
 
+// The authors under a title: several names, or a name with the mark of a footnote.
+bool IsListOfNames(const string &text) {
+	return std::count(text.begin(), text.end(), ',') >= 3 || text.find("\xE2\x80\xA0") != string::npos || // †
+	       text.find("\xE2\x80\xA1") != string::npos ||                                                   // ‡
+	       text.find("\xE2\x88\x97") != string::npos;                                                     // ∗
+}
+
+// "20% more": a result in large type, as on a poster.
+bool StartsWithShare(const string &text) {
+	const auto end = text.find_first_not_of("0123456789.,~");
+	return end != string::npos && end > 0 && text[end] == '%';
+}
+
+// A line whose parts stand far apart, such as a college on the left and a course on the
+// right, is the head of a page or a form.
+bool HasWideGap(const ElemLine &line) {
+	for (size_t i = 1; i < line.words.size(); i++) {
+		if (line.words[i].rotation == 0 && line.words[i].x0 - line.words[i - 1].x1 > 4.0 * (line.y1 - line.y0)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static constexpr int64_t STYLED_HEADING_MAX_CHARS = 100;
 
-// A short paragraph in the size of the body that is a heading by its style.
-bool IsHeadingByStyle(LineIterator begin, LineIterator end, double body_size) {
-	const auto words = JoinLines(begin, end);
+// A short paragraph in the size of the body that is a heading by its style. A colon may end a
+// heading, but not the number of an item: "1. Tools:" goes before a list of its own.
+bool IsHeadingByStyle(LineIterator begin, LineIterator end, double body_size, bool is_item = false) {
+	auto words = JoinLines(begin, end);
 	const auto text = PlainText(words);
 	if (end - begin > 2 || Utf8CodepointCount(text) >= STYLED_HEADING_MAX_CHARS || !HasLetter(text) ||
-	    strchr(".,;:", text.back()) != nullptr || HasDottedLeader(text) || IsCaption(words)) {
+	    strchr(is_item ? ".,;:" : ".,;", text.back()) != nullptr || HasDottedLeader(text) || IsCaption(words) ||
+	    IsListOfNames(text)) {
 		return false;
+	}
+	if (words.size() > 1 && isdigit(static_cast<unsigned char>(text[0])) && ElemIsListMarkerLine(text)) {
+		words.front().style = words[1].style; // the number is often left in the type of the body
 	}
 	const bool bold = std::all_of(words.begin(), words.end(), [](const Span &word) { return word.style.bold; });
 	const bool italic = std::all_of(words.begin(), words.end(), [](const Span &word) { return word.style.italic; });
 	const bool numbered = words.size() > 1 && IsSectionNumber(words.front().text);
 	return bold || (numbered && end - begin == 1 && (italic || IsInCapitals(*begin, body_size)));
+}
+
+// "3. " in front of an element: an item of a list, or the number of a section.
+bool StartsWithListNumber(const PdfElementRow &element) {
+	return element.element_type == "list_item" && isdigit(static_cast<unsigned char>(element.text[0]));
+}
+
+// A number alone in the type of a heading.
+bool IsChapterNumber(const PdfElementRow &element) {
+	return element.relative_size >= ELEM_HEADING_SIZE_RATIO && element.text.size() <= 3 &&
+	       element.text.find_first_not_of("0123456789") == string::npos;
 }
 
 string ParagraphToMarkdown(LineIterator begin, LineIterator end) {
@@ -379,11 +513,11 @@ private:
 // than the body come below all of those.
 class HeadingLevels {
 public:
-	HeadingLevels(const std::vector<PdfElementRow> &elements, bool is_ocr) {
+	HeadingLevels(const std::vector<PdfElementRow> &elements, const std::vector<bool> &is_heading, bool is_ocr) {
 		std::vector<double> all;
-		for (auto &element : elements) {
-			if (element.element_type == "heading" && element.relative_size >= ELEM_HEADING_SIZE_RATIO) {
-				all.push_back(element.relative_size);
+		for (size_t i = 0; i < elements.size(); i++) {
+			if (is_heading[i] && elements[i].relative_size >= ELEM_HEADING_SIZE_RATIO) {
+				all.push_back(elements[i].relative_size);
 			}
 		}
 		std::sort(all.begin(), all.end(), std::greater<double>());
@@ -472,7 +606,96 @@ bool IsTurned(const PdfElementPage &page, const ElemLine &line) {
 	return line.table < 0 && line.words.front().rotation != (first.table < 0 ? first.words.front().rotation : 0);
 }
 
+// "ﬁ" and its like are one sign for two letters, which no search for the word finds.
+void SplitLigatures(string &text) {
+	static const std::pair<const char *, const char *> ligatures[] = {
+	    {"\xEF\xAC\x80", "ff"},  {"\xEF\xAC\x81", "fi"},  {"\xEF\xAC\x82", "fl"},
+	    {"\xEF\xAC\x83", "ffi"}, {"\xEF\xAC\x84", "ffl"},
+	};
+	if (text.find("\xEF\xAC") != string::npos) {
+		for (auto &ligature : ligatures) {
+			text = StringUtil::Replace(text, ligature.first, ligature.second);
+		}
+	}
+}
+
+// Whether a line starts as a footnote does: with its number or sign, and then some words,
+// unlike the labels of a drawing.
+bool StartsWithNoteMark(const ElemLine &line) {
+	const auto letters =
+	    std::count_if(line.text.begin(), line.text.end(), [](unsigned char c) { return isalpha(c) || c >= 0x80; });
+	if (line.words.size() < 3 || static_cast<size_t>(letters) * 2 < line.text.size()) {
+		return false;
+	}
+	static const char *signs[] = {"*", "\xE2\x88\x97", "\xE2\x80\xA0", "\xE2\x80\xA1", "\xC2\xA7"}; // * ∗ † ‡ §
+	return isdigit(static_cast<unsigned char>(line.text[0])) ||
+	       std::any_of(std::begin(signs), std::end(signs),
+	                   [&](const char *sign) { return StringUtil::StartsWith(line.text, sign); });
+}
+
+// Moves the footnotes and the page number under a column behind the text of all columns.
+// The sentence above them goes on at the top of the next column.
+void MoveFootnotes(PdfElementPage &page, double body_size) {
+	auto is_smaller = [&](const ElemLine &line, double ratio) {
+		return line.table < 0 && line.has_font && line.font_size < ratio * body_size;
+	};
+	// Whether the notes start with this line: in much smaller type, or a little smaller and
+	// well below the text.
+	auto stands_apart = [](LineIterator line) {
+		return line->reading_y0 - (line - 1)->reading_y1 > 1.5 * (line->reading_y1 - line->reading_y0);
+	};
+	auto starts_notes = [&](LineIterator line) {
+		return StartsWithNoteMark(*line) && line->reading_y0 > 0.4 * page.height &&
+		       (is_smaller(*line, 0.93) || stands_apart(line));
+	};
+	std::vector<ElemLine> text, notes;
+	for (auto column = page.lines.begin(); column != page.lines.end();) {
+		auto end = column + 1;
+		while (end != page.lines.end() && end->reading_y0 > (end - 1)->reading_y0) {
+			++end;
+		}
+		auto note = end;
+		if (end != page.lines.end()) {
+			auto last = end;
+			if (last - 1 != column && PageNumber((last - 1)->text) > 0 && stands_apart(last - 1) &&
+			    (last - 1)->reading_y0 > 0.85 * page.height) {
+				note = --last;
+			}
+			while (last - 1 != column && is_smaller(*(last - 1), 0.97)) {
+				--last;
+			}
+			if (last != note && starts_notes(last)) {
+				note = last;
+			}
+		}
+		std::move(column, note, std::back_inserter(text));
+		std::move(note, end, std::back_inserter(notes));
+		column = end;
+	}
+	std::move(notes.begin(), notes.end(), std::back_inserter(text));
+	page.lines = std::move(text);
+}
+
 string ToMarkdown(std::vector<PdfElementPage> &pages) {
+	const double body_size = DocumentBodySize(pages);
+	for (auto &page : pages) {
+		if (!page.is_ocr && !page.lines.empty() && page.lines.front().words.front().rotation == 0) {
+			MoveFootnotes(page, body_size);
+		}
+	}
+	for (auto &page : pages) {
+		for (auto &line : page.lines) {
+			SplitLigatures(line.text);
+			for (auto &word : line.words) {
+				SplitLigatures(word.text);
+			}
+		}
+		for (auto &table : page.tables) {
+			for (auto &row : table.cells) {
+				std::for_each(row.begin(), row.end(), SplitLigatures);
+			}
+		}
+	}
 	if (IsTypewritten(pages)) {
 		for (auto &page : pages) {
 			for (auto &line : page.lines) {
@@ -484,19 +707,37 @@ string ToMarkdown(std::vector<PdfElementPage> &pages) {
 	}
 	const auto elements = ClassifyElements(pages);
 	const RunningLines running_lines(pages, elements);
+	auto page = pages.begin();
+	// Which elements may hold a heading, and which are one by their size or their capitals.
+	std::vector<bool> may_be_heading, is_heading;
+	for (auto &element : elements) {
+		while (page->page_number != element.page_number) {
+			++page;
+		}
+		const auto begin = page->lines.begin() + element.first_line;
+		may_be_heading.push_back(!running_lines.Contains(element) && !IsTurned(*page, *begin) &&
+		                         HasLetter(element.text) && !HasWideGap(*begin) && !StartsWithShare(element.text) &&
+		                         !IsCaption(JoinLines(begin, page->lines.begin() + element.end_line)));
+		is_heading.push_back(element.element_type == "heading" && may_be_heading.back() &&
+		                     !HasDottedLeader(begin->text));
+	}
 	const HeadingLevels levels(
-	    elements, std::any_of(pages.begin(), pages.end(), [](const PdfElementPage &p) { return p.is_ocr; }));
+	    elements, is_heading,
+	    std::any_of(pages.begin(), pages.end(), [](const PdfElementPage &p) { return p.is_ocr; }));
 	string out;
 	ListNesting nesting;
 	bool after_list_item = false;
+	string chapter; // the number of a chapter that stands on a line above its title
 	auto add = [&](const string &block, bool is_list_item) {
 		out += (out.empty() || (after_list_item && is_list_item) ? "" : "\n") + block;
 		after_list_item = is_list_item;
 	};
 	auto add_heading = [&](double relative_size, LineIterator begin, LineIterator end) {
-		add(string(levels.Level(relative_size), '#') + " " + PlainText(JoinLines(begin, end)) + "\n", false);
+		const auto title = chapter + PlainText(JoinLines(begin, end));
+		chapter.clear();
+		add(string(levels.Level(relative_size), '#') + " " + title + "\n", false);
 	};
-	auto page = pages.begin();
+	page = pages.begin();
 	for (auto element = elements.begin(); element != elements.end(); ++element) {
 		while (page->page_number != element->page_number) {
 			++page;
@@ -504,13 +745,14 @@ string ToMarkdown(std::vector<PdfElementPage> &pages) {
 		const auto begin = page->lines.begin() + element->first_line;
 		auto end = page->lines.begin() + element->end_line;
 		const bool is_heading_by_size = element->relative_size >= ELEM_HEADING_SIZE_RATIO;
-		const bool may_be_heading =
-		    !running_lines.Contains(*element) && !IsTurned(*page, *begin) && HasLetter(element->text);
+		const auto index = NumericCast<size_t>(element - elements.begin());
+		const auto next = element + 1;
+		const bool page_goes_on = next != elements.end() && next->page_number == element->page_number;
 		if (begin->table >= 0) {
 			add(TableToMarkdown(page->tables[begin->table].cells), false);
 			continue;
 		}
-		if (!is_heading_by_size && std::all_of(begin, end, IsMonospaced)) {
+		if (!is_heading_by_size && HasLetter(element->text) && std::all_of(begin, end, IsMonospaced)) {
 			// Blank lines divide code into several elements.
 			while (element + 1 != elements.end() && element[1].page_number == element->page_number &&
 			       page->lines[element[1].first_line].table < 0 &&
@@ -521,19 +763,32 @@ string ToMarkdown(std::vector<PdfElementPage> &pages) {
 			add(CodeToMarkdown(begin, end), false);
 			continue;
 		}
-		if (element->element_type == "heading" && may_be_heading && !HasDottedLeader(begin->text)) {
+		if (IsChapterNumber(*element) && page_goes_on && is_heading[index + 1]) {
+			const double gap = page->lines[next->first_line].reading_y0 - (end - 1)->reading_y1;
+			if (gap > -0.5 * (begin->y1 - begin->y0) && gap < 2.0 * (begin->y1 - begin->y0)) {
+				chapter = element->text + " ";
+				continue;
+			}
+		}
+		if (is_heading[index]) {
 			add_heading(element->relative_size, begin, end);
 			continue;
 		}
 		auto starts = ParagraphStarts(begin, end);
 		starts.push_back(end);
-		const bool is_list_item = element->element_type == "list_item";
+		const double body_size = element->font_size / element->relative_size;
+		// A title with a number in front looks like an item of a list, but text follows it and not
+		// the next item.
+		const bool is_title = StartsWithListNumber(*element) && may_be_heading[index] &&
+		                      !(next != elements.end() && StartsWithListNumber(*next)) &&
+		                      IsHeadingByStyle(starts[0], starts[1], body_size, true);
+		const bool is_list_item = element->element_type == "list_item" && !is_title;
 		const string indent = is_list_item ? string(4 * nesting.Depth(*begin, element->page_number), ' ') : "";
 		for (size_t i = 0; i + 1 < starts.size(); i++) {
 			const auto from = starts[i], to = starts[i + 1];
 			if (is_list_item && i == 0) {
 				add(indent + ListItemToMarkdown(from, to), true);
-			} else if (may_be_heading && IsHeadingByStyle(from, to, element->font_size / element->relative_size)) {
+			} else if ((is_title && i == 0) || (may_be_heading[index] && IsHeadingByStyle(from, to, body_size))) {
 				add_heading(1.0, from, to);
 			} else {
 				// A paragraph set in from the marker belongs to its item.

@@ -26,7 +26,10 @@ namespace pdf {
 //  2. BLOCK SEGMENTATION: lines in top-down order start a new block when
 //     any of these fire:
 //       a. GAP BREAK: vertical gap (line.y0 - prev.y1) exceeds
-//          ELEM_BLOCK_GAP_RATIO x the median line height on the page;
+//          ELEM_BLOCK_GAP_RATIO x the median line height on the page, and
+//          is clearly wider than the gap between lines of running text
+//          (ELEM_UNSPACED_BLOCK_GAP_RATIO between lines of Chinese,
+//          Japanese or Thai);
 //       b. FONT BREAK: the line's dominant font size differs from the
 //          previous line's by more than ELEM_FONT_CHANGE_RATIO
 //          (relative to the previous line's size);
@@ -74,6 +77,16 @@ static_assert(LAYOUT_LINE_OVERLAP_MIN_RATIO == ELEM_LINE_OVERLAP_MIN_RATIO,
 
 // Rule 2a: vertical gap > this fraction of median line height starts a new block.
 static constexpr double ELEM_BLOCK_GAP_RATIO = 0.6;
+
+// Chinese, Japanese and Thai have wider line spacing, up to twice the size of the type.
+static constexpr double ELEM_UNSPACED_BLOCK_GAP_RATIO = 1.1;
+
+// ...and is this fraction of it wider than the gap between the lines of the running text,
+// which is wide by itself in a manuscript set with double line spacing.
+static constexpr double ELEM_BLOCK_EXTRA_GAP_RATIO = 0.25;
+
+// How many full lines tell what the gap of the running text is.
+static constexpr size_t ELEM_RUNNING_TEXT_MIN_LINES = 5;
 
 // Rule 2b: relative font-size change > this fraction starts a new block.
 static constexpr double ELEM_FONT_CHANGE_RATIO = 0.15;
@@ -408,6 +421,8 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 			const auto &r = reading[idxs[k]];
 			line.reading_y0 = k == 0 ? r.y0 : MinValue<double>(line.reading_y0, r.y0);
 			line.reading_y1 = k == 0 ? r.y1 : MaxValue<double>(line.reading_y1, r.y1);
+			line.reading_x0 = k == 0 ? r.x0 : MinValue<double>(line.reading_x0, r.x0);
+			line.reading_x1 = k == 0 ? r.x1 : MaxValue<double>(line.reading_x1, r.x1);
 			if (k == 0) {
 				line.x0 = w.x0;
 				line.y0 = w.y0;
@@ -445,14 +460,45 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 	std::map<int32_t, double> column_x1;
 	for (size_t li = 0; li < lines.size(); li++) {
 		if (lines[li].table < 0) {
-			auto &reached = column_x1.emplace(members[li].band, lines[li].x1).first->second;
-			reached = MaxValue<double>(reached, lines[li].x1);
+			auto &reached = column_x1.emplace(members[li].band, lines[li].reading_x1).first->second;
+			reached = MaxValue<double>(reached, lines[li].reading_x1);
 		}
 	}
 	for (size_t li = 0; li < lines.size(); li++) {
 		lines[li].column_x1 = column_x1[members[li].band];
 	}
 	return lines;
+}
+
+static bool ElemIsProse(const ElemLine &line) {
+	size_t words = 0, alphabetic = 0;
+	for (const auto &word : line.words) {
+		const size_t count = LayoutWordsIn(word.text);
+		words += count;
+		alphabetic += LayoutIsAlphabeticWord(word.text) ? count : 0;
+	}
+	return alphabetic >= 5 && alphabetic * 2 > words;
+}
+
+// The gap between the lines of the page's running text, taken where a line runs to the end
+// of its column, or as far as the next one, and that goes on below. 0 when the page has too few such lines.
+static double ElemRunningTextGap(const std::vector<ElemLine> &lines) {
+	std::vector<double> gaps;
+	for (size_t li = 1; li < lines.size(); li++) {
+		const auto &prev = lines[li - 1], &cur = lines[li];
+		const double height = prev.reading_y1 - prev.reading_y0;
+		const double gap = cur.reading_y0 - prev.reading_y1;
+		// A title or a page number may reach further right than the lines of the text.
+		const bool is_full = prev.column_x1 - prev.reading_x1 < 0.1 * (prev.column_x1 - prev.reading_x0) ||
+		                     std::fabs(cur.reading_x1 - prev.reading_x1) < 2.0 * height;
+		if (prev.table < 0 && cur.table < 0 && ElemIsProse(prev) && is_full &&
+		    prev.words.front().rotation == lines.front().words.front().rotation &&
+		    std::fabs(cur.reading_x0 - prev.reading_x0) < height && gap > -0.5 * height && gap < 3.0 * height &&
+		    !ElemIsListMarkerLine(cur.text) && !HasDottedLeader(prev.text)) {
+			gaps.push_back(gap);
+		}
+	}
+	return gaps.size() < ELEM_RUNNING_TEXT_MIN_LINES ? 0.0 : Median(std::move(gaps));
 }
 
 // Rules 2 + 4-7: segment one page's lines into blocks and classify them.
@@ -471,6 +517,8 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 		}
 	}
 	double median_height = Median(heights);
+	const double max_gap = MaxValue(ELEM_BLOCK_GAP_RATIO * median_height,
+	                                ElemRunningTextGap(lines) + ELEM_BLOCK_EXTRA_GAP_RATIO * median_height);
 
 	// Group line indices into blocks.
 	std::vector<std::vector<size_t>> blocks;
@@ -480,7 +528,10 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 			const auto &prev = lines[blocks.back().back()];
 			const auto &cur = lines[li];
 			double gap = cur.reading_y0 - prev.reading_y1;
-			bool gap_break = median_height > 0 && gap > ELEM_BLOCK_GAP_RATIO * median_height; // rule 2a
+			const double cur_max_gap = LayoutLinesNeedSpace(prev.text, cur.text)
+			                               ? max_gap
+			                               : MaxValue(max_gap, ELEM_UNSPACED_BLOCK_GAP_RATIO * median_height);
+			bool gap_break = median_height > 0 && gap > cur_max_gap; // rule 2a
 			bool font_break =
 			    prev.size_signal > 0 && cur.size_signal > 0 &&
 			    std::fabs(cur.size_signal - prev.size_signal) > ELEM_FONT_CHANGE_RATIO * prev.size_signal; // rule 2b
@@ -510,13 +561,13 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 		for (auto li : block) {
 			const auto &line = lines[li];
 			ElemExtend(on_page, line.on_page);
-			if (!first) {
+			if (!first && LayoutLinesNeedSpace(row.text, line.text)) {
 				row.text += " ";
 			}
 			first = false;
 			row.text += line.text;
-			word_count += line.words.size();
 			for (auto &w : line.words) {
+				word_count += LayoutWordsIn(w.text);
 				if (w.has_font) {
 					ElemFontTally(block_hist, w.font_size, Utf8CodepointCount(w.text));
 					ElemFontTally(block_font_hist, w.font_name, Utf8CodepointCount(w.text), word_order);
@@ -612,7 +663,7 @@ static bool ElemIsTextInColumns(const std::vector<pdf_page::Word> &boxes, const 
 // text those would do harm: the labels of a drawing are a few short entries in a large
 // grid, and prose beside notes in the margin has cells as long as paragraphs.
 static bool ElemIsClearTable(const PageTable &table) {
-	if (table.cells.size() < 2 || table.cells.front().size() < 2) {
+	if (table.cells.size() < 2 || table.cells.front().empty()) {
 		return false;
 	}
 	size_t filled = 0, characters = 0;
@@ -763,17 +814,23 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 	return out;
 }
 
-std::vector<PdfElementRow> ClassifyElements(const std::vector<PdfElementPage> &pages) {
-	std::vector<PdfElementRow> rows;
-	std::map<int, double> page_h; // 1-based page -> display height
+double DocumentBodySize(const std::vector<PdfElementPage> &pages) {
 	ElemFontHistogram doc_hist;
 	for (auto &page : pages) {
-		page_h[page.page_number] = page.height;
 		for (auto &size : page.font_sizes) {
 			doc_hist[size.first] += size.second;
 		}
 	}
-	const double body_size = ElemModalFontSize(doc_hist);
+	return ElemModalFontSize(doc_hist);
+}
+
+std::vector<PdfElementRow> ClassifyElements(const std::vector<PdfElementPage> &pages) {
+	std::vector<PdfElementRow> rows;
+	std::map<int, double> page_h; // 1-based page -> display height
+	for (auto &page : pages) {
+		page_h[page.page_number] = page.height;
+	}
+	const double body_size = DocumentBodySize(pages);
 	for (auto &page : pages) {
 		double page_body_size = body_size;
 		if (page.is_ocr) {

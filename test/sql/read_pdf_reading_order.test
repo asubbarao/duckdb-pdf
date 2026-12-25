@@ -1,0 +1,51 @@
+# name: test/sql/read_pdf_reading_order.test
+# description: pages whose columns and lines are easy to read in the wrong order
+# group: [sql]
+
+# fixtures: test/data/gen_scripts.py (each line of a column starts with its number)
+
+require pdf
+
+statement ok
+CREATE TABLE labels AS
+SELECT page, list(split_part(text, ' ', 1) ORDER BY line) AS seen
+FROM read_pdf('test/data/reading_order.pdf', grain := 'line') GROUP BY page;
+
+# the last page of a paper: a full column and the few lines of a second one
+query I
+SELECT seen = list_concat([format('L{}', i) FOR i IN range(1, 41)], [format('R{}', i) FOR i IN range(1, 7)])
+FROM labels WHERE page = 1;
+----
+true
+
+# a heading over both columns ends them
+query I
+SELECT seen = list_concat(['First'], [format('A{}', i) FOR i IN range(1, 29)], ['Second'],
+                          [format('B{}', i) FOR i IN range(1, 29)])
+FROM labels WHERE page = 2;
+----
+true
+
+# the names and the amounts of an invoice are rows, not two columns
+query II
+SELECT count(*), bool_and(regexp_full_match(text, 'Item \d+ delivered to the north gate \d+ pieces of \d+0.00'))
+FROM read_pdf('test/data/reading_order.pdf', grain := 'line') WHERE page = 3;
+----
+24	true
+
+# two close columns beside a box of figures
+query I
+SELECT seen = list_concat([format('L{}', i) FOR i IN range(1, 31)], [format('M{}', i) FOR i IN range(1, 31)],
+                          ['Figure' FOR i IN range(1, 16)])
+FROM labels WHERE page = 4;
+----
+true
+
+# a hyphen that divides a word goes, that of a range or a name stays, and so does a sign.
+# A soft hyphen is no letter
+query I
+SELECT unnest(string_split(text, chr(10))) FROM read_pdf('test/data/reading_order.pdf') WHERE page = 5;
+----
+The budget covers 2026-2027 and was signed by Jean-Pierre, whose government changed by a margin of -
+23 votes in the
+The software bureau was closed.

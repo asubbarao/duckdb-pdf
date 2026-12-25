@@ -82,7 +82,7 @@ static void ReadPdfTablesDecode(ClientContext &context, TableFunctionInput &data
 				page_number++;
 				for (auto &table : tables) {
 					auto &grid = table.cells;
-					if (grid.size() < 2 || grid.front().size() < 2) {
+					if (grid.size() < 2 || grid.front().empty()) {
 						continue;
 					}
 					for (idx_t r = 0; r < grid.size(); r++) {

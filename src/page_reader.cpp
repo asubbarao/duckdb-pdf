@@ -3,7 +3,9 @@
 // MUST NOT include duckdb.hpp, for the reason given in poppler_private_ops.cpp.
 
 #include "page_reader.hpp"
+#include "cjk_cmaps.hpp"
 #include "glyph_names.hpp"
+#include "logical_order.hpp"
 #include "page_drawing.hpp"
 #include "pdf_interrupt.hpp"
 
@@ -81,7 +83,10 @@ FontStyle StyleOf(const TextFontInfo &font) {
 	                            : std::string();
 	const bool is_math = tex.rfind("mi", 0) == 0 || tex.rfind("sy", 0) == 0 || contains({"math"});
 	FontStyle style;
-	style.bold = font.isBold() || contains({"bold", "black", "heavy"}) || tex.rfind("bx", 0) == 0;
+	// URW calls the bold faces of its fonts "Medi" and "Demi" (NimbusRomNo9L-Medi is what
+	// LaTeX embeds for Times bold); "Medium" is another weight.
+	style.bold = font.isBold() || contains({"bold", "black", "heavy", "demi"}) || tex.rfind("bx", 0) == 0 ||
+	             (contains({"-medi"}) && !contains({"medium"}));
 	style.italic = !is_math && (font.isItalic() || contains({"italic", "oblique"}) || tex.rfind("ti", 0) == 0);
 	style.monospaced =
 	    font.isFixedWidth() || contains({"courier", "mono", "consolas", "menlo"}) || tex.rfind("tt", 0) == 0;
@@ -107,6 +112,9 @@ void ForEachWord(LIST &list, FUNCTION function) {
 bool IsStraight(double across, double along) {
 	return across <= std::max(1.0, 0.02 * along);
 }
+
+// How much of an Asian letter's square stands above the baseline.
+constexpr double ASIAN_ASCENT = 0.88;
 
 // A filled rectangle no thicker than this is a rule drawn as a rectangle.
 constexpr double MAX_FILLED_RULE_THICKNESS = 3.0;
@@ -228,9 +236,29 @@ public:
 			unicode = &named;
 			length = 1;
 		}
-		drawn.push_back({position, length == 1 && (unicode[0] == 0x20 || unicode[0] == 0xA0)});
+		// A glyph that stands for several letters names them in the order they are read, while the
+		// letters of a page are listed from left to right.
+		std::vector<Unicode> as_seen;
+		if (length > 1 && std::any_of(unicode, unicode + length, RunsToTheLeft)) {
+			as_seen.assign(unicode, unicode + length);
+			std::reverse(std::find_if(as_seen.begin(), as_seen.end(), RunsToTheLeft),
+			             std::find_if(as_seen.rbegin(), as_seen.rend(), RunsToTheLeft).base());
+			unicode = as_seen.data();
+		}
+		const bool is_type3 = state->getFont() && state->getFont()->getType() == fontType3;
+		drawn.push_back(
+		    {position, length == 1 && (unicode[0] == 0x20 || unicode[0] == 0xA0), is_type3 ? Type3Size(*state) : 0.0});
 		position += bytes;
+		// Poppler works out how a Type 3 letter is turned from the font's own matrix, and is wrong
+		// for fonts drawn upside down, as Chromium writes them. The way the text runs is certain.
+		const bool flip = is_type3 && RunsAgainstItsRotation(*state, dx, dy);
+		if (flip) {
+			FlipTextMatrix(*state);
+		}
 		TextOutputDev::drawChar(state, x, y, dx, dy, origin_x, origin_y, code, bytes, unicode, length);
+		if (flip) {
+			FlipTextMatrix(*state);
+		}
 	}
 	void incCharCount(int count) override {
 		position += count;
@@ -255,6 +283,11 @@ public:
 		auto at = Find(character);
 		return at != drawn.begin() && at != drawn.end() && std::prev(at)->is_space;
 	}
+	// The type size where Poppler can only guess it, or 0.
+	double SizeAt(int character) const {
+		auto at = Find(character);
+		return at == drawn.end() ? 0.0 : at->type3_size;
+	}
 	bool SpaceAfter(int character) const {
 		auto at = Find(character);
 		return at != drawn.end() && std::next(at) != drawn.end() && std::next(at)->is_space;
@@ -264,7 +297,33 @@ private:
 	struct DrawnCharacter {
 		int position;
 		bool is_space;
+		double type3_size;
 	};
+	// A Type 3 font may be drawn to any scale, and Poppler guesses its size from the width of
+	// some letter: twice the real one for Asian text. A font whose units are the usual fractions
+	// of the type size needs no guess.
+	static double Type3Size(const GfxState &state) {
+		const double unit = std::fabs(state.getFont()->getFontMatrix()[0]);
+		return unit >= 1.0 / 4100.0 && unit <= 1.0 / 990.0 && state.getFontSize() > 1.0 ? state.getTransformedFontSize()
+		                                                                                : 0.0;
+	}
+	static bool RunsAgainstItsRotation(const GfxState &state, double dx, double dy) {
+		double m[4], width, height;
+		state.getFontTransMat(&m[0], &m[1], &m[2], &m[3]);
+		state.transformDelta(dx, dy, &width, &height);
+		const auto &font = state.getFont()->getFontMatrix();
+		// As in Poppler's TextPage::beginWord.
+		const double across_x = font[2] * m[0] + font[3] * m[2], across_y = font[2] * m[1] + font[3] * m[3];
+		const double along_x = font[0] * m[0] + font[1] * m[2], along_y = font[0] * m[1] + font[1] * m[3];
+		if (std::fabs(along_x * across_y) > std::fabs(along_y * across_x)) {
+			return (along_x > 0 || across_y < 0) ? width < 0 : width > 0;
+		}
+		return across_x > 0 ? height < 0 : height > 0;
+	}
+	static void FlipTextMatrix(GfxState &state) {
+		const auto &m = state.getTextMat();
+		state.setTextMat(m[0], m[1], -m[2], -m[3], m[4], m[5]);
+	}
 	// What the font calls the glyph, if that is a name Poppler does not know.
 	Unicode NamedCharacter(const GfxFont *font, CharCode code) {
 		if (!font || font->isCIDFont() || code > 0xFF) {
@@ -296,6 +355,129 @@ private:
 	std::vector<DrawnCharacter> drawn; // by position
 	int position = 0;
 };
+
+// A soft hyphen marks where a word may be parted. It shows only where a line ends with it.
+std::string WithoutSoftHyphens(std::string text, const TextWord &word) {
+	static const std::string SOFT_HYPHEN = "\xC2\xAD";
+	size_t at = text.find(SOFT_HYPHEN);
+	if (at == std::string::npos) {
+		return text;
+	}
+	double x0, y0, x1, y1;
+	word.getCharBBox(word.getLength() - 1, &x0, &y0, &x1, &y1);
+	const double width = word.getRotation() % 2 == 0 ? x1 - x0 : y1 - y0;
+	const bool shows = text.size() > SOFT_HYPHEN.size() &&
+	                   text.compare(text.size() - SOFT_HYPHEN.size(), SOFT_HYPHEN.size(), SOFT_HYPHEN) == 0 &&
+	                   width > 0.1 * word.getFontSize();
+	for (; at != std::string::npos; at = text.find(SOFT_HYPHEN, at)) {
+		text.erase(at, SOFT_HYPHEN.size());
+	}
+	return shows ? text + "-" : text;
+}
+
+// Gives a word its real type size and the box that goes with it.
+void SetTypeSize(Word &word, double size) {
+	word.font_size = size;
+	const double up = ASIAN_ASCENT * size, down = (1.0 - ASIAN_ASCENT) * size;
+	switch (word.rotation & 3) {
+	case 0:
+		word.y0 = word.baseline - up;
+		word.y1 = word.baseline + down;
+		break;
+	case 1:
+		word.x0 = word.baseline - down;
+		word.x1 = word.baseline + up;
+		break;
+	case 2:
+		word.y0 = word.baseline - down;
+		word.y1 = word.baseline + up;
+		break;
+	default:
+		word.x0 = word.baseline - up;
+		word.x1 = word.baseline + down;
+		break;
+	}
+}
+
+// Letters that are set in columns from top to bottom as well as in lines.
+bool MayStandInColumns(const std::string &text) {
+	const auto lead = text.empty() ? 0 : static_cast<unsigned char>(text[0]);
+	return lead >= 0xE3 && lead <= 0xED;
+}
+
+size_t LetterCount(const std::string &text) {
+	return static_cast<size_t>(
+	    std::count_if(text.begin(), text.end(), [](char c) { return (static_cast<unsigned char>(c) & 0xC0) != 0x80; }));
+}
+
+// Many programs write vertical Chinese and Japanese as upright letters placed below one
+// another. Such words are given the rotation of vertical text, by which they are read.
+void FindVerticalText(std::vector<Word> &words) {
+	std::vector<size_t> letters; // in the order they are drawn
+	for (size_t i = 0; i < words.size(); i++) {
+		if (words[i].rotation == 0 && words[i].font_size > 0.0 && MayStandInColumns(words[i].text)) {
+			letters.push_back(i);
+		}
+	}
+	std::sort(letters.begin(), letters.end(),
+	          [&](size_t a, size_t b) { return words[a].drawn_at < words[b].drawn_at; });
+	std::vector<bool> stands(words.size(), false);
+	size_t below = 0, beside = 0;
+	for (size_t i = 0; i < letters.size(); i++) {
+		const Word &word = words[letters[i]];
+		if (word.x1 - word.x0 > 1.5 * word.font_size) {
+			beside += LetterCount(word.text) - 1;
+			continue;
+		}
+		if (i == 0) {
+			continue;
+		}
+		const Word &before = words[letters[i - 1]];
+		const double down = (word.baseline - before.baseline) / static_cast<double>(LetterCount(before.text));
+		if (std::fabs(word.x0 - before.x0) < 0.3 * word.font_size && down > 0.7 * word.font_size &&
+		    down < 1.5 * word.font_size) {
+			below++;
+			stands[letters[i]] = stands[letters[i - 1]] = true;
+		} else if (std::fabs(word.baseline - before.baseline) < 0.3 * word.font_size) {
+			beside++;
+		}
+	}
+	if (below < 3 || below <= beside) {
+		return;
+	}
+	// A date in vertical text has its digits upright and its signs of one letter each, some of
+	// them between two that are turned.
+	std::vector<size_t> drawn(words.size());
+	for (size_t i = 0; i < drawn.size(); i++) {
+		drawn[i] = i;
+	}
+	std::sort(drawn.begin(), drawn.end(), [&](size_t a, size_t b) { return words[a].drawn_at < words[b].drawn_at; });
+	auto join = [&](size_t i, size_t neighbour) {
+		const Word &word = words[i], &other = words[neighbour];
+		const double size = word.font_size;
+		if (word.rotation == 0 && word.x1 - word.x0 < 1.5 * size && (stands[neighbour] || other.rotation == 1) &&
+		    std::fabs(word.x0 + word.x1 - other.x0 - other.x1) < 0.6 * size && word.y0 - other.y1 < size &&
+		    other.y0 - word.y1 < size) {
+			stands[i] = true;
+		}
+	};
+	for (size_t i = 1; i < drawn.size(); i++) {
+		join(drawn[i], drawn[i - 1]);
+	}
+	for (size_t i = drawn.size(); i > 1; i--) {
+		join(drawn[i - 2], drawn[i - 1]);
+	}
+	for (size_t i = 0; i < words.size(); i++) {
+		if (stands[i]) {
+			Word &word = words[i];
+			word.rotation = 1;
+			word.y0 = word.baseline - ASIAN_ASCENT * word.font_size;
+			word.y1 = word.y0 + (MayStandInColumns(word.text) ? static_cast<double>(LetterCount(word.text)) : 1.0) *
+			                        word.font_size;
+			word.baseline = word.x0 + (1.0 - ASIAN_ASCENT) * word.font_size;
+		}
+	}
+}
 
 } // namespace
 
@@ -332,6 +514,52 @@ struct PageReader::State {
 		doc.getXRef()->setModifiedObject(&plain, reference.getRef());
 	}
 
+	Object TextStream(const std::string &text) {
+		return StreamObject(std::make_unique<MemStream>(text.data(), 0, static_cast<Goffset>(text.size()),
+		                                                Object(new Dict(doc.getXRef()))));
+	}
+
+	// A font may name its encoding, or number its glyphs as one of Adobe's collections does, and
+	// leave it to the reader to know the tables. Poppler has them in files that are not installed
+	// everywhere. Whether the font was completed with them.
+	bool CompleteCJKFont(Object &font) {
+		Object encoding = font.dictLookup("Encoding");
+		Object descendants = font.dictLookup("DescendantFonts");
+		Object descendant =
+		    descendants.isArray() && descendants.arrayGetLength() > 0 ? descendants.arrayGet(0) : Object::null();
+		if (!encoding.isName() || !descendant.isDict()) {
+			return false;
+		}
+		std::string collection;
+		Object system = descendant.dictLookup("CIDSystemInfo");
+		if (system.isDict()) {
+			Object registry = system.dictLookup("Registry"), ordering = system.dictLookup("Ordering");
+			if (registry.isString() && ordering.isString()) {
+				collection = registry.getString()->toStr() + "-" + ordering.getString()->toStr();
+			}
+		}
+		const FontCMaps cmaps = FindFontCMaps(collection, encoding.getName());
+		const bool complete = cmaps.to_unicode && !font.dictLookup("ToUnicode").isStream();
+		if (cmaps.encoding) {
+			font.dictSet("Encoding", TextStream(*cmaps.encoding));
+		}
+		if (complete) {
+			font.dictSet("ToUnicode", TextStream(*cmaps.to_unicode));
+		}
+		return cmaps.encoding || complete;
+	}
+
+	// Poppler ignores a ToUnicode that is the name of the identity instead of a table.
+	bool CompleteIdentity(Object &font) {
+		static const std::string IDENTITY = "1 beginbfrange\n<0000><FFFF><0000>\nendbfrange\n";
+		Object to_unicode = font.dictLookup("ToUnicode");
+		if (!to_unicode.isName("Identity-H") && !to_unicode.isName("Identity-V")) {
+			return false;
+		}
+		font.dictSet("ToUnicode", TextStream(IDENTITY));
+		return true;
+	}
+
 	void KeepFont(const Object &font) {
 		KeepDecompressed(font, "ToUnicode");
 		// Poppler reads the font file itself only for the encoding of a Type 1 font.
@@ -347,6 +575,7 @@ struct PageReader::State {
 			return;
 		}
 		Object fonts = resources->lookup("Font");
+		bool changed = false;
 		for (int i = 0; fonts.isDict() && i < fonts.dictGetLength(); i++) {
 			const Object &reference = fonts.dictGetValNF(i);
 			if (reference.isRef() && !visited.insert(reference.getRefNum()).second) {
@@ -355,7 +584,19 @@ struct PageReader::State {
 			Object font = fonts.dictGetVal(i);
 			if (font.isDict()) {
 				KeepFont(font);
+				const bool composite = font.dictLookup("Subtype").isName("Type0");
+				if (composite && (CompleteCJKFont(font) || CompleteIdentity(font))) {
+					if (reference.isRef()) {
+						doc.getXRef()->setModifiedObject(&font, reference.getRef());
+					} else {
+						changed = true;
+					}
+				}
 			}
+		}
+		const Object &fonts_reference = resources->lookupNF("Font");
+		if (changed && fonts_reference.isRef()) {
+			doc.getXRef()->setModifiedObject(&fonts, fonts_reference.getRef());
 		}
 		Object forms = resources->lookup("XObject");
 		for (int i = 0; forms.isDict() && i < forms.dictGetLength(); i++) {
@@ -431,13 +672,16 @@ std::vector<Word> PageReader::Words(int page_index) {
 	std::map<const TextFontInfo *, FontStyle> styles;
 	ForEachWord(*list, [&](const TextWord &source) {
 		Word word;
-		word.text = JoinNegations(TakeText(source.getText()));
+		word.text = WithoutSoftHyphens(JoinNegations(TakeText(source.getText())), source);
 		source.getBBox(&word.x0, &word.y0, &word.x1, &word.y1);
 		word.has_font = true;
 		word.font_size = source.getFontSize();
 		word.baseline = source.getBaseline();
 		word.drawn_at = source.getCharPos();
 		word.rotation = source.getRotation();
+		if (const double size = output.SizeAt(source.getCharPos())) {
+			SetTypeSize(word, size);
+		}
 		word.has_space_after = source.hasSpaceAfter();
 		word.space_drawn_before = output.SpaceBefore(source.getCharPos());
 		word.space_drawn_after = output.SpaceAfter(source.getCharPos() + source.getCharLen());
@@ -455,6 +699,8 @@ std::vector<Word> PageReader::Words(int page_index) {
 		}
 		words.push_back(std::move(word));
 	});
+	FindVerticalText(words);
+	ToLogicalOrder(words);
 	return words;
 }
 

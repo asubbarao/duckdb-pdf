@@ -59,6 +59,11 @@ set(TESSDATA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tessdata)
 set(TESSDATA_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_tessdata.py)
 set(TESSDATA_GEN ${CMAKE_CURRENT_BINARY_DIR}/tessdata_embed.cpp)
 set(TESSDATA_FILES ${TESSDATA_DIR}/eng.traineddata)
+# cmaps_embed.cpp — generated: Adobe's Chinese, Japanese and Korean encodings,
+# which a PDF names without defining them. Read by cjk_cmaps.cpp.
+set(CMAPS_DATA ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cmaps/cmaps.bin)
+set(CMAPS_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_cmaps.py)
+set(CMAPS_GEN ${CMAKE_CURRENT_BINARY_DIR}/cmaps_embed.cpp)
 find_package(
   Python3
   COMPONENTS Interpreter
@@ -76,6 +81,12 @@ add_custom_command(
           ${TESSDATA_GEN}
   DEPENDS ${TESSDATA_SCRIPT} ${TESSDATA_FILES}
   COMMENT "Embedding tessdata_fast eng into tessdata_embed.cpp"
+  VERBATIM)
+add_custom_command(
+  OUTPUT ${CMAPS_GEN}
+  COMMAND ${Python3_EXECUTABLE} ${CMAPS_SCRIPT} ${CMAPS_DATA} ${CMAPS_GEN}
+  DEPENDS ${CMAPS_SCRIPT} ${CMAPS_DATA}
+  COMMENT "Embedding the CJK encodings into cmaps_embed.cpp"
   VERBATIM)
 set(EXTENSION_SOURCES
     src/pdf_extension.cpp
@@ -134,11 +145,13 @@ set(EXTENSION_SOURCES
     src/qpdf_text.cpp
     src/poppler_private_ops.cpp
     src/glyph_names.cpp
+    src/logical_order.cpp
     src/content_redactor.cpp
     src/page_drawing.cpp
     src/page_reader.cpp
     src/qpdf_redact.cpp
     src/check_pdf.cpp
+    src/cjk_cmaps.cpp
     src/pdfa_check.cpp
     src/pdfa_color.cpp
     src/pdfa_document.cpp
@@ -156,7 +169,8 @@ set(EXTENSION_SOURCES
     src/redact_text.cpp
     src/page_scan.cpp
     ${BASE14_FONT_GEN}
-    ${TESSDATA_GEN})
+    ${TESSDATA_GEN}
+    ${CMAPS_GEN})
 
 # vision_ocr.mm — Apple Vision only (Objective-C++, ARC). Other platforms get a
 # stub that reports the backend as unavailable.
@@ -205,6 +219,7 @@ endif()
 
 set_source_files_properties(${BASE14_FONT_GEN} PROPERTIES GENERATED TRUE)
 set_source_files_properties(${TESSDATA_GEN} PROPERTIES GENERATED TRUE)
+set_source_files_properties(${CMAPS_GEN} PROPERTIES GENERATED TRUE)
 
 # C++ isolation (NOT on the DuckDB-facing sources — ODR with C++11
 # libduckdb_static): qpdf_*.cpp + content_redactor.cpp — qpdf headers need C++17

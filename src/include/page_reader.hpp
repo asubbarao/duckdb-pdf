@@ -41,6 +41,10 @@ struct Word {
 	// Whether the page draws a space character right before or after the word.
 	bool space_drawn_before = false;
 	bool space_drawn_after = false;
+	// Set by ToLogicalOrder: whether the line around the word is read from right to left,
+	// and the run of words read the other way, such as a Latin name, that it belongs to.
+	bool right_to_left = false;
+	int turned_run = -1;
 };
 
 // A straight horizontal or vertical line the page paints: a stroke, a rectangle too thin
