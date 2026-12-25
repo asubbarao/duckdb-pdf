@@ -299,6 +299,7 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 	struct EdgeCluster {
 		double position;
 		size_t count;
+		double only_before; // the start of the column that it is the edge to, 0 for any
 	};
 	const double edge_tol = LAYOUT_GUTTER_EDGE_TOLERANCE;
 	auto cluster_edges = [&](bool right_edges) {
@@ -311,7 +312,7 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 		std::vector<EdgeCluster> clusters;
 		for (double position : positions) {
 			if (clusters.empty() || position - clusters.back().position > edge_tol) {
-				clusters.push_back({position, 1});
+				clusters.push_back({position, 1, 0.0});
 			} else {
 				clusters.back().position =
 				    (clusters.back().position * static_cast<double>(clusters.back().count) + position) /
@@ -402,13 +403,31 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 		                                            LAYOUT_MIN_GUTTER_SIDE_WORDS;
 	                                 }),
 	                  right_edges.end());
+	// The lines of a column may end wherever the words do. Then its longest line is its edge, the
+	// last one that ends before a column whose lines do start at one place.
+	for (size_t r = 0; r < right_edges.size(); r++) {
+		const double start = right_edges[r].position;
+		if (right_edges[r].count < LAYOUT_MIN_GUTTER_SIDE_LINES) {
+			continue;
+		}
+		double reach = page_left;
+		for (size_t i = 0; i < in_lines.size(); i++) {
+			const bool ends_line = i + 1 == in_lines.size() || in_lines[i + 1].line != in_lines[i].line;
+			if (in_lines[i].x1 <= start - narrowest_width &&
+			    (ends_line || std::fabs(in_lines[i + 1].x0 - start) <= edge_tol)) {
+				reach = MaxValue(reach, in_lines[i].x1);
+			}
+		}
+		left_edges.push_back({reach, LAYOUT_MIN_GUTTER_EDGE_SUPPORT, start});
+	}
 	for (const auto &left : left_edges) {
 		if (left.count < LAYOUT_MIN_GUTTER_EDGE_SUPPORT ||
 		    words_left_of(left.position + edge_tol) < LAYOUT_MIN_GUTTER_SIDE_WORDS) {
 			continue;
 		}
 		for (const auto &right : right_edges) {
-			if (right.position - left.position < narrowest_width) {
+			if (right.position - left.position < narrowest_width ||
+			    (left.only_before > 0.0 && left.only_before != right.position)) {
 				continue;
 			}
 			const double midpoint = 0.5 * (left.position + right.position);
