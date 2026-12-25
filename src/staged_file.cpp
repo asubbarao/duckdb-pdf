@@ -4,6 +4,7 @@
 #include "staged_file.hpp"
 
 #include <cstdio>
+#include <fstream>
 #include <random>
 #include <stdexcept>
 #include <vector>
@@ -96,6 +97,31 @@ void StagedFile::Commit() {
 		throw std::runtime_error("could not replace PDF output '" + destination + "'");
 	}
 	path.clear();
+}
+
+static bool HasSize(const std::string &path, size_t size) {
+	std::ifstream in(path, std::ios::binary | std::ios::ate);
+	return in && static_cast<size_t>(in.tellg()) == size;
+}
+
+bool ExtractFile(const std::string &path, const unsigned char *data, size_t size) {
+	if (HasSize(path, size)) {
+		return true;
+	}
+	try {
+		StagedFile staged(path);
+		std::ofstream out(staged.TempPath(), std::ios::binary | std::ios::trunc);
+		out.write(reinterpret_cast<const char *>(data), static_cast<std::streamsize>(size));
+		out.close();
+		if (!out) {
+			return false;
+		}
+		staged.Commit();
+		return true;
+	} catch (const std::exception &) {
+		// Windows cannot replace a file that another process has just written and opened.
+		return HasSize(path, size);
+	}
 }
 
 } // namespace pdf_files

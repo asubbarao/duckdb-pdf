@@ -62,11 +62,11 @@ def main() -> int:
         out.write("// Source: third_party/tessdata/ (tessdata_fast eng, Apache-2.0).\n")
         out.write("// Declares pdf_ocr::EnsureBundledTessdataDir / HasBundledTessdata\n")
         out.write("// (see ocr_ops.hpp). No extension headers — keeps this TU isolatable.\n\n")
+        out.write('#include "staged_file.hpp"\n\n')
         out.write("#include <cerrno>\n")
         out.write("#include <cstdio>\n")
         out.write("#include <cstdlib>\n")
         out.write("#include <cstring>\n")
-        out.write("#include <fstream>\n")
         out.write("#include <string>\n\n")
         out.write("#ifdef _WIN32\n")
         out.write("#include <direct.h>\n")
@@ -127,39 +127,6 @@ return errno == EEXIST;
 #endif
 }
 
-static bool WriteFileIfNeeded(const std::string &path, const unsigned char *data, size_t size) {
-{
-std::ifstream in(path, std::ios::binary | std::ios::ate);
-if (in && static_cast<size_t>(in.tellg()) == size) {
-return true;
-}
-}
-const std::string tmp = path + ".tmp";
-{
-std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-if (!out) {
-return false;
-}
-out.write(reinterpret_cast<const char *>(data), static_cast<std::streamsize>(size));
-if (!out) {
-return false;
-}
-}
-#ifdef _WIN32
-_unlink(path.c_str());
-if (rename(tmp.c_str(), path.c_str()) != 0) {
-_unlink(tmp.c_str());
-return false;
-}
-#else
-if (rename(tmp.c_str(), path.c_str()) != 0) {
-std::remove(tmp.c_str());
-return false;
-}
-#endif
-return true;
-}
-
 namespace pdf_ocr {
 
 // Extract bundled language models (currently eng from tessdata_fast) into a
@@ -192,7 +159,7 @@ if (!EnsureDir(dir)) {
 return std::string();
 }
 const std::string path = dir + sep + hit->filename;
-if (!WriteFileIfNeeded(path, hit->data, hit->size)) {
+if (!pdf_files::ExtractFile(path, hit->data, hit->size)) {
 return std::string();
 }
 return dir;
