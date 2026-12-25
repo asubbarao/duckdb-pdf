@@ -62,11 +62,15 @@ struct PdfRedactState : public GlobalTableFunctionState {
 	}
 };
 
-// Lateral (pure in-out) bind data is schema-only; dpi/password are fixed defaults.
-struct PdfRedactLateralBindData : public TableFunctionData {};
+struct PdfRedactLateralBindData : public TableFunctionData {
+	// The arguments are constants instead of columns. DuckDB then offers the same input row
+	// again until a call returns no rows.
+	bool constant_input = false;
+};
 
 // Per-thread local state for pdf_redact_lateral (NOT global state).
 struct PdfRedactLateralState : public LocalTableFunctionState {
+	bool finished = false;
 	idx_t current_row = 0;
 	bool row_active = false;
 	idx_t emit_idx = 0;
@@ -486,11 +490,13 @@ static void PdfRedactScan(ClientContext &context, TableFunctionInput &data_p, Da
 // with in_out functions — dpi defaults to 200, password to ''.
 // =============================================================================
 
-static unique_ptr<FunctionData> PdfRedactLateralBind(ClientContext &, TableFunctionBindInput &,
+static unique_ptr<FunctionData> PdfRedactLateralBind(ClientContext &, TableFunctionBindInput &input,
                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
 	return_types = {LogicalType::INTEGER, LogicalType::BOOLEAN, LogicalType::INTEGER, LogicalType::VARCHAR};
 	names = {"page", "redacted", "boxes_applied", "method"};
-	return make_uniq<PdfRedactLateralBindData>();
+	auto result = make_uniq<PdfRedactLateralBindData>();
+	result->constant_input = !input.inputs.empty();
+	return std::move(result);
 }
 
 static unique_ptr<LocalTableFunctionState> PdfRedactLateralLocalInit(ExecutionContext &, TableFunctionInitInput &,
@@ -509,7 +515,7 @@ static OperatorResultType PdfRedactLateralInOut(ExecutionContext &context, Table
                                                 DataChunk &output) {
 	auto &state = data_p.local_state->Cast<PdfRedactLateralState>();
 
-	if (input.size() == 0) {
+	if (input.size() == 0 || state.finished) {
 		output.SetChildCardinality(0);
 		return OperatorResultType::FINISHED;
 	}
@@ -592,6 +598,7 @@ static OperatorResultType PdfRedactLateralInOut(ExecutionContext &context, Table
 	// Chunk fully consumed. Reset for the next input chunk. Do NOT return
 	// FINISHED here — that requires an empty output chunk.
 	state.current_row = 0;
+	state.finished = data_p.bind_data->Cast<PdfRedactLateralBindData>().constant_input;
 	return OperatorResultType::NEED_MORE_INPUT;
 }
 
