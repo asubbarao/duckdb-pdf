@@ -311,7 +311,7 @@ void DrawValue(QPDF &doc, DocumentFonts &fonts, const Field &field, QPDFObjectHa
 	const int flags = helper.getFlags();
 	const bool list_box = choice && !(flags & ff_ch_combo);
 	std::vector<std::string> values;
-	const auto stored = helper.getValue();
+	const auto stored = field.Value();
 	if (stored.isString()) {
 		values.push_back(stored.getUTF8Value());
 	} else if (stored.isArray()) {
@@ -436,7 +436,7 @@ void DrawMissingStates(QPDF &doc, const Field &field) {
 			}
 		}
 		if (state.empty() && field.Helper().isCheckbox()) {
-			const auto value = field.Helper().getValue();
+			const auto value = field.Value();
 			state = value.isName() && value.getName() != "/Off" ? value.getName() : "/Yes";
 		}
 		if (!state.empty() && !normal.getKeyIfDict(state).isStream()) {

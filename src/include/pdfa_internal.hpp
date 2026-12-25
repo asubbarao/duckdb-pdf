@@ -32,6 +32,9 @@ public:
 	void Broken(const Rule &rule, const std::string &detail, QPDFObjectHandle where = QPDFObjectHandle(), int page = 0);
 	void Broken(const Rule &rule, const std::string &detail, int object_id, int page);
 
+	// The content of a stream. One that cannot be decoded breaks a rule and is read as empty.
+	std::string Decode(QPDFObjectHandle stream, int page = 0);
+
 	QPDF &doc;
 	const std::string &bytes;
 	const int part;

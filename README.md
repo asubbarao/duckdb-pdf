@@ -134,7 +134,8 @@ SELECT title FROM pdf_info('locked.pdf', password := 'secret');
 
 - **A file as a table.** `FROM 'file.pdf'` is `FROM read_pdf('file.pdf')`, for a path, glob or URL that ends
   in `.pdf`. A table, view or CTE of that name goes first. It works once the extension is loaded.
-- **Files that cannot be read.** A damaged, locked or missing file is an error. With
+- **Files that cannot be read.** Damage is repaired in memory where possible. A file that stays unreadable,
+  is locked or is missing is an error. With
   `ignore_errors := true` it is skipped. `read_pdf`, `read_pdf_words`, `pdf_info`,
   `pdf_objects` and the table form of `pdf_render` take it. `pdf_check` does not, because
   no rows from it means no findings.

@@ -5,7 +5,7 @@
 #include "qpdf_internal.hpp"
 
 #include <qpdf/Constants.h>
-#include <qpdf/Pl_String.hh>
+#include <qpdf/Pipeline.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFAnnotationObjectHelper.hh>
 #include <qpdf/QPDFObjGen.hh>
@@ -378,19 +378,40 @@ DocumentStats InspectDocument(const std::string &pdf_bytes, const std::string &p
 	return s;
 }
 
+namespace {
+
+// Collects the JSON, and ends when the query is cancelled.
+class JsonSink : public Pipeline {
+public:
+	JsonSink() : Pipeline("json", nullptr) {
+	}
+	void write(unsigned char const *data, size_t length) override {
+		if (++writes % 1024 == 0) {
+			pdf_interrupt::Check();
+		}
+		text.append(reinterpret_cast<const char *>(data), length);
+	}
+	void finish() override {
+	}
+	std::string text;
+
+private:
+	size_t writes = 0;
+};
+
+} // namespace
+
 std::string WriteJson(const std::string &pdf_bytes, const std::string &password, int json_version) {
 	if (json_version < 1) {
 		throw std::runtime_error("json_version must be >= 1");
 	}
 	QPDF doc;
 	OpenQpdfBytes(doc, pdf_bytes, password);
-	std::string out;
-	Pl_String pipe("json", nullptr, out);
+	JsonSink sink;
 	// Structure-only: do not inline stream bytes (images/fonts) into the JSON.
 	std::set<std::string> wanted; // empty => all objects
-	doc.writeJSON(json_version, &pipe, qpdf_dl_none, qpdf_sj_none, /*file_prefix=*/"", wanted);
-	pipe.finish();
-	return out;
+	doc.writeJSON(json_version, &sink, qpdf_dl_none, qpdf_sj_none, /*file_prefix=*/"", wanted);
+	return std::move(sink.text);
 }
 
 } // namespace pdf_qpdf

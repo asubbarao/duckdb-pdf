@@ -208,6 +208,22 @@ void ThrowPdfError(const string &function, const string &path, const std::except
 	throw InvalidInputException("%s: %s", function, string(error.what()));
 }
 
+static unique_ptr<poppler::document> OpenDocument(const string &bytes, const string &password) {
+	return unique_ptr<poppler::document>(
+	    poppler::document::load_from_raw_data(bytes.data(), static_cast<int>(bytes.size()), password, password));
+}
+
+// The document as qpdf reads it, which rebuilds some tables of objects that Poppler gives up on. NULL when it cannot.
+static unique_ptr<string> RepairForPoppler(const string &bytes, const string &password) {
+	try {
+		auto repaired = make_uniq<string>(pdf_qpdf::RepairedBytes(bytes, password));
+		return repaired->size() > static_cast<size_t>(NumericLimits<int>::Maximum()) ? nullptr : std::move(repaired);
+	} catch (const std::exception &) {
+		pdf_interrupt::Check();
+		return nullptr;
+	}
+}
+
 PdfDocument LoadDoc(const string &function, const string &bytes, const string &password, const string &path) {
 	PopplerDocGuard poppler_guard;
 	// poppler's load_from_raw_data takes an int length; guard against silent
@@ -215,8 +231,14 @@ PdfDocument LoadDoc(const string &function, const string &bytes, const string &p
 	if (bytes.size() > (size_t)NumericLimits<int>::Maximum()) {
 		throw IOException("%s: '%s' is too large (%lld bytes; max ~2 GiB)", function, path, (long long)bytes.size());
 	}
-	auto doc = unique_ptr<poppler::document>(
-	    poppler::document::load_from_raw_data(bytes.data(), (int)bytes.size(), password, password));
+	auto doc = OpenDocument(bytes, password);
+	unique_ptr<string> repaired;
+	if (!doc || (!doc->is_locked() && doc->pages() <= 0)) {
+		repaired = RepairForPoppler(bytes, password);
+		if (repaired) {
+			doc = OpenDocument(*repaired, password);
+		}
+	}
 	if (!doc) {
 		ThrowUnreadable(function, path);
 	}
@@ -230,7 +252,9 @@ PdfDocument LoadDoc(const string &function, const string &bytes, const string &p
 	// bundled base-14 substitute fonts so subsequent rasterization does not depend
 	// on system fontconfig (community/vcpkg binaries ship without it).
 	PreparePopplerForRendering();
-	return PdfDocument(std::move(doc), bytes, password);
+	PdfDocument result(std::move(doc), repaired ? *repaired : bytes, password);
+	result.KeepBytes(std::move(repaired));
+	return result;
 }
 
 } // namespace pdf

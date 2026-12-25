@@ -95,7 +95,7 @@ StreamData::StreamData(QPDFObjectHandle stream) {
 	const bool is_read = stream.pipeStreamData(&sink, &is_decoded, 0, qpdf_dl_generalized, false, false);
 	sink.RethrowError();
 	if (!is_read || !is_decoded) {
-		throw std::runtime_error("the stream of object " + std::to_string(stream.getObjectID()) + " cannot be decoded");
+		throw DamagedStream("the stream of object " + std::to_string(stream.getObjectID()) + " cannot be decoded");
 	}
 }
 

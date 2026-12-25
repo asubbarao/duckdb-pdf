@@ -31,8 +31,8 @@ static IccHeader ReadIccHeader(QPDFObjectHandle stream) {
 	std::string bytes;
 	try {
 		bytes = pdf_qpdf::StreamData(stream).Bytes();
-	} catch (const std::exception &) {
-		return header; // cannot be decoded
+	} catch (const pdf_qpdf::DamagedStream &) {
+		return header;
 	}
 	if (bytes.size() < 128) {
 		return header;
@@ -86,26 +86,26 @@ void CheckOutputIntents(Checker &checker) {
 }
 
 // How an object is written, with what it refers to written out, to compare two of them.
-static std::string Spelled(QPDFObjectHandle object, int depth = 0) {
+static std::string Spelled(Checker &checker, QPDFObjectHandle object, int depth = 0) {
 	if (depth > 20) {
 		return "";
 	}
 	std::string spelled;
 	if (object.isStream()) {
-		spelled = pdf_qpdf::StreamData(object).Bytes();
+		spelled = checker.Decode(object);
 		object = object.getDict();
 	}
 	if (object.isArray()) {
 		spelled += "[";
 		for (auto &item : object.getArrayAsVector()) {
-			spelled += Spelled(item, depth + 1) + " ";
+			spelled += Spelled(checker, item, depth + 1) + " ";
 		}
 		return spelled + "]";
 	}
 	if (object.isDictionary()) {
 		for (auto &entry : object.getDictAsMap()) {
 			if (entry.first != "/Length" && entry.first != "/Filter" && entry.first != "/DecodeParms") {
-				spelled += entry.first + " " + Spelled(entry.second, depth + 1) + " ";
+				spelled += entry.first + " " + Spelled(checker, entry.second, depth + 1) + " ";
 			}
 		}
 		return spelled;
@@ -167,7 +167,7 @@ void ColorChecker::CheckSeparation(QPDFObjectHandle space, int page) {
 		return;
 	}
 	const std::string name = space.getArrayItem(1).unparse();
-	const std::string made = Spelled(space.getArrayItem(2)) + " " + Spelled(space.getArrayItem(3));
+	const std::string made = Spelled(checker, space.getArrayItem(2)) + " " + Spelled(checker, space.getArrayItem(3));
 	const auto known = separations.emplace(name, made);
 	if (!known.second && known.first->second != made) {
 		checker.Broken(SAME_SEPARATION, name, space, page);

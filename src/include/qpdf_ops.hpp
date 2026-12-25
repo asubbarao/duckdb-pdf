@@ -370,5 +370,7 @@ std::string WriteJson(const std::string &pdf_bytes, const std::string &password,
 // objects that do not exist. Writes a new file at `output`. Does not attempt OCR
 // or raster rebuilds. Password may be empty.
 void Repair(const std::string &input, const std::string &output, const std::string &password);
+// The bytes of a document that only qpdf can open, written anew for other readers. Still encrypted.
+std::string RepairedBytes(const std::string &pdf_bytes, const std::string &password);
 
 } // namespace pdf_qpdf
