@@ -34,6 +34,17 @@ SELECT page, field_name, value FROM pdf_objects('test/data/unlisted_form.pdf', k
 1	name	Ada
 1	city	NULL
 
+# They can be filled, and the result lists them.
+statement ok
+SET VARIABLE filled = pdf_fill_form('test/data/unlisted_form.pdf', '{TEST_DIR}/listed.pdf', {city: 'London'});
+
+query III
+SELECT page, field_name, value
+FROM pdf_objects(getvariable('filled'), kind := 'form_fields');
+----
+1	name	Ada
+1	city	London
+
 # One of the two boxes kept an old value.
 query II
 SELECT field_name, value FROM pdf_objects('test/data/stale_form.pdf', kind := 'form_fields');

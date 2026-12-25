@@ -49,6 +49,32 @@ std::map<QPDFObjGen, size_t> FieldOrder(QPDF &doc) {
 	return order;
 }
 
+// Lists the fields that stand on a page only, which some writers forget to put into the form, or make no form at all.
+void CompleteForm(QPDF &doc) {
+	auto form = doc.getRoot().getKey("/AcroForm");
+	if (!form.isDictionary()) {
+		form = doc.getRoot().replaceKeyAndGetNew("/AcroForm", QPDFObjectHandle::newDictionary());
+	}
+	auto listed = form.getKey("/Fields");
+	if (!listed.isArray()) {
+		listed = form.replaceKeyAndGetNew("/Fields", QPDFObjectHandle::newArray());
+	}
+	auto known = FieldOrder(doc);
+	for (auto &page : QPDFPageDocumentHelper(doc).getAllPages()) {
+		pdf_interrupt::Check();
+		for (auto &annotation : page.getAnnotations("/Widget")) {
+			auto node = annotation.getObjectHandle();
+			QPDFObjGen::set seen;
+			while (seen.add(node) && node.getKey("/Parent").isDictionary()) {
+				node = node.getKey("/Parent");
+			}
+			if (node.isIndirect() && node.hasKey("/T") && known.emplace(node.getObjGen(), known.size()).second) {
+				listed.appendItem(node);
+			}
+		}
+	}
+}
+
 // The text of a name object, without its slash. Names are bytes; most writers use UTF-8 or Latin-1.
 std::string NameText(const std::string &name) {
 	auto text = name.substr(1);
@@ -294,32 +320,78 @@ void DrawMissing(QPDF &doc, DocumentFonts &fonts, bool redraw_all, const std::ve
 	}
 }
 
+// Draws the widgets of a page as part of its content. The same as QPDFPageDocumentHelper::flattenAnnotations, which
+// collects all names in use again for every widget and so takes minutes for a page with 20,000 of them.
+void DrawWidgets(QPDF &doc, QPDFAcroFormDocumentHelper &acroform, QPDFPageObjectHelper &page,
+                 std::vector<QPDFAnnotationObjectHelper> &widgets) {
+	auto page_object = page.getObjectHandle();
+	auto resources = page.getAttribute("/Resources", true);
+	if (!resources.isDictionary()) {
+		resources = page_object.replaceKeyAndGetNew("/Resources", QPDFObjectHandle::newDictionary());
+	}
+	auto rotation = page.getAttribute("/Rotate", false);
+	const int rotate = rotation.isInteger() ? rotation.getIntValueAsInt() : 0;
+	const auto names = resources.getResourceNames();
+	auto drawings = QPDFObjectHandle::newDictionary();
+	std::string content;
+	int suffix = 1;
+	for (auto &widget : widgets) {
+		pdf_interrupt::Check();
+		auto look = widget.getAppearanceStream("/N");
+		if (!look.isStream()) {
+			continue;
+		}
+		auto look_resources = look.getDict().getKey("/Resources");
+		if (look_resources.isIndirect()) {
+			look_resources = look.getDict().replaceKeyAndGetNew("/Resources", look_resources.shallowCopy());
+		}
+		if (look_resources.isDictionary()) {
+			look_resources.mergeResources(acroform.getFieldForAnnotation(widget).getDefaultResources());
+		}
+		while (names.count("/Fxo" + std::to_string(suffix)) > 0) {
+			suffix++;
+		}
+		const auto name = "/Fxo" + std::to_string(suffix);
+		const auto drawing = widget.getPageContentForAppearance(name, rotate, 0, an_invisible | an_hidden);
+		if (!drawing.empty()) {
+			drawings.replaceKey(name, look);
+			suffix++;
+			content += drawing;
+		}
+	}
+	if (content.empty()) {
+		return;
+	}
+	auto added = QPDFObjectHandle::newDictionary();
+	added.replaceKey("/XObject", drawings);
+	resources.mergeResources(added);
+	page.addPageContents(doc.newStream("q\n"), true);
+	page.addPageContents(doc.newStream("\nQ\n" + content), false);
+}
+
 // Makes the widgets part of the page. Comments, links and other annotations stay as they are.
 void Flatten(QPDF &doc, DocumentFonts &fonts, QPDFAcroFormDocumentHelper &acroform, const std::vector<Field> &fields) {
 	DrawMissing(doc, fonts, acroform.getNeedAppearances(), fields, true);
-	// Otherwise qpdf keeps the widgets, and the viewer would redraw them.
-	acroform.setNeedAppearances(false);
-
-	std::vector<std::pair<QPDFObjectHandle, QPDFObjectHandle>> kept;
 	for (auto &page : QPDFPageDocumentHelper(doc).getAllPages()) {
 		pdf_interrupt::Check();
-		auto widgets = QPDFObjectHandle::newArray();
+		std::vector<QPDFAnnotationObjectHelper> widgets;
 		auto others = QPDFObjectHandle::newArray();
 		for (auto &annotation : page.getAnnotations()) {
-			(annotation.getSubtype() == "/Widget" ? widgets : others).appendItem(annotation.getObjectHandle());
+			if (annotation.getSubtype() == "/Widget") {
+				widgets.push_back(annotation);
+			} else {
+				others.appendItem(annotation.getObjectHandle());
+			}
 		}
 		BalanceContent(doc, page);
-		page.getObjectHandle().replaceKey("/Annots", widgets);
-		kept.emplace_back(page.getObjectHandle(), others);
-	}
-	QPDFPageDocumentHelper(doc).flattenAnnotations();
-	for (auto &page : kept) {
-		if (page.second.getArrayNItems() > 0) {
-			page.first.replaceKey("/Annots", page.second);
+		DrawWidgets(doc, acroform, page, widgets);
+		if (others.getArrayNItems() > 0) {
+			page.getObjectHandle().replaceKey("/Annots", others);
 		} else {
-			page.first.removeKey("/Annots");
+			page.getObjectHandle().removeKey("/Annots");
 		}
 	}
+	doc.getRoot().removeKey("/AcroForm");
 }
 
 } // namespace
@@ -328,14 +400,7 @@ std::vector<FormField> ReadFormFields(const std::string &pdf_bytes, const std::s
 	std::vector<FormField> result;
 	QPDF doc;
 	OpenQpdfBytes(doc, pdf_bytes, password);
-	// qpdf also lists the fields that the form leaves out and that stand on a page only, but not without any form.
-	auto root = doc.getRoot();
-	if (!root.getKey("/AcroForm").isDictionary()) {
-		root.replaceKey("/AcroForm", QPDFObjectHandle::newDictionary());
-	}
-	if (!root.getKey("/AcroForm").getKey("/Fields").isArray()) {
-		root.getKey("/AcroForm").replaceKey("/Fields", QPDFObjectHandle::newArray());
-	}
+	CompleteForm(doc);
 	QPDFAcroFormDocumentHelper acroform(doc);
 	std::map<QPDFObjGen, int> widget_page; // 1-based
 	int page_number = 0;
@@ -382,6 +447,7 @@ void FillForm(const std::string &input, const std::string &output, const std::ve
               const std::string &password) {
 	QPDF doc;
 	OpenQpdfFile(doc, input, password);
+	CompleteForm(doc);
 	QPDFAcroFormDocumentHelper acroform(doc);
 	auto fields = CollectFields(doc, acroform);
 	DocumentFonts fonts(doc);

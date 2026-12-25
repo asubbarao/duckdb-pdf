@@ -105,8 +105,8 @@ inside formulas and labels in figures.
 | F15 | `pdf_redact` keeps links, comments, form fields and tags on pages without a box, and those that no box touches where `method := 'text'` keeps the page | done |
 | F16 | `pdf_sign` signs a file that is signed already, by appending to it, so the first signature stays valid | done |
 | F18 | Files that Poppler cannot open are repaired in memory with qpdf first. Of 1,652 damaged files, 126 more give their text | done |
-| F19 | `pdf_objects` lists form fields that stand on a page but not in the form, as PyMuPDF does, and the value of the field instead of an old copy in a widget | done |
-| F17 | Flattening 20,000 fields on one page takes over 30 s and cannot be stopped | next |
+| F19 | `pdf_objects` lists form fields that stand on a page but not in the form, as PyMuPDF does, and `pdf_fill_form` fills them. The value is that of the field, not an old copy in a widget | done |
+| F17 | Flattening 20,000 fields on one page takes 2.2 s instead of over 30 s and can be cancelled | done |
 
 ## 2. Speed
 
