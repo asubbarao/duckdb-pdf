@@ -92,6 +92,8 @@ class Document:
         code = pick(["background:#f2f2f2;padding:6px;", "border:1px solid #999;padding:6px;", "margin-left:2em;"])
         self.quote_marks = ""
         quote = pick(["border-left:3px solid #999;padding-left:1em;margin-left:0;", "margin:0.8em 3em;", "font-style:italic;margin:0.8em 2em;"])
+        if self.language != "en":
+            quote = "margin:0.8em 3em;"  # these fonts have no italic
         if "italic" in quote:
             self.quote_marks = "*"
         # Nothing on the page tells two kinds of heading apart that look the same.

@@ -418,6 +418,7 @@ std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end, 
 		return starts;
 	}
 	std::vector<LineIterator> starts {begin};
+	bool item_ended = false;
 	for (auto column = begin; column != end;) {
 		auto column_end = column + 1;
 		double left = column->x0;
@@ -440,6 +441,15 @@ std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end, 
 		auto is_indented = [&](LineIterator line) {
 			return line->x0 - left > 0.7 * (line->y1 - line->y0);
 		};
+		// An item ends where a line starts further out than its marker, or below the marker
+		// after others hung below the text.
+		auto leaves_item = [&](LineIterator line) {
+			const double tolerance = 0.3 * (line->y1 - line->y0);
+			return is_item && !item_ended && column == begin && begin->words.size() > 1 &&
+			       (line->x0 < begin->x0 - tolerance ||
+			        (line - 1 != begin && line->x0 < begin->x0 + tolerance &&
+			         std::fabs((line - 1)->x0 - begin->words[1].x0) < tolerance));
+		};
 		for (auto line = column; line != column_end; ++line) {
 			if (line == begin) {
 				continue;
@@ -456,6 +466,9 @@ std::vector<LineIterator> ParagraphStarts(LineIterator begin, LineIterator end, 
 				starts_here =
 				    !goes_on && TrailingLineHyphenBytes((line - 1)->text) == 0 &&
 				    (starts_here || HadRoomFor(*(line - 1), *line, left, right) || TypeChanges(*(line - 1), *line));
+			}
+			if (leaves_item(line)) {
+				starts_here = item_ended = true;
 			}
 			if (starts_here) {
 				starts.push_back(line);
@@ -550,12 +563,20 @@ bool IsHeadingByStyle(LineIterator begin, LineIterator end, double body_size, bo
 	const bool bold = std::all_of(words.begin(), words.end(), [](const Span &word) { return word.style.bold; });
 	const bool italic = std::all_of(words.begin(), words.end(), [](const Span &word) { return word.style.italic; });
 	const bool numbered = words.size() > 1 && IsSectionNumber(words.front().text);
-	return bold || (numbered && end - begin == 1 && (italic || IsInCapitals(*begin, body_size)));
+	const bool in_capitals = end - begin == 1 && IsInCapitals(*begin, body_size);
+	return bold || (in_capitals && (numbered || words.size() < 6)) || (numbered && end - begin == 1 && italic);
 }
 
 // "3. " in front of an element: an item of a list, or the number of a section.
 bool StartsWithListNumber(const PdfElementRow &element) {
 	return element.element_type == "list_item" && isdigit(static_cast<unsigned char>(element.text[0]));
+}
+
+// Whether two items stand below each other in one list: "2. " after "1. ".
+bool IsNextItem(const PdfElementRow &item, const PdfElementRow &next) {
+	return StartsWithListNumber(item) && StartsWithListNumber(next) &&
+	       std::stoi(next.text) == std::stoi(item.text) + 1 &&
+	       item.text[item.text.find_first_not_of("0123456789")] == next.text[next.text.find_first_not_of("0123456789")];
 }
 
 // A number alone in the type of a heading.
@@ -1086,7 +1107,7 @@ string ToMarkdown(std::vector<PdfElementPage> &pages) {
 		// A title with a number in front looks like an item of a list, but text follows it and not
 		// the next item.
 		const bool is_title = StartsWithListNumber(*element) && may_be_heading[index] &&
-		                      !(next != elements.end() && StartsWithListNumber(*next)) &&
+		                      !(next != elements.end() && IsNextItem(*element, *next)) &&
 		                      IsHeadingByStyle(starts[0], starts[1], body_size, true);
 		const bool is_list_item = element->element_type == "list_item" && !is_title;
 		for (size_t i = 0; i + 1 < starts.size(); i++) {

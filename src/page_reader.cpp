@@ -516,6 +516,24 @@ void FindVerticalText(std::vector<Word> &words) {
 
 } // namespace
 
+namespace {
+
+// The first character of a word that is no quotation mark, comma or other sign, whose font may
+// be another. In Hebrew and Arabic the comma after a word comes first here.
+int FirstLetter(const TextWord &word) {
+	for (int i = 0; i < word.getLength(); i++) {
+		const Unicode character = *word.getChar(i);
+		const bool is_sign = character < 0x80 ? !std::isalnum(static_cast<int>(character))
+		                                      : character == 0x60C || (character >= 0x2010 && character <= 0x2027);
+		if (!is_sign) {
+			return i;
+		}
+	}
+	return 0;
+}
+
+} // namespace
+
 struct PageReader::State {
 	std::deque<std::vector<unsigned char>> kept; // backs the streams put into the document
 	size_t kept_bytes = 0;
@@ -712,10 +730,11 @@ std::vector<Word> PageReader::Words(int page_index) {
 		word.space_drawn_before = output.SpaceBefore(source.getCharPos());
 		word.space_drawn_after = output.SpaceAfter(source.getCharPos() + source.getCharLen());
 		if (source.getLength() > 0) {
-			if (const GooString *name = source.getFontName(0)) {
+			const int letter = FirstLetter(source);
+			if (const GooString *name = source.getFontName(letter)) {
 				word.font_name = name->toStr();
 			}
-			if (const TextFontInfo *font = source.getFontInfo(0)) {
+			if (const TextFontInfo *font = source.getFontInfo(letter)) {
 				auto known = styles.find(font);
 				if (known == styles.end()) {
 					known = styles.emplace(font, StyleOf(*font)).first;
