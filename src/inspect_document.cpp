@@ -220,6 +220,26 @@ struct PdfInfoState : public GlobalTableFunctionState {
 	}
 };
 
+// Title, author and the like. Poppler reads those in PDFDocEncoding as Latin-1, where the codes of its quotes, dashes
+// and further letters are control characters.
+static string MetadataText(const poppler::ustring &text) {
+	static const uint16_t SPACING_ACCENTS[] = {0x02D8, 0x02C7, 0x02C6, 0x02D9, 0x02DD, 0x02DB, 0x02DA, 0x02DC};
+	static const uint16_t HIGH[] = {0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x0192, 0x2044,
+	                                0x2039, 0x203A, 0x2212, 0x2030, 0x201E, 0x201C, 0x201D, 0x2018,
+	                                0x2019, 0x201A, 0x2122, 0xFB01, 0xFB02, 0x0141, 0x0152, 0x0160,
+	                                0x0178, 0x017D, 0x0131, 0x0142, 0x0153, 0x0161, 0x017E};
+	auto decoded = text;
+	for (auto &letter : decoded) {
+		const auto code = static_cast<uint32_t>(letter);
+		if (code >= 0x18 && code < 0x20) {
+			letter = static_cast<poppler::ustring::value_type>(SPACING_ACCENTS[code - 0x18]);
+		} else if (code >= 0x80 && code < 0x9F) {
+			letter = static_cast<poppler::ustring::value_type>(HIGH[code - 0x80]);
+		}
+	}
+	return UStringToUtf8(decoded);
+}
+
 static unique_ptr<FunctionData> PdfInfoBind(ClientContext &context, TableFunctionBindInput &input,
                                             vector<LogicalType> &return_types, vector<Identifier> &names) {
 	return_types = {LogicalType::VARCHAR,   LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
@@ -350,7 +370,7 @@ static void PdfInfoScan(ClientContext &context, TableFunctionInput &data_p, Data
 			auto &out = output.data[col];
 			auto id = st.column_ids[col];
 			if (id >= 1 && id <= 6) {
-				OutStringOrNull(out, count, UStringToUtf8(doc->info_key(metadata_keys[id - 1])));
+				OutStringOrNull(out, count, MetadataText(doc->info_key(metadata_keys[id - 1])));
 				continue;
 			}
 			if (id >= 19 && id <= 26) {

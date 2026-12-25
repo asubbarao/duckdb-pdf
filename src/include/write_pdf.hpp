@@ -1,4 +1,4 @@
-// write_pdf: text to PDF with libharu.
+// write_pdf: text to PDF.
 #pragma once
 
 #include "pdf_common.hpp"
@@ -17,7 +17,7 @@ struct PdfWriteOptions {
 	bool landscape = false;
 };
 
-// Core text->PDF renderer using libharu.
+// Core text->PDF renderer.
 // Extracted so both write_pdf scalar AND the COPY (FORMAT pdf) CopyFunction
 // finalize can use exactly the same logic with no behavior divergence.
 // Defaults (letter/10pt/54pt/no meta/hf) exactly reproduce prior behavior for BWC.

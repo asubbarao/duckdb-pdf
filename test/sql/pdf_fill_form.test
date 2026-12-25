@@ -212,9 +212,9 @@ SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {code: '12345
 field 'code' holds at most 8 characters, but the value has 9
 
 statement error
-SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {notes: 'Привет'});
+SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {notes: '東京'});
 ----
-field 'notes' cannot show the value character 1, 'П' (U+041F), is not in WinAnsiEncoding
+field 'notes' cannot show the value character 1, '東' (U+6771), is not in the built-in font
 
 statement error
 SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {send: 'x'});
@@ -266,3 +266,19 @@ query I
 SELECT count(*) FROM glob('__TEST_DIR__/bad.pdf*');
 ----
 0
+
+# A check box without an appearance gets one, so its box and its mark stay on a flattened page.
+query II
+WITH flat AS (
+  SELECT x, pdf_render(pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/box_' || x || '.pdf', MAP {'newsletter': x}, {flatten: true}), 1) AS image
+  FROM (VALUES ('true'), ('false')) t(x))
+SELECT count(DISTINCT image), bool_and(image IS NOT NULL) FROM flat;
+----
+2	true
+
+# Letters outside cp1252 are embedded, in one field of many lines, one of single cells and one that is turned.
+query I
+SELECT pdf_text(pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/letters.pdf',
+                              MAP {'notes': E'Żółw\nЧерепаха', 'sideways': 'Σίσυφος'}, {flatten: true})) SIMILAR TO '(?s).*Żółw.*Черепаха.*';
+----
+true

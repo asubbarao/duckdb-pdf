@@ -141,13 +141,23 @@ TO '__TEST_DIR__/too_many.pdf' (FORMAT pdf, LAYOUT 'table');
 ----
 a table of 50 columns needs
 
-statement error
-COPY (SELECT 1 AS id, 'fine' AS name UNION ALL SELECT 2, 'Привет') TO '__TEST_DIR__/cyrillic.pdf' (FORMAT pdf, LAYOUT 'table');
+statement ok
+COPY (SELECT 1 AS "№", 'Łódź' AS "Город" UNION ALL SELECT 2, 'Київ') TO '__TEST_DIR__/letters.pdf' (FORMAT pdf, LAYOUT 'table');
+
+query I
+SELECT cells FROM read_pdf('__TEST_DIR__/letters.pdf', grain := 'table', auto_ocr := false) ORDER BY row_index;
 ----
-column "name" row 2 character 1, 'П' (U+041F), is not in WinAnsiEncoding
+[№, Город]
+[1, Łódź]
+[2, Київ]
 
 statement error
-COPY (SELECT 1 AS "名") TO '__TEST_DIR__/cyrillic.pdf' (FORMAT pdf, LAYOUT 'table');
+COPY (SELECT 1 AS id, 'fine' AS name UNION ALL SELECT 2, '東京') TO '__TEST_DIR__/kanji.pdf' (FORMAT pdf, LAYOUT 'table');
+----
+column "name" row 2 character 1, '東' (U+6771), is not in the built-in font
+
+statement error
+COPY (SELECT 1 AS "名") TO '__TEST_DIR__/kanji.pdf' (FORMAT pdf, LAYOUT 'table');
 ----
 column name character 1
 

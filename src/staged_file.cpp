@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <fstream>
+#include <cstring>
 #include <random>
 #include <stdexcept>
 #include <vector>
@@ -70,7 +71,8 @@ StagedFile::StagedFile(const std::string &destination_p) : destination(destinati
 		}
 	}
 	if (fd < 0) {
-		throw std::runtime_error("could not create temporary PDF output beside '" + destination + "'");
+		throw std::runtime_error("could not create temporary PDF output beside '" + destination +
+		                         "': " + std::strerror(errno));
 	}
 	close(fd);
 	path = name;
@@ -86,6 +88,7 @@ StagedFile::~StagedFile() {
 void StagedFile::Commit() {
 #ifdef _WIN32
 	if (!MoveFileExA(path.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+		throw std::runtime_error("could not replace PDF output '" + destination + "'");
 #else
 	// Best effort: where this fails, the file has fewer permissions than the old
 	// one, not more.
@@ -93,8 +96,8 @@ void StagedFile::Commit() {
 		(void)chmod(path.c_str(), static_cast<mode_t>(replaced_mode));
 	}
 	if (std::rename(path.c_str(), destination.c_str()) != 0) {
+		throw std::runtime_error("could not replace PDF output '" + destination + "': " + std::strerror(errno));
 #endif
-		throw std::runtime_error("could not replace PDF output '" + destination + "'");
 	}
 	path.clear();
 }

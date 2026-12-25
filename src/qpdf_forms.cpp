@@ -2,7 +2,7 @@
 #include "pdf_interrupt.hpp"
 #include "qpdf_internal.hpp"
 #include "qpdf_ops.hpp"
-#include "text_wrap.hpp"
+#include "qpdf_text.hpp"
 #include "winansi.hpp"
 
 #include <qpdf/Constants.h>
@@ -14,7 +14,6 @@
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
-#include <qpdf/QPDFWriter.hh>
 #include <qpdf/QUtil.hh>
 
 #include <algorithm>
@@ -29,8 +28,6 @@
 namespace pdf_qpdf {
 
 namespace {
-
-using pdf_text::FontWidths;
 
 // One field and the widgets that show it. A radio group is one field with a widget per button, although qpdf
 // counts every widget below a field as a field of its own.
@@ -201,60 +198,78 @@ constexpr double SMALLEST_FONT = 4.0;
 constexpr double LARGEST_AUTOMATIC_FONT = 12.0; // for text that wraps, where the height says nothing
 constexpr double LEADING = 1.15;
 
-// Helvetica, bytes 32 to 255 in WinAnsiEncoding, in thousandths of an em (Adobe font metrics).
-const short HELVETICA[224] = {
-    278,  278, 355, 556,  556, 889, 667, 191, 333, 333, 389, 584,  278, 333, 278,  278, 556,  556,  556, 556,  556,
-    556,  556, 556, 556,  556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722,  722, 667,  611,  778, 722,  278,
-    500,  667, 556, 833,  722, 778, 667, 778, 722, 667, 611, 722,  667, 944, 667,  667, 611,  278,  278, 278,  469,
-    556,  333, 556, 556,  500, 556, 556, 278, 556, 556, 222, 222,  500, 222, 833,  556, 556,  556,  556, 333,  500,
-    278,  556, 500, 722,  500, 500, 500, 334, 260, 334, 584, 0,    556, 0,   222,  556, 333,  1000, 556, 556,  333,
-    1000, 667, 333, 1000, 0,   611, 0,   0,   222, 222, 333, 333,  350, 556, 1000, 333, 1000, 500,  333, 944,  0,
-    500,  667, 278, 333,  556, 556, 556, 556, 260, 556, 333, 737,  370, 556, 584,  333, 737,  333,  400, 584,  333,
-    333,  333, 556, 537,  278, 333, 333, 365, 556, 834, 834, 834,  611, 667, 667,  667, 667,  667,  667, 1000, 722,
-    667,  667, 667, 667,  278, 278, 278, 278, 722, 722, 778, 778,  778, 778, 778,  584, 778,  722,  722, 722,  722,
-    667,  667, 611, 556,  556, 556, 556, 556, 556, 889, 500, 556,  556, 556, 556,  278, 278,  278,  278, 556,  556,
-    556,  556, 556, 556,  556, 584, 611, 556, 556, 556, 556, 500,  556, 500};
+// The font a value is set in: the one the field names, or Helvetica when that one cannot print the text.
+class FieldFont : public pdf_text::LetterWidths {
+public:
+	FieldFont(DocumentFonts &fonts_p, const Field &field, const std::string &resource, const std::string &text)
+	    : resources(QPDFObjectHandle::newDictionary()), fonts(fonts_p) {
+		if (!ReadOwn(field, resource)) {
+			return;
+		}
+		uint32_t letter;
+		for (size_t pos = 0; pos < text.size() && pdf_text::NextLetter(text, pos, letter);) {
+			if (letter != '\n' && OwnWidth(letter) <= 0) {
+				return;
+			}
+		}
+		own = true;
+		resources.replaceKey("/FormFont", own_font);
+	}
 
-struct FormFont {
-	QPDFObjectHandle dict;
-	FontWidths widths;
+	double Width(uint32_t letter) const override {
+		return own ? OwnWidth(letter) : pdf_text::TextFont::Regular().Width(letter);
+	}
+
+	std::string Show(double x, double y, const std::string &text, double size) const {
+		if (!own) {
+			return fonts.Show(x, y, text, size, false, resources);
+		}
+		std::string codes;
+		uint32_t letter;
+		for (size_t pos = 0; pos < text.size() && pdf_text::NextLetter(text, pos, letter);) {
+			codes += static_cast<char>(pdf_winansi::Cp1252Byte(letter));
+		}
+		return "/FormFont " + Num(size) + " Tf 1 0 0 1 " + Num(x) + " " + Num(y) + " Tm (" + EscapePdfLiteral(codes) +
+		       ") Tj\n";
+	}
+
+	QPDFObjectHandle resources; // the /Font dictionary that the shown text needs
+
+private:
+	double OwnWidth(uint32_t letter) const {
+		return widths[pdf_winansi::Cp1252Byte(letter)];
+	}
+
+	// Usable when its encoding and widths are known and it is not a subset that may lack letters.
+	bool ReadOwn(const Field &field, const std::string &resource) {
+		if (resource.empty() || resource[0] != '/') {
+			return false;
+		}
+		own_font = field.Helper().getDefaultResources().getKeyIfDict("/Font").getKeyIfDict(resource);
+		if (!own_font.isDictionary() || !own_font.getKey("/Encoding").isNameAndEquals("/WinAnsiEncoding") ||
+		    !own_font.getKey("/BaseFont").isName() || !own_font.getKey("/FirstChar").isInteger()) {
+			return false;
+		}
+		const auto base = own_font.getKey("/BaseFont").getName();
+		auto list = own_font.getKey("/Widths");
+		const auto first = own_font.getKey("/FirstChar").getIntValue();
+		if (!list.isArray() || first < 0 || first > 255 || (base.size() > 7 && base[7] == '+')) {
+			return false;
+		}
+		for (int c = 1; c < 256; c++) {
+			const long long at = c - first;
+			auto width = at >= 0 && at < list.getArrayNItems() ? list.getArrayItem(static_cast<int>(at))
+			                                                   : QPDFObjectHandle::newNull();
+			widths[c] = width.isNumber() ? width.getNumericValue() / 1000.0 : 0.0;
+		}
+		return true;
+	}
+
+	DocumentFonts &fonts;
+	QPDFObjectHandle own_font;
+	double widths[256] = {}; // of its codes; that of 0, which stands for letters without a code, stays 0
+	bool own = false;
 };
-
-FormFont Helvetica() {
-	FormFont font;
-	font.dict =
-	    QPDFObjectHandle::parse("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
-	for (int c = 0; c < 256; c++) {
-		font.widths.advance[c] = c < 32 ? 0 : HELVETICA[c - 32] / 1000.0;
-	}
-	return font;
-}
-
-// The font the field names, when its encoding and widths are known and it is not a subset that may lack letters.
-bool OwnFont(const Field &field, const std::string &resource, FormFont &font) {
-	if (resource.empty() || resource[0] != '/') {
-		return false;
-	}
-	auto dict = field.Helper().getDefaultResources().getKeyIfDict("/Font").getKeyIfDict(resource);
-	if (!dict.isDictionary() || !dict.getKey("/Encoding").isNameAndEquals("/WinAnsiEncoding") ||
-	    !dict.getKey("/BaseFont").isName() || !dict.getKey("/FirstChar").isInteger()) {
-		return false;
-	}
-	const auto base = dict.getKey("/BaseFont").getName();
-	auto widths = dict.getKey("/Widths");
-	const auto first = dict.getKey("/FirstChar").getIntValue();
-	if (!widths.isArray() || first < 0 || first > 255 || (base.size() > 7 && base[7] == '+')) {
-		return false;
-	}
-	font.dict = dict;
-	for (int c = 0; c < 256; c++) {
-		const long long at = c - first;
-		auto width = at >= 0 && at < widths.getArrayNItems() ? widths.getArrayItem(static_cast<int>(at))
-		                                                     : QPDFObjectHandle::newNull();
-		font.widths.advance[c] = width.isNumber() ? width.getNumericValue() / 1000.0 : 0.0;
-	}
-	return true;
-}
 
 // A default appearance string such as "/Helv 12 Tf 0 g". Size 0 means automatic.
 struct DefaultAppearance {
@@ -386,38 +401,39 @@ QPDFObjectHandle AppearanceStream(QPDF &doc, const Box &box, const std::string &
 	return stream;
 }
 
-std::string Encode(const Field &field, const std::string &text) {
-	std::string encoded;
-	const auto error = pdf_winansi::Utf8ToWinAnsi(text, "value", encoded);
+std::string PrintableValue(const Field &field, const std::string &text) {
+	std::string printable;
+	const auto error = pdf_text::PrintableText(text, "value", printable);
 	if (!error.empty()) {
 		Fail(field, "cannot show the " + error);
 	}
-	return pdf_text::ExpandTabs(encoded);
+	return printable;
 }
 
-std::string ShowText(double x, double y, const std::string &text) {
-	return "1 0 0 1 " + Num(x) + " " + Num(y) + " Tm (" + EscapePdfLiteral(text) + ") Tj\n";
+std::vector<std::string> Letters(const std::string &text) {
+	std::vector<std::string> letters;
+	uint32_t letter;
+	for (size_t pos = 0, start = 0; pos < text.size() && pdf_text::NextLetter(text, pos, letter); start = pos) {
+		letters.push_back(text.substr(start, pos - start));
+	}
+	return letters;
 }
 
 std::vector<std::string> SplitLines(const std::string &text) {
 	std::vector<std::string> lines(1);
-	for (size_t i = 0; i < text.size(); i++) {
-		if (text[i] == '\n' || text[i] == '\r') {
-			if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') {
-				i++;
-			}
+	for (char c : text) {
+		if (c == '\n') {
 			lines.emplace_back();
 		} else {
-			lines.back() += text[i];
+			lines.back() += c;
 		}
 	}
 	return lines;
 }
 
 // Draws the lines of a list box, scrolled so that the chosen one shows.
-std::string DrawListBox(const Field &field, const Box &box, double size, const std::string &color,
-                        const std::string &set_font, const std::vector<std::string> &chosen) {
-	const auto choices = Choices(field);
+std::string DrawListBox(const std::vector<Option> &choices, const Box &box, double size, const std::string &color,
+                        const FieldFont &font, const std::vector<std::string> &chosen) {
 	const double row = size * LEADING;
 	const auto visible = std::max<size_t>(1, static_cast<size_t>((box.height - 2 * box.border) / row));
 	auto is_chosen = [&](const Option &option) {
@@ -433,14 +449,14 @@ std::string DrawListBox(const Field &field, const Box &box, double size, const s
 			marks +=
 			    "0.6 0.75686 0.8549 rg " + Rectangle(box.border, top - row, box.width - 2 * box.border, row) + " f\n";
 		}
-		text += ShowText(box.border + 2, top - 0.9 * size, Encode(field, choices[i].label));
+		text += font.Show(box.border + 2, top - 0.9 * size, choices[i].label, size);
 	}
-	return marks + "BT " + color + " " + set_font + text + "ET\n";
+	return marks + "BT " + color + "\n" + text + "ET\n";
 }
 
 // Draws the current value of a text or choice field into one of its widgets. `must_fit` refuses text that stays
 // cut off at the smallest font size: in an interactive field it can be scrolled, on paper it is lost.
-void DrawValue(QPDF &doc, const Field &field, QPDFObjectHandle widget, bool must_fit) {
+void DrawValue(QPDF &doc, DocumentFonts &fonts, const Field &field, QPDFObjectHandle widget, bool must_fit) {
 	auto helper = QPDFFormFieldObjectHelper(widget);
 	const auto box = WidgetBox(widget);
 	if (box.width <= 0 || box.height <= 0) {
@@ -469,29 +485,22 @@ void DrawValue(QPDF &doc, const Field &field, QPDFObjectHandle widget, bool must
 			}
 		}
 	}
-	auto text = Encode(field, value);
+	auto text = PrintableValue(field, value);
 	if (!choice && (flags & ff_tx_password)) {
-		text.assign(text.size(), '*');
+		text.assign(Letters(text).size(), '*');
+	}
+	std::vector<Option> listed;
+	std::string printed = text;
+	if (list_box) {
+		listed = Choices(field);
+		for (auto &option : listed) {
+			option.label = PrintableValue(field, option.label);
+			printed += option.label;
+		}
 	}
 
 	const auto look = ParseDefaultAppearance(helper.getDefaultAppearance());
-	FormFont font;
-	if (!OwnFont(field, look.font, font) || std::any_of(text.begin(), text.end(), [&](char c) {
-		    return c >= 0 && c < 32 ? false : font.widths.advance[(unsigned char)c] <= 0;
-	    })) {
-		font = Helvetica();
-	}
-	const auto &widths = font.widths;
-	auto set_font = [](double size) {
-		return "/FormFont " + Num(size) + " Tf\n";
-	};
-	auto longest_line = [&](const std::vector<std::string> &lines) {
-		double longest = 0;
-		for (auto &line : lines) {
-			longest = std::max(longest, widths.Of(line));
-		}
-		return longest;
-	};
+	const FieldFont font(fonts, field, look.font, printed);
 
 	const double padding = std::max(2.0, 2 * box.border);
 	const double room = std::max(1.0, box.width - 2 * padding);
@@ -505,7 +514,7 @@ void DrawValue(QPDF &doc, const Field &field, QPDFObjectHandle widget, bool must
 	bool fits = true;
 	if (list_box) {
 		const double size = look.size > 0 ? look.size : LARGEST_AUTOMATIC_FONT;
-		drawing = DrawListBox(field, box, size, look.color, set_font(size), values);
+		drawing = DrawListBox(listed, box, size, look.color, font, values);
 	} else {
 		double size = look.size;
 		std::vector<std::string> lines = SplitLines(text);
@@ -515,12 +524,7 @@ void DrawValue(QPDF &doc, const Field &field, QPDFObjectHandle widget, bool must
 			for (;; size = std::max(SMALLEST_FONT, size - 0.5)) {
 				lines.clear();
 				for (auto &paragraph : paragraphs) {
-					// A line that fits keeps its spaces.
-					if (widths.Of(paragraph) * size <= room) {
-						lines.push_back(paragraph);
-						continue;
-					}
-					for (auto &part : pdf_text::WrapLine(widths, paragraph, room / size)) {
+					for (auto &part : pdf_text::WrapLine(font, paragraph, room / size)) {
 						lines.push_back(part);
 					}
 				}
@@ -536,7 +540,7 @@ void DrawValue(QPDF &doc, const Field &field, QPDFObjectHandle widget, bool must
 			lines.resize(1);
 			size = size > 0 ? size : std::max(SMALLEST_FONT, height / 1.35);
 			const double cell = comb ? box.width / static_cast<double>(max_length.getIntValue()) : 0;
-			const double width = longest_line(lines);
+			const double width = font.Of(lines[0]);
 			if (!comb && width * size > room) {
 				size = std::max(std::min(size, SMALLEST_FONT), room / width);
 				fits = width * size <= room + 0.01;
@@ -544,10 +548,10 @@ void DrawValue(QPDF &doc, const Field &field, QPDFObjectHandle widget, bool must
 			if (comb) {
 				size = std::min(size, cell * 1.2);
 				const double y = box.height / 2 - 0.36 * size;
-				for (size_t i = 0; i < lines[0].size(); i++) {
-					const std::string letter(1, lines[0][i]);
-					drawing +=
-					    ShowText((static_cast<double>(i) + 0.5) * cell - widths.Of(letter) * size / 2, y, letter);
+				double center = cell / 2;
+				for (auto &letter : Letters(lines[0])) {
+					drawing += font.Show(center - font.Of(letter) * size / 2, y, letter, size);
+					center += cell;
 				}
 				lines.clear();
 			}
@@ -556,11 +560,11 @@ void DrawValue(QPDF &doc, const Field &field, QPDFObjectHandle widget, bool must
 		double y = multiline ? box.height - box.border - 1 - 0.9 * size : box.height / 2 - 0.36 * size;
 		const int alignment = helper.getQuadding();
 		for (auto &line : lines) {
-			const double free = box.width - 2 * padding - widths.Of(line) * size;
-			drawing += ShowText(padding + (alignment == 1 ? free / 2 : alignment == 2 ? free : 0), y, line);
+			const double free = box.width - 2 * padding - font.Of(line) * size;
+			drawing += font.Show(padding + (alignment == 1 ? free / 2 : alignment == 2 ? free : 0), y, line, size);
 			y -= LEADING * size;
 		}
-		drawing = "BT " + look.color + " " + set_font(size) + drawing + "ET\n";
+		drawing = "BT " + look.color + "\n" + drawing + "ET\n";
 	}
 	if (must_fit && !fits) {
 		Fail(field, "is too small to show its whole value on a flattened page");
@@ -570,21 +574,19 @@ void DrawValue(QPDF &doc, const Field &field, QPDFObjectHandle widget, bool must
 	    AppearanceStream(doc, box,
 	                     box.background + "/Tx BMC\nq " + Rectangle(b, b, box.width - 2 * b, box.height - 2 * b) +
 	                         " W n\n" + drawing + "Q\nEMC\n");
-	auto fonts = QPDFObjectHandle::newDictionary();
-	fonts.replaceKey("/FormFont", font.dict);
-	stream.getDict().getKey("/Resources").replaceKey("/Font", fonts);
+	stream.getDict().getKey("/Resources").replaceKey("/Font", font.resources);
 	auto appearance = QPDFObjectHandle::newDictionary();
 	appearance.replaceKey("/N", stream);
 	widget.replaceKey("/AP", appearance);
 	widget.removeKey("/AS");
 }
 
-// A check box without appearances cannot be drawn as checked, so it gets a plain check mark.
-void DrawCheckMark(QPDF &doc, QPDFObjectHandle widget) {
+// Gives the widget a plain check mark for `state`.
+void DrawCheckMark(QPDF &doc, QPDFObjectHandle widget, const std::string &state) {
 	const auto box = WidgetBox(widget);
 	const double w = box.width, h = box.height;
 	auto states = QPDFObjectHandle::newDictionary();
-	states.replaceKey("/Yes",
+	states.replaceKey(state,
 	                  AppearanceStream(doc, box,
 	                                   box.background + "q 0 G " + Num(std::min(w, h) / 8) + " w " + Num(w * 0.22) +
 	                                       " " + Num(h * 0.5) + " m " + Num(w * 0.42) + " " + Num(h * 0.27) + " l " +
@@ -593,6 +595,27 @@ void DrawCheckMark(QPDF &doc, QPDFObjectHandle widget) {
 	auto appearance = QPDFObjectHandle::newDictionary();
 	appearance.replaceKey("/N", states);
 	widget.replaceKey("/AP", appearance);
+}
+
+// A button whose states have no appearance cannot be shown as checked. Some writers leave a check box without any, or
+// only name its state.
+void DrawMissingStates(QPDF &doc, const Field &field) {
+	for (auto &widget : field.widgets) {
+		auto normal = widget.getKey("/AP").getKeyIfDict("/N");
+		std::string state;
+		if (normal.isDictionary()) {
+			for (auto &key : normal.getKeys()) {
+				state = key == "/Off" ? state : key;
+			}
+		}
+		if (state.empty() && field.Helper().isCheckbox()) {
+			const auto value = field.Helper().getValue();
+			state = value.isName() && value.getName() != "/Off" ? value.getName() : "/Yes";
+		}
+		if (!state.empty() && !normal.getKeyIfDict(state).isStream()) {
+			DrawCheckMark(doc, widget, state);
+		}
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -618,14 +641,8 @@ void ShowState(const Field &field, const std::string &state) {
 }
 
 void FillButton(QPDF &doc, Field &field, const FormValue &value) {
-	const bool radio = field.Helper().isRadioButton();
-	auto states = ButtonStates(field);
-	if (states.empty() && !radio) {
-		for (auto &widget : field.widgets) {
-			DrawCheckMark(doc, widget);
-		}
-		states = ButtonStates(field);
-	}
+	DrawMissingStates(doc, field);
+	const auto states = ButtonStates(field);
 	std::string state;
 	for (auto &option : states) {
 		if (option.label == value.text || NameText(option.stored) == value.text) {
@@ -679,7 +696,7 @@ void FillText(Field &field, const FormValue &value) {
 	StoreValue(field, QPDFObjectHandle::newUnicodeString(value.text));
 }
 
-void FillField(QPDF &doc, Field &field, const FormValue &value, bool must_fit) {
+void FillField(QPDF &doc, DocumentFonts &fonts, Field &field, const FormValue &value, bool must_fit) {
 	auto helper = field.Helper();
 	const auto type = helper.getFieldType();
 	if (type == "/Btn" && !helper.isPushbutton()) {
@@ -699,25 +716,36 @@ void FillField(QPDF &doc, Field &field, const FormValue &value, bool must_fit) {
 		FillText(field, value);
 	}
 	for (auto &widget : field.widgets) {
-		DrawValue(doc, field, widget, must_fit);
+		DrawValue(doc, fonts, field, widget, must_fit);
 	}
 }
 
-// Makes the widgets part of the page. Comments, links and other annotations stay as they are.
-void Flatten(QPDF &doc, QPDFAcroFormDocumentHelper &acroform, const std::vector<Field> &fields) {
-	const bool stale = acroform.getNeedAppearances();
+// Draws the fields that have no appearance, and all of them when the form leaves drawing to the viewer.
+void DrawMissing(QPDF &doc, DocumentFonts &fonts, bool redraw_all, const std::vector<Field> &fields, bool must_fit) {
 	for (auto &field : fields) {
 		auto helper = field.Helper();
 		if (helper.isText() || helper.isChoice()) {
 			for (auto &widget : field.widgets) {
-				if (stale || !widget.getKey("/AP").getKeyIfDict("/N").isStream()) {
-					DrawValue(doc, field, widget, true);
+				if (redraw_all || !widget.getKey("/AP").getKeyIfDict("/N").isStream()) {
+					DrawValue(doc, fonts, field, widget, must_fit);
 				}
 			}
-		} else if (stale && (helper.isCheckbox() || helper.isRadioButton()) && helper.getValue().isName()) {
-			ShowState(field, helper.getValue().getName());
+			continue;
+		}
+		if (!helper.isCheckbox() && !helper.isRadioButton()) {
+			continue;
+		}
+		DrawMissingStates(doc, field);
+		const auto value = helper.getValue();
+		if ((redraw_all && value.isName()) || !field.widgets.front().getKey("/AS").isName()) {
+			ShowState(field, value.isName() ? value.getName() : "/Off");
 		}
 	}
+}
+
+// Makes the widgets part of the page. Comments, links and other annotations stay as they are.
+void Flatten(QPDF &doc, DocumentFonts &fonts, QPDFAcroFormDocumentHelper &acroform, const std::vector<Field> &fields) {
+	DrawMissing(doc, fonts, acroform.getNeedAppearances(), fields, true);
 	// Otherwise qpdf keeps the widgets, and the viewer would redraw them.
 	acroform.setNeedAppearances(false);
 
@@ -729,6 +757,7 @@ void Flatten(QPDF &doc, QPDFAcroFormDocumentHelper &acroform, const std::vector<
 		for (auto &annotation : page.getAnnotations()) {
 			(annotation.getSubtype() == "/Widget" ? widgets : others).appendItem(annotation.getObjectHandle());
 		}
+		BalanceContent(doc, page);
 		page.getObjectHandle().replaceKey("/Annots", widgets);
 		kept.emplace_back(page.getObjectHandle(), others);
 	}
@@ -799,6 +828,7 @@ void FillForm(const std::string &input, const std::string &output, const std::ve
 	OpenQpdfFile(doc, input, password);
 	QPDFAcroFormDocumentHelper acroform(doc);
 	auto fields = CollectFields(doc, acroform);
+	DocumentFonts fonts(doc);
 	std::map<std::string, std::vector<Field *>> by_name;
 	std::vector<std::string> names;
 	for (auto &field : fields) {
@@ -820,7 +850,7 @@ void FillForm(const std::string &input, const std::string &output, const std::ve
 			throw std::runtime_error("there is no field '" + value.name + "'; the fields are " + List(names));
 		}
 		for (auto *field : found->second) {
-			FillField(doc, *field, value, flatten);
+			FillField(doc, fonts, *field, value, flatten);
 		}
 	}
 	// An XFA copy of the form would take precedence in Acrobat and still show the old values.
@@ -829,10 +859,18 @@ void FillForm(const std::string &input, const std::string &output, const std::ve
 		form.removeKey("/XFA");
 	}
 	if (flatten) {
-		Flatten(doc, acroform, fields);
+		Flatten(doc, fonts, acroform, fields);
+	} else if (acroform.getNeedAppearances()) {
+		// The viewer would draw every field anew, in its own way, or not at all if it cannot.
+		try {
+			DrawMissing(doc, fonts, true, fields, false);
+			acroform.setNeedAppearances(false);
+		} catch (const std::runtime_error &) {
+			// A field that nobody asked to fill has a value that the built-in font lacks: the viewer has to draw it.
+		}
 	}
-	QPDFWriter writer(doc, output.c_str());
-	WriteOutput(writer);
+	fonts.Finish();
+	WriteDocument(doc, output);
 }
 
 } // namespace pdf_qpdf

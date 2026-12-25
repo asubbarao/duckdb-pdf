@@ -1,0 +1,113 @@
+# name: test/sql/pdf_stamp_text.test
+# description: pdf_stamp places text on any page and extracts it, in both modes
+# group: [sql]
+
+require pdf
+
+statement ok
+COPY (SELECT 'Stamp source marker' AS t) TO '{TEST_DIR}/stamp_text_src.pdf' (FORMAT pdf);
+
+# Watermark text round-trips exactly through the invisible horizontal text copy.
+statement ok
+SELECT pdf_stamp('{TEST_DIR}/stamp_text_src.pdf', '{TEST_DIR}/stamp_text_watermark.pdf',
+                 {mode: 'watermark', text: 'Café Müller – “Draft” O’Brien'});
+
+query I
+SELECT contains(pdf_text('{TEST_DIR}/stamp_text_watermark.pdf'), 'Café Müller – “Draft” O’Brien');
+----
+true
+
+# Bates prefix text round-trips exactly before its zero-padded page number.
+statement ok
+SELECT pdf_stamp('{TEST_DIR}/stamp_text_src.pdf', '{TEST_DIR}/stamp_text_bates.pdf',
+                 {mode: 'bates', prefix: 'Señal–', start: 1});
+
+query I
+SELECT contains(pdf_text('{TEST_DIR}/stamp_text_bates.pdf'), 'Señal–000001');
+----
+true
+
+# Letters outside cp1252 are embedded.
+query I
+SELECT pdf_text(pdf_stamp('{TEST_DIR}/stamp_text_src.pdf', '{TEST_DIR}/stamp_text_embedded.pdf',
+                          {mode: 'bates', prefix: 'Łódź-Ω-Дело-', start: 1})) LIKE '%Łódź-Ω-Дело-000001%';
+----
+true
+
+# The first unsupported character is named in a watermark error.
+statement error
+SELECT pdf_stamp('{TEST_DIR}/stamp_text_src.pdf', '{TEST_DIR}/stamp_text_bad_watermark.pdf',
+                 {mode: 'watermark', text: '☃ now'});
+----
+pdf_stamp: watermark text character 1, '☃'
+
+# The first unsupported character is named in a Bates prefix error.
+statement error
+SELECT pdf_stamp('{TEST_DIR}/stamp_text_src.pdf', '{TEST_DIR}/stamp_text_bad_bates.pdf',
+                 {mode: 'bates', prefix: '東京', start: 1});
+----
+pdf_stamp: Bates prefix character 1, '東'
+
+# A NUL byte in stamp text used to land as a raw NUL in the PDF literal.
+statement error
+SELECT pdf_stamp('{TEST_DIR}/stamp_text_src.pdf', '{TEST_DIR}/stamp_text_nul_watermark.pdf',
+                 {mode: 'watermark', text: 'SECRET' || chr(0) || 'HIDDEN'});
+----
+pdf_stamp: watermark text character 7 (U+0000), is a control character
+
+# Rotated, cropped, scaled and tiny pages, and pages whose content leaves the graphics state open or closes it too
+# often: the label is in the lower right corner as shown, and what was there stays. Page 5 has units of 3 points. See
+# gen_odd_pages.py.
+query I
+SELECT pdf_stamp('test/data/odd_pages.pdf', '{TEST_DIR}/stamp_odd.pdf', {mode: 'bates', prefix: 'N', start: 1}) IS NOT NULL;
+----
+true
+
+query IIIII
+SELECT page, word, round(shown_width - x1, 1) AS from_right, round(shown_height - y1) BETWEEN 5 AND 35 AS at_bottom,
+       round(font_size, 1)
+FROM (SELECT * FROM read_pdf_words('{TEST_DIR}/stamp_odd.pdf', auto_ocr := false) WHERE word LIKE 'N0%') w
+JOIN (SELECT page AS p, width AS shown_width, height AS shown_height FROM read_pdf('{TEST_DIR}/stamp_odd.pdf', auto_ocr := false)) ON p = page
+ORDER BY page;
+----
+1	N000001	36.0	true	10.0
+2	N000002	36.0	true	10.0
+3	N000003	36.0	true	10.0
+4	N000004	36.0	true	10.0
+5	N000005	12.0	true	3.3
+6	N000006	36.0	true	10.0
+7	N000007	36.0	true	10.0
+8	N000008	20.0	true	10.0
+9	N000009	7.2	true	10.0
+
+# The page's own words stay where they were.
+query I
+SELECT count(*) FROM (
+  SELECT page, word, round(x0, 1), round(y0, 1) FROM read_pdf_words('test/data/odd_pages.pdf', auto_ocr := false)
+  EXCEPT SELECT page, word, round(x0, 1), round(y0, 1) FROM read_pdf_words('{TEST_DIR}/stamp_odd.pdf', auto_ocr := false));
+----
+0
+
+statement error
+SELECT pdf_stamp('{TEST_DIR}/stamp_text_src.pdf', '{TEST_DIR}/bad.pdf', {mode: 'watermark', text: repeat('too long ', 200)});
+----
+the watermark text is too long to be readable on page 1
+
+statement error
+SELECT pdf_stamp('{TEST_DIR}/stamp_text_src.pdf', '{TEST_DIR}/bad.pdf', {mode: 'bates', prefix: '', start: 9223372036854775807});
+----
+start is too large to number every page
+
+# What the writers put out keeps the claim of a PDF/A file, a stamp included: its font is embedded there.
+query I
+SELECT count(*) FROM (
+  SELECT unnest([pdf_pages('test/data/pdf_check_' || v || '.pdf', '{TEST_DIR}/a_pages_' || v || '.pdf', '1'),
+                 pdf_rewrite('test/data/pdf_check_' || v || '.pdf', '{TEST_DIR}/a_small_' || v || '.pdf', {mode: 'compress'}),
+                 pdf_stamp('test/data/pdf_check_' || v || '.pdf', '{TEST_DIR}/a_stamp_' || v || '.pdf', {mode: 'bates', prefix: 'É-', start: 1})])
+  FROM (VALUES ('2u'), ('3b')) t(v));
+----
+6
+
+query IIIIIII
+SELECT * FROM pdf_check('{TEST_DIR}/a_*.pdf');
+----

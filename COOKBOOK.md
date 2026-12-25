@@ -443,16 +443,16 @@ TO 'census.pdf' (FORMAT pdf,
                  HEADER 'Internal',
                  FOOTER 'confidential - page {page}');
 
--- Author a PDF from a string, in-process (libharu, no external tools)
+-- Author a PDF from a string, in-process (no external tools)
 SELECT write_pdf('Hello native PDF from DuckDB.', 'out.pdf');
 
 -- Convert a rich Office/markup document (docx, odt, xlsx, html, ...)
 SELECT to_pdf('resume.docx');   -- -> 'resume.pdf'
 ```
 
-**Gotcha:** `COPY ... (FORMAT pdf)` and `write_pdf` use libharu with **Base-14
-Helvetica only** (WinAnsi/Latin-1) — non-Latin scripts and many UTF-8 glyphs
-will not render; use `to_pdf` + HTML for international text. `FOOTER` supports a
+**Gotcha:** `COPY ... (FORMAT pdf)` and `write_pdf` print **Latin, Greek and
+Cyrillic letters** in Helvetica; any other character is an error that names it.
+Use `to_pdf` + HTML for other scripts and emoji. `FOOTER` supports a
 literal `{page}` placeholder; if you set `HEADER`/`FOOTER`, `MARGIN` must be
 ≥ 24 to fit the band. `to_pdf` is the **only** function that launches an external
 application at runtime (without a shell). On macOS it prefers the matching

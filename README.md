@@ -1,6 +1,6 @@
 # duckdb-pdf
 
-**Everything PDF, in SQL.** A DuckDB community extension (`pdf`) that turns PDFs into tables and tables into PDFs: read text at every grain (page, line, word, layout element, retrieval chunk), inspect metadata / outlines / attachments / form fields / annotations / revisions / digital signatures, and do the everyday document operations people open Adobe Acrobat for — merge, split, rotate, compress, encrypt, decrypt, extract pages, write new PDFs. Built on [Poppler](https://poppler.freedesktop.org/) (parsing/rendering), [Tesseract](https://github.com/tesseract-ocr/tesseract) (OCR for scanned documents; on macOS, Apple Vision is a second OCR engine and also reads barcodes and QR codes), [qpdf](https://qpdf.sourceforge.io/) (document surgery), and [libharu](https://github.com/libharu/libharu) (native PDF writing) — in the DuckDB process. Office conversion through `to_pdf` uses installed Microsoft or Apple apps on macOS, with LibreOffice as a fallback.
+**Everything PDF, in SQL.** A DuckDB community extension (`pdf`) that turns PDFs into tables and tables into PDFs: read text at every grain (page, line, word, layout element, retrieval chunk), inspect metadata / outlines / attachments / form fields / annotations / revisions / digital signatures, and do the everyday document operations people open Adobe Acrobat for — merge, split, rotate, compress, encrypt, decrypt, extract pages, write new PDFs. Built on [Poppler](https://poppler.freedesktop.org/) (parsing/rendering), [Tesseract](https://github.com/tesseract-ocr/tesseract) (OCR for scanned documents; on macOS, Apple Vision is a second OCR engine and also reads barcodes and QR codes) and [qpdf](https://qpdf.sourceforge.io/) (document surgery and native PDF writing) — in the DuckDB process. Office conversion through `to_pdf` uses installed Microsoft or Apple apps on macOS, with LibreOffice as a fallback.
 
 The API is **22 functions**, listed below. Two deprecated aliases,
 `read_pdf_elements` and `pdf_to_text`, remain until callers have moved.
@@ -338,10 +338,19 @@ export or display value. NULL or an empty string clears a field; fields that are
 stay as they are. An unknown name or value is an error that lists the valid ones, and a
 signed document is refused. The function draws each value into the page, with alignment,
 wrapping, comb fields and automatic font size, so viewers that do not draw forms show it
-too. Text prints in WinAnsiEncoding (cp1252), in the field's own font when its widths are
-known and otherwise in Helvetica. Scripts in the form do not run, so calculated fields have
+too. Text prints in the field's own font when that has the letters and its widths are known,
+and otherwise in Helvetica, which has Latin, Greek and Cyrillic letters. Scripts in the form do not run, so calculated fields have
 to be filled as well. `flatten` (default false) turns all fields into page content, and
 keeps links and comments. `password` opens an encrypted input; the output stays encrypted.
+
+`pdf_merge`, `pdf_pages` with ranges and `pdf_split` keep what belongs to the pages they
+take: bookmarks, links, page labels, form fields, tags, layers and named destinations. A
+bookmark or link to a page that is left out goes with it; a heading above bookmarks that
+stay leads to the first of them. Two documents can use the same field name, which would make
+them one field, so the second becomes `name+1`. Title, author, language and viewer settings come
+from the first document, and the attachments of every document are kept, except by `pdf_split`.
+The result is a new document, so a signature stays visible on its page but no longer counts
+as one, and a merged file does not claim PDF/A.
 
 Whole-document `pdf_pages(input, output, {rotate: ...})` preserves the original
 document catalog, metadata and bookmarks. Optional `rotate_pages` defaults to
@@ -355,7 +364,9 @@ returns `document, first_page, last_page, page_count, file`. The output
 directory must exist. Blank threshold must be in (0, 1].
 Compression is structural, without image downsampling. Encryption uses AES-256.
 Watermark opacity defaults to 0.30 and must
-be in (0, 1]. Bates identifiers use a prefix and at least six decimal digits.
+be in (0, 1]. Bates identifiers use a prefix and at least six decimal digits. Stamps are
+placed on the page as it is shown, so a rotated or cropped page gets them upright and in
+view, and they print Latin, Greek and Cyrillic letters.
 
 `pdf_redact(input, output, redactions, dpi := 200, password := '', method := 'image')`
 accepts a list of `{page, x, y, w, h}` boxes in original PDF user-space points with a
@@ -372,12 +383,18 @@ metadata. `pdf_redact_lateral` supports per-row inputs with fixed dpi 200, metho
 INTEGER, redacted BOOLEAN, boxes_applied INTEGER, method VARCHAR`.
 
 `pdf_sign(input, output, certificate, key, ...)` uses PEM files and supports
-`key_password, reason, location, signer_name, field_name, password`. Existing
+`key_password, reason, location, signer_name, field_name, password`. Further certificates
+in the certificate file, up to the issuer, go into the signature. An empty signature field
+called `field_name` (default `Signature1`) is signed and shows signer, date, reason and
+location; without one the signature is invisible. The output of an encrypted input stays
+encrypted. Existing
 signed documents are rejected because incremental signing is not implemented.
 It returns `output VARCHAR, field_name VARCHAR`.
 
-`write_pdf(content [, output_path])` typesets text in-process with libharu;
-without a path it returns a temporary file path.
+`write_pdf(content [, output_path])` typesets text in the process;
+without a path it returns a temporary file path. It and `COPY` print Latin, Greek and
+Cyrillic letters in Helvetica, and embed those that not every viewer has. Any other
+character, such as an emoji, is an error that names it. The same input gives the same file.
 
 `COPY (query) TO 'file.pdf' (FORMAT pdf, ...)` writes query rows, each option as below.
 
@@ -621,9 +638,9 @@ duckdb -unsigned
 LOAD 'build/release/extension/pdf/pdf.duckdb_extension';
 ```
 
-macOS dependencies: poppler, tesseract, leptonica, libharu, qpdf, openssl.
+macOS dependencies: poppler, tesseract, leptonica, qpdf, openssl.
 Linux packages: libpoppler-dev, libpoppler-cpp-dev, libtesseract-dev,
-libleptonica-dev, libhpdf-dev, libqpdf-dev, libssl-dev. CI distribution builds
+libleptonica-dev, libqpdf-dev, libssl-dev. CI distribution builds
 use vcpkg for native dependencies and static linking. Supported build targets
 are linux_amd64/arm64, osx_amd64/arm64 and windows_amd64 (MSVC).
 WebAssembly, mingw/rtools and Windows ARM64 are not supported targets.

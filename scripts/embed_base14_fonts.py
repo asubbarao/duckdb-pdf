@@ -155,6 +155,15 @@ return errno == EEXIST;
 
 namespace duckdb {
 
+std::string Base14FontProgram(const std::string &base14_name) {
+for (const auto &font : kBase14Fonts) {
+if (base14_name == font.base14_name) {
+return std::string(reinterpret_cast<const char *>(font.data), font.size);
+}
+}
+return std::string();
+}
+
 // Absolute-ize path so setupBaseFonts openFile works even if process cwd moves
 // (extension CI / docker often chdir under the build tree).
 static std::string AbsPath(const std::string &path) {
