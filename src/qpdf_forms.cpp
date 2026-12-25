@@ -742,11 +742,11 @@ void Flatten(QPDF &doc, QPDFAcroFormDocumentHelper &acroform, const std::vector<
 
 } // namespace
 
-std::vector<FormField> ReadFormFields(const std::string &pdf_bytes) {
+std::vector<FormField> ReadFormFields(const std::string &pdf_bytes, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	std::vector<FormField> result;
 	QPDF doc;
-	OpenQpdfBytes(doc, pdf_bytes, "");
+	OpenQpdfBytes(doc, pdf_bytes, password);
 	QPDFAcroFormDocumentHelper acroform(doc);
 	if (!acroform.hasAcroForm()) {
 		return result;
@@ -795,7 +795,7 @@ void FillForm(const std::string &input, const std::string &output, const std::ve
               const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
-	doc.processFile(input.c_str(), password.empty() ? nullptr : password.c_str());
+	OpenQpdfFile(doc, input, password);
 	QPDFAcroFormDocumentHelper acroform(doc);
 	auto fields = CollectFields(doc, acroform);
 	std::map<std::string, std::vector<Field *>> by_name;

@@ -242,6 +242,7 @@ TableFunction MakeNativePdfReader(shared_ptr<PdfNativeFunctionInfo> info) {
 	native.function_info = info;
 	native.bind = [](ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &types,
 	                 vector<Identifier> &names) -> unique_ptr<FunctionData> {
+		CheckNoNullArguments(input);
 		auto &info = input.info->Cast<PdfNativeFunctionInfo>();
 		auto decode_bind = info.decode.bind(context, input, types, names);
 		vector<OpenFileInfo> paths;

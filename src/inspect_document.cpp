@@ -145,7 +145,7 @@ static const char *DestinationTypeName(poppler::destination::type_enum t) {
 
 unique_ptr<FunctionData> PdfInspectBindCommon(ClientContext &context, TableFunctionBindInput &input) {
 	auto result = make_uniq<PdfInspectBindData>();
-	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
+	result->files = ResolveFiles(context, input);
 	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	return std::move(result);
@@ -522,7 +522,7 @@ static void PdfStructureScan(ClientContext &context, TableFunctionInput &data_p,
 				try {
 					st.rows = pdf_qpdf::ReadStructure(bytes, bind.opt.password);
 				} catch (const std::exception &e) {
-					throw InvalidInputException("pdf_objects: %s", string(e.what()));
+					ThrowPdfError("pdf_objects", st.current_file, e);
 				}
 				int first_page = bind.opt.first_page > 0 ? bind.opt.first_page : 1;
 				int last_page = bind.opt.last_page;
@@ -1040,12 +1040,12 @@ void RegisterInspectDocument(PdfRegistry &registry) {
 	pdf_info.projection_pushdown = true;
 	AddNamedParameter(pdf_info, "password", LogicalType::VARCHAR);
 	AddNamedParameter(pdf_info, "ignore_errors", LogicalType::BOOLEAN);
-	registry.census.Add("basic", NativePdfReader<PdfInspectBindData>(pdf_info));
+	registry.census.AddReader("basic", NativePdfReader<PdfInspectBindData>(pdf_info));
 
 	TableFunction pdf_outline("pdf_outline", {LogicalType::VARCHAR}, PdfOutlineScan, PdfOutlineBind, PdfOutlineInit);
 	AddNamedParameter(pdf_outline, "password", LogicalType::VARCHAR);
 	AddNamedParameter(pdf_outline, "ignore_errors", LogicalType::BOOLEAN);
-	registry.objects.Add("outline", NativePdfReader<PdfInspectBindData>(pdf_outline));
+	registry.objects.AddReader("outline", NativePdfReader<PdfInspectBindData>(pdf_outline));
 
 	TableFunction pdf_structure("pdf_structure", {LogicalType::VARCHAR}, PdfStructureScan, PdfStructureBind,
 	                            PdfStructureInit);
@@ -1053,27 +1053,27 @@ void RegisterInspectDocument(PdfRegistry &registry) {
 	AddNamedParameter(pdf_structure, "first_page", LogicalType::INTEGER);
 	AddNamedParameter(pdf_structure, "last_page", LogicalType::INTEGER);
 	AddNamedParameter(pdf_structure, "ignore_errors", LogicalType::BOOLEAN);
-	registry.objects.Add("structure", NativePdfReader<PdfInspectBindData>(pdf_structure));
+	registry.objects.AddReader("structure", NativePdfReader<PdfInspectBindData>(pdf_structure));
 
 	TableFunction pdf_attachments("pdf_attachments", {LogicalType::VARCHAR}, PdfAttachmentsScan, PdfAttachmentsBind,
 	                              PdfAttachmentsInit);
 	AddNamedParameter(pdf_attachments, "password", LogicalType::VARCHAR);
-	registry.objects.Add("attachments", NativePdfReader<PdfInspectBindData>(pdf_attachments));
+	registry.objects.AddReader("attachments", NativePdfReader<PdfInspectBindData>(pdf_attachments));
 
 	// Comprehensive poppler / qpdf surface
 	TableFunction pdf_pages_info("pdf_pages_info", {LogicalType::VARCHAR}, PdfPagesInfoScan, PdfPagesInfoBind,
 	                             PdfPagesInfoInit);
 	AddNamedParameter(pdf_pages_info, "password", LogicalType::VARCHAR);
-	registry.objects.Add("pages", NativePdfReader<PdfInspectBindData>(pdf_pages_info));
+	registry.objects.AddReader("pages", NativePdfReader<PdfInspectBindData>(pdf_pages_info));
 
 	TableFunction pdf_fonts("pdf_fonts", {LogicalType::VARCHAR}, PdfFontsScan, PdfFontsBind, PdfFontsInit);
 	AddNamedParameter(pdf_fonts, "password", LogicalType::VARCHAR);
-	registry.objects.Add("fonts", NativePdfReader<PdfInspectBindData>(pdf_fonts));
+	registry.objects.AddReader("fonts", NativePdfReader<PdfInspectBindData>(pdf_fonts));
 
 	TableFunction pdf_destinations("pdf_destinations", {LogicalType::VARCHAR}, PdfDestinationsScan, PdfDestinationsBind,
 	                               PdfDestinationsInit);
 	AddNamedParameter(pdf_destinations, "password", LogicalType::VARCHAR);
-	registry.objects.Add("destinations", NativePdfReader<PdfInspectBindData>(pdf_destinations));
+	registry.objects.AddReader("destinations", NativePdfReader<PdfInspectBindData>(pdf_destinations));
 }
 
 } // namespace pdf

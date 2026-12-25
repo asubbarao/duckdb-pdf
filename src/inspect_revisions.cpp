@@ -381,7 +381,7 @@ void RegisterInspectRevisions(PdfRegistry &registry) {
 	TableFunction pdf_revisions("pdf_revisions", {LogicalType::VARCHAR}, PdfRevisionsScan, PdfRevisionsBind,
 	                            PdfRevisionsInit);
 	AddNamedParameter(pdf_revisions, "password", LogicalType::VARCHAR);
-	registry.objects.Add("revisions", NativePdfReader<PdfInspectBindData>(pdf_revisions));
+	registry.objects.AddReader("revisions", NativePdfReader<PdfInspectBindData>(pdf_revisions));
 }
 
 } // namespace pdf

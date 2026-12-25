@@ -17,16 +17,34 @@
 // standard and never see a qpdf header.
 //
 // Error contract: every function reports failure by throwing an exception
-// derived from std::exception (qpdf's own QPDFExc, or std::runtime_error);
-// the caller wraps e.what() into the appropriate duckdb exception type.
+// derived from std::exception: DocumentError when the document itself cannot be
+// used, else qpdf's own QPDFExc or a std::runtime_error. ThrowPdfError in
+// pdf_input.hpp turns all of them into duckdb exceptions.
+//
+// Passwords may be empty. A document that was encrypted stays so, with the same
+// passwords, except after Decrypt, Repair and WriteRedactedPages.
 //===--------------------------------------------------------------------===//
 #pragma once
 
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace pdf_qpdf {
+
+// A document that cannot be used, whatever was asked of it.
+struct DocumentError : public std::runtime_error {
+	enum class Reason { UNREADABLE, WRONG_PASSWORD, NO_PAGES };
+	DocumentError(Reason reason, std::string path)
+	    : std::runtime_error("the document cannot be read"), reason(reason), path(std::move(path)) {
+	}
+	Reason reason;
+	std::string path; // empty when the document was opened from memory
+};
+
+// Called once when the extension loads: else qpdf prints its warnings to stderr.
+void DiscardQpdfMessages();
 
 // Readers take the document's bytes, not a path: the caller owns file access and
 // reads through DuckDB's filesystem, so every reader works on https:// and s3://
@@ -35,24 +53,25 @@ namespace pdf_qpdf {
 
 // Concatenates the inputs' pages in list order into `output`.
 // The caller validates that inputs exist and the output directory exists.
-void Merge(const std::vector<std::string> &inputs, const std::string &output);
+// `password` opens those that are encrypted; the output is encrypted like the first of them.
+void Merge(const std::vector<std::string> &inputs, const std::string &output, const std::string &password);
 
 // Adds `degrees` (a multiple of 90, validated by the caller) to the existing
 // rotation of the selected pages. When all_pages is false, pages_spec is a
 // qpdf-style numeric range ('1-3,7' / 'z' = last / 'r2' = second-to-last);
 // malformed / out-of-range specs throw with qpdf's own descriptive message.
 void Rotate(const std::string &input, const std::string &output, int degrees, bool all_pages,
-            const std::string &pages_spec);
+            const std::string &pages_spec, const std::string &password);
 
 // Writes one single-page PDF per page as <output_dir>/<stem>_p<N>.pdf
 // (N zero-padded to the page-count width); appends (page, file) per emitted
 // file. The caller validates input/output_dir and computes the stem.
 void Split(const std::string &input, const std::string &output_dir, const std::string &stem,
-           std::vector<std::pair<int, std::string>> &emitted);
+           const std::string &password, std::vector<std::pair<int, std::string>> &emitted);
 
 // Structural optimization only: object streams, stream recompression, and
 // linearization ("fast web view"). Image data is carried over as-is.
-void Compress(const std::string &input, const std::string &output);
+void Compress(const std::string &input, const std::string &output, const std::string &password);
 
 // A text-only PDF of one page, or an empty path for none.
 struct TextLayer {
@@ -72,13 +91,12 @@ void Encrypt(const std::string &input, const std::string &output, const std::str
              const std::string &owner_password);
 
 // Opens with the password (user or owner) and writes an unencrypted copy.
-// A wrong password surfaces qpdf's "invalid password" via the error contract.
 void Decrypt(const std::string &input, const std::string &output, const std::string &password);
 
 // Extracts the page subset selected by a qpdf-style numeric range into a new
 // document, in range order (repeats allowed — repeated pages are shallow-copied
 // because copyForeignObject caches per source object).
-void Pages(const std::string &input, const std::string &output, const std::string &ranges);
+void Pages(const std::string &input, const std::string &output, const std::string &ranges, const std::string &password);
 
 // Extracts each page range in `ranges` (1-based, inclusive [first, last])
 // into its own output PDF at <output_dir>/<stem>_doc<K>.pdf (K 1-based,
@@ -90,7 +108,8 @@ void Pages(const std::string &input, const std::string &output, const std::strin
 // each. The caller validates input/output_dir and computes stem/ranges; an
 // out-of-bounds or empty range throws (via the error contract).
 void SplitRanges(const std::string &input, const std::string &output_dir, const std::string &stem,
-                 const std::vector<std::pair<int, int>> &ranges, std::vector<std::string> &emitted);
+                 const std::vector<std::pair<int, int>> &ranges, const std::string &password,
+                 std::vector<std::string> &emitted);
 
 // One entry per AcroForm field. `type` is qpdf's raw field type name
 // ('/Tx', '/Btn', ...) — the caller maps it to display text.
@@ -103,7 +122,7 @@ struct FormField {
 	std::string value;
 	bool is_required = false;
 };
-std::vector<FormField> ReadFormFields(const std::string &pdf_bytes);
+std::vector<FormField> ReadFormFields(const std::string &pdf_bytes, const std::string &password);
 
 // A value for a form field, as text: a state name, true or false for check boxes and radio groups. Empty clears it.
 struct FormValue {
@@ -127,7 +146,7 @@ struct Annotation {
 	std::string uri;
 	double rect_x0 = 0, rect_y0 = 0, rect_x1 = 0, rect_y1 = 0;
 };
-std::vector<Annotation> ReadAnnotations(const std::string &pdf_bytes);
+std::vector<Annotation> ReadAnnotations(const std::string &pdf_bytes, const std::string &password);
 
 // One 1-based physical page per outline item in qpdf's depth-first order;
 // zero means that the item's destination could not be resolved.
@@ -219,15 +238,14 @@ std::vector<EmbeddedImage> ReadImages(const std::string &pdf_bytes, const std::s
 // through the extracted text layer. `opacity` is the fill/stroke alpha
 // (0 < opacity <= 1, validated by the caller). Each page is sized from its own
 // MediaBox so mixed-size documents stamp correctly.
-void Watermark(const std::string &input, const std::string &output, const std::string &text, double opacity);
+void Watermark(const std::string &input, const std::string &output, const std::string &text, double opacity,
+               const std::string &password);
 
 // Bates numbering: stamps `prefix` followed by a zero-padded (min 6 digits)
 // sequential number (start_number, start_number+1, ...) at the bottom-right of
-// each page as real Helvetica text. When `stamped_labels` is non-null, the full
-// label applied to each page is appended in page order. Each page is positioned
-// from its own MediaBox.
+// each page as real Helvetica text. Each page is positioned from its own MediaBox.
 void Bates(const std::string &input, const std::string &output, const std::string &prefix, long long start_number,
-           std::vector<std::string> *stamped_labels = nullptr);
+           const std::string &password);
 
 //===--------------------------------------------------------------------===//
 // pdf_sign — create a PKCS#7/CMS detached digital signature (the inverse of

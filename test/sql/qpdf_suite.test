@@ -94,11 +94,11 @@ SELECT is_encrypted FROM pdf_info('__TEST_DIR__/qsenc.pdf', password := 'hunter2
 ----
 true
 
-# wrong password on decrypt: qpdf's stable "invalid password" message
+# wrong password on decrypt
 statement error
 SELECT pdf_rewrite('__TEST_DIR__/qsenc.pdf', '__TEST_DIR__/qswrong.pdf', {mode: 'decrypt', password: 'wrongpw'});
 ----
-invalid password
+is encrypted; supply the correct password
 
 query I
 SELECT ends_with(pdf_rewrite('__TEST_DIR__/qsenc.pdf', '__TEST_DIR__/qsdec.pdf', {mode: 'decrypt', password: 'hunter2'}), 'qsdec.pdf');

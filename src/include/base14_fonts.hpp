@@ -27,12 +27,11 @@ void EnsurePdfBase14Fonts();
 // Called after a successful open under PopplerMutex.
 void PreparePopplerForRendering();
 
-// Install setErrorCallback once (poppler private API). Safe under PopplerMutex.
-// Tracks missing-display-font for fail-loud font paths; stderr only when
-// PDF_POPPLER_LOG=1 (default quiet — LoadDoc still throws on open failure).
-void EnsurePopplerErrorCallback();
+// Called once when the extension loads. Poppler's messages then set the
+// missing-display-font flag, and reach stderr only with PDF_POPPLER_LOG=1.
+void HandlePopplerMessages();
 
-// Reset / read the missing-display-font flag set by the error callback.
+// Reset / read the missing-display-font flag that Poppler's messages set.
 void ResetPopplerMissingDisplayFont();
 bool PopplerMissingDisplayFont();
 bool PopplerLegacyDocumentFeatures(const std::string &bytes, const std::string &password, bool &javascript,

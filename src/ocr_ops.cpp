@@ -876,6 +876,7 @@ void SetOcrImage(tesseract::TessBaseAPI &api, const unsigned char *data, int wid
 		// Fallback: feed raw ARGB32/RGB24 bytes (tesseract grayscales internally).
 		const int bpp = (format == ImageFormat::RGB24) ? 3 : 4;
 		api.SetImage(data, width, height, bpp, bytes_per_row);
+		api.SetSourceResolution(dpi > 0 ? dpi : 300); // else Tesseract guesses it from the size of the type
 	}
 }
 

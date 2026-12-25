@@ -36,7 +36,7 @@
 #include <poppler-toc.h>
 #include <poppler-version.h>
 
-// Bundled URW base-14 fonts + setErrorCallback (C++20 TUs — no private poppler
+// Bundled URW base-14 fonts + Poppler's messages (C++20 TUs — no private poppler
 // headers in this C++11 DuckDB TU). See base14_fonts.hpp.
 #include "base14_fonts.hpp"
 

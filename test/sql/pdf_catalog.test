@@ -16,9 +16,9 @@ WHERE starts_with(function_name, 'pdf_')
 true
 
 query I
-SELECT parameters[1] = 'files' AND list_contains(parameters, 'first_page')
+SELECT bool_and(parameters[1] = 'files' AND list_contains(parameters, 'first_page')
        AND list_contains(parameters, 'last_page') AND list_contains(parameters, 'ocr_language')
-       AND list_contains(parameters, 'grain')
+       AND list_contains(parameters, 'grain'))
 FROM duckdb_functions() WHERE function_name = 'read_pdf';
 ----
 true

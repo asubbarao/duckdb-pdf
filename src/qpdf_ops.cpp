@@ -27,6 +27,7 @@
 #include <qpdf/QPDFAcroFormDocumentHelper.hh>
 #include <qpdf/QPDFAnnotationObjectHelper.hh>
 #include <qpdf/QPDFFormFieldObjectHelper.hh>
+#include <qpdf/QPDFLogger.hh>
 #include <qpdf/QPDFObjGen.hh>
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
@@ -85,16 +86,57 @@ std::recursive_mutex &QpdfMutex() {
 	return m;
 }
 
+static DocumentError OpenError(const QPDFExc &e, const std::string &path) {
+	const bool is_locked = e.getErrorCode() == qpdf_e_password;
+	return DocumentError(is_locked ? DocumentError::Reason::WRONG_PASSWORD : DocumentError::Reason::UNREADABLE, path);
+}
+
+void DiscardQpdfMessages() {
+	auto logger = QPDFLogger::defaultLogger();
+	logger->setInfo(logger->discard());
+	logger->setWarn(logger->discard());
+	logger->setError(logger->discard());
+}
+
 // Every read-only entry point opens from a byte buffer rather than a path, so
 // the caller reads the file through DuckDB's filesystem and an https:// or
 // s3:// document is as readable as a local one. Writers still take paths: qpdf streams the source lazily into
 // the output file it owns.
 void OpenQpdfBytes(QPDF &doc, const std::string &pdf_bytes, const std::string &password) {
-	doc.processMemoryFile("document", pdf_bytes.data(), pdf_bytes.size(),
-	                      password.empty() ? nullptr : password.c_str());
+	try {
+		doc.processMemoryFile("document", pdf_bytes.data(), pdf_bytes.size(),
+		                      password.empty() ? nullptr : password.c_str());
+	} catch (const QPDFExc &e) {
+		throw OpenError(e, "");
+	}
 }
 
-void Merge(const std::vector<std::string> &inputs, const std::string &output) {
+void OpenQpdfFile(QPDF &doc, const std::string &path, const std::string &password) {
+	try {
+		doc.processFile(path.c_str(), password.empty() ? nullptr : password.c_str());
+	} catch (const QPDFExc &e) {
+		throw OpenError(e, path);
+	}
+}
+
+std::vector<QPDFPageObjectHelper> PagesOf(QPDF &doc, const std::string &path) {
+	auto pages = QPDFPageDocumentHelper(doc).getAllPages();
+	if (pages.empty()) {
+		throw DocumentError(DocumentError::Reason::NO_PAGES, path);
+	}
+	return pages;
+}
+
+// Writes pages that came from `source`, encrypted as that is.
+static void WriteLikeSource(QPDF &doc, QPDF &source, const std::string &output) {
+	QPDFWriter writer(doc, output.c_str());
+	if (source.isEncrypted()) {
+		writer.copyEncryptionParameters(source);
+	}
+	writer.write();
+}
+
+void Merge(const std::vector<std::string> &inputs, const std::string &output, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF merged;
 	merged.emptyPDF();
@@ -104,24 +146,23 @@ void Merge(const std::vector<std::string> &inputs, const std::string &output) {
 	std::vector<std::unique_ptr<QPDF>> sources;
 	for (auto &in_path : inputs) {
 		auto source = std::make_unique<QPDF>();
-		source->processFile(in_path.c_str());
-		QPDFPageDocumentHelper source_pages(*source);
-		for (auto &page : source_pages.getAllPages()) {
+		OpenQpdfFile(*source, in_path, password);
+		for (auto &page : PagesOf(*source, in_path)) {
 			merged_pages.addPage(page, false);
 		}
 		sources.push_back(std::move(source));
 	}
-	QPDFWriter writer(merged, output.c_str());
-	writer.write();
+	auto encrypted = std::find_if(sources.begin(), sources.end(),
+	                              [](const std::unique_ptr<QPDF> &source) { return source->isEncrypted(); });
+	WriteLikeSource(merged, encrypted == sources.end() ? *sources.front() : **encrypted, output);
 }
 
 void Rotate(const std::string &input, const std::string &output, int degrees, bool all_pages,
-            const std::string &pages_spec) {
+            const std::string &pages_spec, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
-	doc.processFile(input.c_str());
-	QPDFPageDocumentHelper doc_pages(doc);
-	auto pages = doc_pages.getAllPages();
+	OpenQpdfFile(doc, input, password);
+	auto pages = PagesOf(doc, input);
 	auto page_count = static_cast<int>(pages.size());
 	std::vector<int> selected;
 	if (all_pages) {
@@ -143,12 +184,11 @@ void Rotate(const std::string &input, const std::string &output, int degrees, bo
 // Each split page is staged beside its destination so failed writes do not
 // truncate existing files or a source reached through an alias.
 void Split(const std::string &input, const std::string &output_dir, const std::string &stem,
-           std::vector<std::pair<int, std::string>> &emitted) {
+           const std::string &password, std::vector<std::pair<int, std::string>> &emitted) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
-	doc.processFile(input.c_str());
-	QPDFPageDocumentHelper doc_pages(doc);
-	auto pages = doc_pages.getAllPages();
+	OpenQpdfFile(doc, input, password);
+	auto pages = PagesOf(doc, input);
 	auto page_count = static_cast<int>(pages.size());
 	auto pad_width = std::to_string(page_count).size();
 	for (int page_idx = 0; page_idx < page_count; page_idx++) {
@@ -162,22 +202,19 @@ void Split(const std::string &input, const std::string &output_dir, const std::s
 		QPDFPageDocumentHelper single_pages(single);
 		single_pages.addPage(pages[page_idx], false);
 		pdf_files::StagedFile staged(out_path);
-		{
-			QPDFWriter writer(single, staged.TempPath().c_str());
-			writer.write();
-		}
+		WriteLikeSource(single, doc, staged.TempPath());
 		staged.Commit();
 		emitted.emplace_back(page_idx + 1, out_path);
 	}
 }
 
 void SplitRanges(const std::string &input, const std::string &output_dir, const std::string &stem,
-                 const std::vector<std::pair<int, int>> &ranges, std::vector<std::string> &emitted) {
+                 const std::vector<std::pair<int, int>> &ranges, const std::string &password,
+                 std::vector<std::string> &emitted) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
-	doc.processFile(input.c_str());
-	QPDFPageDocumentHelper doc_pages(doc);
-	auto pages = doc_pages.getAllPages();
+	OpenQpdfFile(doc, input, password);
+	auto pages = PagesOf(doc, input);
 	auto page_count = static_cast<int>(pages.size());
 	auto pad_width = std::to_string(ranges.size()).size();
 	int doc_idx = 0;
@@ -201,36 +238,41 @@ void SplitRanges(const std::string &input, const std::string &output_dir, const 
 			single_pages.addPage(pages[page_no - 1], false);
 		}
 		pdf_files::StagedFile staged(out_path);
-		{
-			QPDFWriter writer(single, staged.TempPath().c_str());
-			writer.write();
-		}
+		WriteLikeSource(single, doc, staged.TempPath());
 		staged.Commit();
 		emitted.push_back(out_path);
 	}
 }
 
-void Compress(const std::string &input, const std::string &output) {
+void Compress(const std::string &input, const std::string &output, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
-	doc.processFile(input.c_str());
-	QPDFWriter writer(doc, output.c_str());
-	writer.setObjectStreamMode(qpdf_o_generate);
-	writer.setCompressStreams(true);
-	writer.setRecompressFlate(true);
-	writer.setLinearization(true);
-	writer.write();
+	OpenQpdfFile(doc, input, password);
+	PagesOf(doc, input);
+	auto write = [&](bool linearize) {
+		QPDFWriter writer(doc, output.c_str());
+		writer.setObjectStreamMode(qpdf_o_generate);
+		writer.setCompressStreams(true);
+		writer.setRecompressFlate(true);
+		writer.setLinearization(linearize);
+		writer.write();
+	};
+	try {
+		write(true);
+	} catch (const QPDFExc &) {
+		// qpdf cannot order the objects of some damaged files for fast web view.
+		write(false);
+	}
 }
 
 void AddTextLayers(const std::string &input, const std::string &output, const std::vector<TextLayer> &layers,
                    const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
-	doc.processFile(input.c_str(), password.empty() ? nullptr : password.c_str());
-	QPDFPageDocumentHelper doc_pages(doc);
-	auto pages = doc_pages.getAllPages();
+	OpenQpdfFile(doc, input, password);
+	auto pages = PagesOf(doc, input);
 	if (pages.size() != layers.size()) {
-		throw std::runtime_error("pdf_ocr: internal page-count mismatch (" + std::to_string(pages.size()) +
+		throw std::runtime_error("internal page-count mismatch (" + std::to_string(pages.size()) +
 		                         " document pages vs " + std::to_string(layers.size()) + " OCR layers)");
 	}
 	std::vector<std::unique_ptr<QPDF>> layer_docs;
@@ -244,7 +286,7 @@ void AddTextLayers(const std::string &input, const std::string &output, const st
 		QPDFPageDocumentHelper layer_pages(*layer_doc);
 		auto rendered_pages = layer_pages.getAllPages();
 		if (rendered_pages.size() != 1) {
-			throw std::runtime_error("pdf_ocr: Tesseract returned a text layer with an unexpected page count");
+			throw std::runtime_error("Tesseract returned a text layer with an unexpected page count");
 		}
 		QPDFPageObjectHelper layer_page = rendered_pages[0];
 		// As a page's /Rotate this undoes the turn, and the form takes it over as its matrix.
@@ -287,7 +329,15 @@ void Encrypt(const std::string &input, const std::string &output, const std::str
              const std::string &owner_password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
-	doc.processFile(input.c_str());
+	try {
+		OpenQpdfFile(doc, input, "");
+	} catch (const DocumentError &e) {
+		if (e.reason == DocumentError::Reason::WRONG_PASSWORD) {
+			throw std::runtime_error("'" + input + "' is encrypted already; decrypt it first");
+		}
+		throw;
+	}
+	PagesOf(doc, input);
 	QPDFWriter writer(doc, output.c_str());
 	writer.setR6EncryptionParameters(user_password.c_str(), owner_password.c_str(), true /* accessibility */,
 	                                 true /* extract */, true /* assemble */, true /* annotate_and_form */,
@@ -299,18 +349,18 @@ void Encrypt(const std::string &input, const std::string &output, const std::str
 void Decrypt(const std::string &input, const std::string &output, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
-	doc.processFile(input.c_str(), password.c_str());
+	OpenQpdfFile(doc, input, password);
 	QPDFWriter writer(doc, output.c_str());
 	writer.setPreserveEncryption(false);
 	writer.write();
 }
 
-void Pages(const std::string &input, const std::string &output, const std::string &ranges) {
+void Pages(const std::string &input, const std::string &output, const std::string &ranges,
+           const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF source;
-	source.processFile(input.c_str());
-	QPDFPageDocumentHelper source_pages(source);
-	auto pages = source_pages.getAllPages();
+	OpenQpdfFile(source, input, password);
+	auto pages = PagesOf(source, input);
 	auto page_count = static_cast<int>(pages.size());
 	// qpdf's own CLI range grammar; throws with a descriptive message on
 	// malformed / out-of-range specs.
@@ -332,15 +382,14 @@ void Pages(const std::string &input, const std::string &output, const std::strin
 		}
 	}
 	// source must outlive the write: foreign pages are pulled lazily.
-	QPDFWriter writer(subset, output.c_str());
-	writer.write();
+	WriteLikeSource(subset, source, output);
 }
 
-std::vector<Annotation> ReadAnnotations(const std::string &pdf_bytes) {
+std::vector<Annotation> ReadAnnotations(const std::string &pdf_bytes, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	std::vector<Annotation> annotations;
 	QPDF doc;
-	OpenQpdfBytes(doc, pdf_bytes, "");
+	OpenQpdfBytes(doc, pdf_bytes, password);
 	QPDFPageDocumentHelper doc_pages(doc);
 	auto pages = doc_pages.getAllPages();
 	for (size_t page_idx = 0; page_idx < pages.size(); page_idx++) {
@@ -1224,22 +1273,22 @@ std::vector<EmbeddedImage> ReadImages(const std::string &pdf_bytes, const std::s
 	return images;
 }
 
-void Watermark(const std::string &input, const std::string &output, const std::string &text, double opacity) {
+void Watermark(const std::string &input, const std::string &output, const std::string &text, double opacity,
+               const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	std::string winansi_text;
 	auto error = pdf_winansi::Utf8ToWinAnsi(text, "watermark text", winansi_text);
 	if (!error.empty()) {
-		throw std::runtime_error("pdf_stamp: " + error);
+		throw std::runtime_error("" + error);
 	}
 	QPDF doc;
-	doc.processFile(input.c_str());
-	QPDFPageDocumentHelper doc_pages(doc);
+	OpenQpdfFile(doc, input, password);
 
 	const std::string escaped = EscapePdfLiteral(winansi_text);
 	const double len = static_cast<double>(std::max<size_t>(winansi_text.size(), size_t(1)));
 	const double cos45 = 0.70710678, sin45 = 0.70710678; // 45° diagonal
 
-	for (auto &page : doc_pages.getAllPages()) {
+	for (auto &page : PagesOf(doc, input)) {
 		MediaBox b = PageMediaBox(page);
 		double w = b.urx - b.llx;
 		double h = b.ury - b.lly;
@@ -1297,22 +1346,21 @@ void Watermark(const std::string &input, const std::string &output, const std::s
 }
 
 void Bates(const std::string &input, const std::string &output, const std::string &prefix, long long start_number,
-           std::vector<std::string> *stamped_labels) {
+           const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	std::string winansi_prefix;
 	auto error = pdf_winansi::Utf8ToWinAnsi(prefix, "Bates prefix", winansi_prefix);
 	if (!error.empty()) {
-		throw std::runtime_error("pdf_stamp: " + error);
+		throw std::runtime_error("" + error);
 	}
 	QPDF doc;
-	doc.processFile(input.c_str());
-	QPDFPageDocumentHelper doc_pages(doc);
+	OpenQpdfFile(doc, input, password);
 
 	const double font_size = 10.0;
 	const double margin = 36.0; // half-inch from the page edges
 
 	long long number = start_number;
-	for (auto &page : doc_pages.getAllPages()) {
+	for (auto &page : PagesOf(doc, input)) {
 		MediaBox b = PageMediaBox(page);
 
 		unsigned long long magnitude = (number < 0) ? static_cast<unsigned long long>(-(number + 1)) + 1ULL
@@ -1321,7 +1369,6 @@ void Bates(const std::string &input, const std::string &output, const std::strin
 		while (digits.size() < 6) {
 			digits = "0" + digits;
 		}
-		std::string label = prefix + (number < 0 ? "-" : "") + digits;
 		std::string winansi_label = winansi_prefix + (number < 0 ? "-" : "") + digits;
 		std::string escaped = EscapePdfLiteral(winansi_label);
 
@@ -1343,9 +1390,6 @@ void Bates(const std::string &input, const std::string &output, const std::strin
 		     << "Q\n";
 		AppendStampOnTop(doc, page, draw.str());
 
-		if (stamped_labels) {
-			stamped_labels->push_back(label);
-		}
 		number++;
 	}
 
@@ -1467,11 +1511,7 @@ void SignDetached(const std::string &input, const std::string &output, const std
 	std::string key_pem = ReadWholeFile(key_path);
 
 	QPDF doc;
-	if (password.empty()) {
-		doc.processFile(input.c_str());
-	} else {
-		doc.processFile(input.c_str(), password.c_str());
-	}
+	OpenQpdfFile(doc, input, password);
 
 	QPDFAcroFormDocumentHelper existing_forms(doc);
 	if (existing_forms.hasAcroForm()) {
@@ -1522,10 +1562,7 @@ void SignDetached(const std::string &input, const std::string &output, const std
 	auto sig_obj = doc.makeIndirectObject(sig_dict);
 
 	// Merged signature field / widget annotation on page 1 (invisible: zero Rect).
-	auto pages = QPDFPageDocumentHelper(doc).getAllPages();
-	if (pages.empty()) {
-		throw std::runtime_error("cannot sign a document with no pages");
-	}
+	auto pages = PagesOf(doc, input);
 	auto page0 = pages[0].getObjectHandle();
 	auto widget = QPDFObjectHandle::newDictionary();
 	widget.replaceKey("/Type", QPDFObjectHandle::newName("/Annot"));
@@ -1649,7 +1686,7 @@ void SignDetached(const std::string &input, const std::string &output, const std
 		}
 	}
 	if (!verified)
-		throw std::runtime_error("pdf_sign: generated signature failed verification");
+		throw std::runtime_error("generated signature failed verification");
 
 	// Write the final signed bytes to the output path.
 	std::ofstream out(output, std::ios::binary | std::ios::trunc);
@@ -1690,10 +1727,6 @@ DocumentStats InspectDocument(const std::string &pdf_bytes, const std::string &p
 	DocumentStats s;
 	s.is_linearized = doc.isLinearized();
 	if (s.is_linearized) {
-		// checkLinearization writes diagnostics to the logger; we only need the
-		// boolean outcome for SQL. Suppress noisy stdout by draining warnings
-		// rather than relying on the default logger's console path.
-		doc.setSuppressWarnings(true);
 		s.linearized_ok = doc.checkLinearization();
 	}
 	s.page_count = static_cast<int>(QPDFPageDocumentHelper(doc).getAllPages().size());
@@ -1757,7 +1790,6 @@ std::string WriteJson(const std::string &pdf_bytes, const std::string &password,
 		throw std::runtime_error("json_version must be >= 1");
 	}
 	QPDF doc;
-	doc.setSuppressWarnings(true);
 	OpenQpdfBytes(doc, pdf_bytes, password);
 	std::string out;
 	Pl_String pipe("json", nullptr, out);
@@ -1771,8 +1803,8 @@ std::string WriteJson(const std::string &pdf_bytes, const std::string &password,
 void Repair(const std::string &input, const std::string &output, const std::string &password) {
 	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
-	doc.setSuppressWarnings(true);
-	doc.processFile(input.c_str(), password.empty() ? nullptr : password.c_str());
+	OpenQpdfFile(doc, input, password);
+	PagesOf(doc, input);
 	// Resolve dangling indirect refs (PDF-spec: treat as null) and rewrite with
 	// content-stream normalization + stream recompression. This is the portable
 	// "qpdf --check --normalize-content=y --compress-streams=y" repair path,

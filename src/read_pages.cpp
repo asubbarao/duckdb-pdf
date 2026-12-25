@@ -28,7 +28,7 @@ struct ReadPdfGlobalState : public PdfPageScan {
 static unique_ptr<FunctionData> ReadPdfBind(ClientContext &context, TableFunctionBindInput &input,
                                             vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<ReadPdfBindData>();
-	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
+	result->files = ResolveFiles(context, input);
 	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 
@@ -229,7 +229,7 @@ void RegisterReadPages(PdfRegistry &registry) {
 	// Registered individually (not in AddCommonNamedParams) so it is only
 	// advertised on functions that actually implement the skip behavior.
 	AddNamedParameter(read_pdf, "ignore_errors", LogicalType::BOOLEAN);
-	registry.readers.Add("page", NativePdfReader<ReadPdfBindData, PdfPageLane>(read_pdf));
+	registry.readers.AddReader("page", NativePdfReader<ReadPdfBindData, PdfPageLane>(read_pdf));
 }
 
 } // namespace pdf

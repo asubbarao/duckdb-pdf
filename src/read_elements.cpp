@@ -16,9 +16,7 @@ using ReadPdfElementsLane = PdfWholeFileLane<PdfElementRow>;
 static unique_ptr<FunctionData> ReadPdfElementsBind(ClientContext &context, TableFunctionBindInput &input,
                                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<ReadPdfElementsBindData>();
-	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
-	// Preserve the legacy native-only default; OCR is opt-in for this reader.
-	result->opt.auto_ocr = false;
+	result->files = ResolveFiles(context, input);
 	ParseNamed(input, result->opt);
 	PdfCheckOcrPaths(context, result->opt);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
@@ -74,10 +72,11 @@ void RegisterReadElements(PdfRegistry &registry) {
 	TableFunction read_pdf_elements("read_pdf_elements", {LogicalType::VARCHAR}, ReadPdfElementsScan,
 	                                ReadPdfElementsBind, ReadPdfElementsInit);
 	AddOcrNamedParams(read_pdf_elements);
-	registry.readers.Add("element", NativePdfReader<ReadPdfElementsBindData, ReadPdfElementsLane>(read_pdf_elements));
+	registry.readers.AddReader("element",
+	                           NativePdfReader<ReadPdfElementsBindData, ReadPdfElementsLane>(read_pdf_elements));
 	// Deprecated spelling retained for downstream readers during migration.
 	// Both registrations use the same native binder, scan and scheduling callbacks.
-	registry.RegisterFunction(NativePdfReader<ReadPdfElementsBindData, ReadPdfElementsLane>(read_pdf_elements));
+	registry.RegisterReader(NativePdfReader<ReadPdfElementsBindData, ReadPdfElementsLane>(read_pdf_elements));
 }
 
 } // namespace pdf

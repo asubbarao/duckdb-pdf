@@ -57,26 +57,32 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
     {"pdf_text", "input,options",
      "Convert a path or PDF BLOB to VARCHAR. Optional STRUCT: format text (default), markdown, html, xml or json; "
      "password. For text only: layout auto (default), reading, physical or raw. For markdown only: first_page, "
-     "last_page and auto_ocr (default false).",
+     "last_page and auto_ocr (default true: read pages without text with OCR).",
      "SELECT pdf_text('document.pdf', {format: 'markdown'});"},
     {"pdf_render", "input,page,options",
-     "Scalar: render one page to encoded PNG or SVG bytes (BLOB); optional STRUCT format defaults to png, dpi to 150. "
+     "Scalar: render one page to encoded PNG or SVG bytes (BLOB); optional STRUCT format defaults to png, dpi to 150; "
+     "password. "
      "Use decode for SVG text. Table: stream pages, with format png (default) or svg; output_dir writes preview files. "
      "Page bounds, dpi and password are named table options.",
      "SELECT pdf_render('document.pdf', 1, {format: 'png', dpi: 150});"},
-    {"pdf_merge", "inputs,output", "Merge local input PDFs in list order and atomically publish the output.",
+    {"pdf_merge", "inputs,output,options",
+     "Merge local input PDFs in list order and atomically publish the output. Optional STRUCT password opens the "
+     "encrypted inputs; the output is then encrypted like the first of them.",
      "SELECT pdf_merge(['first.pdf', 'second.pdf'], 'merged.pdf');"},
     {"pdf_pages", "input,output,ranges,options",
      "Extract/reorder local PDF pages using qpdf ranges; optional STRUCT rotate (multiple of 90) and rotate_pages "
-     "select rotation after extraction, in output page coordinates. Default rotates all selected pages.",
+     "select rotation after extraction, in output page coordinates. Default rotates all selected pages. "
+     "password opens an encrypted input, and the output stays encrypted.",
      "SELECT pdf_pages('document.pdf', 'selected.pdf', '1-3', {rotate: 90});"},
     {"pdf_split", "input,output_dir",
      "Split a local PDF into files by page (default mode page), or near-white separators (mode blank, blank_threshold "
-     "in (0,1]). Schemas differ by mode. The output directory must exist.",
+     "in (0,1]). Schemas differ by mode. The output directory must exist. "
+     "password opens an encrypted input, and the output stays encrypted.",
      "SELECT * FROM pdf_split('document.pdf', 'parts', mode := 'blank');"},
     {"pdf_stamp", "input,output,options",
      "Stamp a local PDF. STRUCT mode watermark requires text, optional opacity defaults to 0.30; mode bates requires "
-     "prefix and start. Output is atomically published.",
+     "prefix and start. password opens an encrypted input, and the output stays encrypted. Output is atomically "
+     "published.",
      "SELECT pdf_stamp('document.pdf', 'marked.pdf', {mode: 'watermark', text: 'DRAFT'});"},
     {"pdf_fill_form", "input,output,fields,options",
      "Fill the form fields of a local PDF from a STRUCT or a MAP of field name to value, and draw the values so that "
@@ -87,7 +93,8 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "SELECT pdf_fill_form('form.pdf', 'filled.pdf', {name: 'Ada', subscribe: true});"},
     {"pdf_rewrite", "input,output,options",
      "Rewrite a local PDF. STRUCT mode is compress, repair, encrypt or decrypt. Encrypt/decrypt require password; "
-     "encrypt optionally accepts owner_password. Repair optionally accepts password. Output is atomically published.",
+     "encrypt optionally accepts owner_password. Compress and repair optionally accept password. "
+     "Compress keeps the encryption of its input, repair drops it. Output is atomically published.",
      "SELECT pdf_rewrite('document.pdf', 'small.pdf', {mode: 'compress'});"},
     {"pdf_redact", "input,output,redactions",
      "Rasterize redacted pages and remove their underlying text. Boxes use original PDF user-space points with a "

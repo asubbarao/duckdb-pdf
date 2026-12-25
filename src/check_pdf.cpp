@@ -33,7 +33,7 @@ static string LevelFromStandard(const string &standard) {
 static unique_ptr<FunctionData> PdfCheckBind(ClientContext &context, TableFunctionBindInput &input,
                                              vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<PdfCheckBindData>();
-	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
+	result->files = ResolveFiles(context, input);
 	for (auto &kv : input.named_parameters) {
 		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
 		if (kv.second.IsNull()) {
@@ -76,7 +76,7 @@ static void PdfCheckScan(ClientContext &context, TableFunctionInput &data_p, Dat
 			try {
 				report = pdf_pdfa::Check(bytes, bind.password, bind.level);
 			} catch (const std::exception &e) {
-				throw InvalidInputException("pdf_check: %s", string(e.what()));
+				ThrowPdfError("pdf_check", path, e);
 			}
 			for (auto &finding : report.findings) {
 				state.rows.push_back({Value(path), Value("PDF/A-" + report.level), Value(finding.clause),
@@ -93,7 +93,7 @@ void RegisterCheckPdf(PdfRegistry &registry) {
 	TableFunction pdf_check("pdf_check", {LogicalType::VARCHAR}, PdfCheckScan, PdfCheckBind, PdfQpdfRowsInit);
 	AddNamedParameter(pdf_check, "standard", LogicalType::VARCHAR);
 	AddNamedParameter(pdf_check, "password", LogicalType::VARCHAR);
-	registry.RegisterFunction(NativePdfReader<PdfCheckBindData>(pdf_check));
+	registry.RegisterReader(NativePdfReader<PdfCheckBindData>(pdf_check));
 }
 
 } // namespace pdf

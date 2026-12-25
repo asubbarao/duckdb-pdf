@@ -78,6 +78,9 @@ static const Value &RedactStructField(const vector<string> &field_names, const v
                                       const char *name) {
 	for (idx_t i = 0; i < field_names.size(); i++) {
 		if (StringUtil::Lower(field_names[i]) == name) {
+			if (field_vals[i].IsNull()) {
+				throw InvalidInputException("pdf_redact: redaction field '%s' must not be NULL", name);
+			}
 			return field_vals[i];
 		}
 	}
@@ -133,6 +136,7 @@ static vector<RedactBox> ParseRedactBoxes(const Value &list_val) {
 
 static unique_ptr<FunctionData> PdfRedactBind(ClientContext &context, TableFunctionBindInput &input,
                                               vector<LogicalType> &return_types, vector<Identifier> &names) {
+	CheckNoNullArguments(input);
 	auto result = make_uniq<PdfRedactBindData>();
 	result->input = StringValue::Get(input.inputs[0]);
 	result->output = StringValue::Get(input.inputs[1]);
@@ -175,7 +179,6 @@ static pdf_qpdf::RebuiltPage RenderRedactedPage(poppler::document &doc, int page
                                                 const vector<const RedactBox *> &boxes,
                                                 const pdf_qpdf::RedactGeometry &geom) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
-	EnsurePopplerErrorCallback();
 	// Register base-14 *before* first render; re-run once if poppler still
 	// reports missing fonts (first document open can race globalParams).
 	PreparePopplerForRendering();
@@ -396,9 +399,17 @@ static void PdfRedactExecuteFile(ClientContext &context, const string &input_pat
 		page_boxes[box.page - 1].bars.push_back({box.x, box.y, box.w, box.h});
 	}
 
-	auto geometry = pdf_qpdf::ReadRedactGeometry(input_path, password);
+	std::vector<pdf_qpdf::RedactGeometry> geometry;
+	try {
+		geometry = pdf_qpdf::ReadRedactGeometry(input_path, password);
+	} catch (const std::exception &e) {
+		ThrowPdfError("pdf_redact", input_path, e);
+	}
 	if (geometry.size() != static_cast<size_t>(page_count))
-		throw InvalidInputException("pdf_redact: geometry page count mismatch");
+		throw InvalidInputException(
+		    "pdf_redact: '%s' is damaged and its pages cannot be told apart safely; repair it first "
+		    "with pdf_rewrite(..., {mode: 'repair'})",
+		    input_path);
 
 	std::map<int, TextRedaction> plans;
 	if (method == pdf_qpdf::RedactMethod::TEXT) {
@@ -437,7 +448,7 @@ static void PdfRedactExecuteFile(ClientContext &context, const string &input_pat
 		}
 		staged.Commit();
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_redact: %s", string(e.what()));
+		ThrowPdfError("pdf_redact", input_path, e);
 	}
 
 	for (int p = 0; p < page_count; p++) {

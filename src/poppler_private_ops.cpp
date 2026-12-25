@@ -1,4 +1,4 @@
-// poppler_private_ops.cpp — setErrorCallback + missing-font flag (C++20 TU).
+// poppler_private_ops.cpp — Poppler's messages + missing-font flag (C++20 TU).
 //
 // MUST NOT include duckdb.hpp (ODR with C++11 libduckdb_static). Only poppler
 // private headers + std. Poppler private-api headers need C++20 (std::span).
@@ -10,6 +10,7 @@
 #ifndef _WIN32
 #include "GlobalParams.h"
 #endif
+#include <poppler-global.h>
 #include <poppler-version.h>
 #if POPPLER_VERSION_MAJOR < 25
 #include "PDFDoc.h"
@@ -30,44 +31,38 @@ namespace duckdb {
 
 static thread_local bool g_poppler_missing_display_font = false;
 
-// Opt-in stderr for poppler library chatter. Equality check only (no regex).
+// Poppler's messages are noise next to the errors that the functions throw, so they
+// reach stderr only with PDF_POPPLER_LOG=1. Equality check only (no regex).
 static bool PopplerLogToStderr() {
 	const char *e = std::getenv("PDF_POPPLER_LOG");
 	return e && std::strcmp(e, "1") == 0;
 }
 
-static void PdfPopplerErrorCallback(ErrorCategory /*category*/, Goffset pos, const char *msg) {
-	if (!msg) {
-		return;
-	}
-	// setErrorCallback replaces poppler's default stderr printer. We still
-	// track missing-display-font for fail-loud font paths, but do NOT spam the
-	// user terminal by default — corrupt/open failures throw via LoadDoc.
-	// Opt in: PDF_POPPLER_LOG=1.
+static void OnPopplerMessage(const std::string &message, void *) {
 	if (PopplerLogToStderr()) {
-		if (pos >= 0) {
-			std::fprintf(stderr, "poppler/error (%lld): %s\n", static_cast<long long>(pos), msg);
-		} else {
-			std::fprintf(stderr, "poppler/error: %s\n", msg);
-		}
+		std::fprintf(stderr, "%s\n", message.c_str());
 	}
 	// Case-insensitive substring — do not invent a full error taxonomy.
 	std::string lower;
-	lower.reserve(std::strlen(msg));
-	for (const char *p = msg; *p; ++p) {
-		lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*p))));
+	lower.reserve(message.size());
+	for (char c : message) {
+		lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
 	}
 	if (lower.find("no display font") != std::string::npos || lower.find("couldn't find a font") != std::string::npos) {
 		g_poppler_missing_display_font = true;
 	}
 }
 
-void EnsurePopplerErrorCallback() {
-	static bool installed = false;
-	if (!installed) {
-		setErrorCallback(PdfPopplerErrorCallback);
-		installed = true;
-	}
+#ifndef _WIN32
+static void OnPopplerError(ErrorCategory, Goffset pos, const char *message) {
+	OnPopplerMessage("poppler/error (" + std::to_string(pos) + "): " + (message ? message : ""), nullptr);
+}
+#endif
+
+void HandlePopplerMessages() {
+	// poppler-cpp installs its own error callback whenever it opens a document
+	// while none is open, and that callback calls this function.
+	poppler::set_debug_error_function(OnPopplerMessage, nullptr);
 }
 
 void ResetPopplerMissingDisplayFont() {
@@ -80,12 +75,9 @@ void PreparePopplerForRendering() {
 #else
 	// poppler-cpp releases globalParams when its last document closes. Hold
 	// one reference so registration survives gaps between worker documents.
-	static GlobalParamsIniter lifetime(PdfPopplerErrorCallback);
+	static GlobalParamsIniter lifetime(OnPopplerError);
 	static std::once_flag initialized;
-	std::call_once(initialized, [] {
-		EnsurePopplerErrorCallback();
-		EnsurePdfBase14Fonts();
-	});
+	std::call_once(initialized, [] { EnsurePdfBase14Fonts(); });
 #endif
 }
 

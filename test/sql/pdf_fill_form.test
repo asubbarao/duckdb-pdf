@@ -178,7 +178,7 @@ secret
 statement error
 SELECT pdf_fill_form('__TEST_DIR__/locked.pdf', '__TEST_DIR__/bad.pdf', {reference: 'x'});
 ----
-invalid password
+is encrypted; supply the correct password
 
 # Errors name the valid choices.
 statement error

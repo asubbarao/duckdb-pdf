@@ -35,10 +35,9 @@ std::pair<double, double> PageDisplayDimensions(poppler::page &page) {
 	return {rect.width(), rect.height()};
 }
 
-vector<string> ResolveFiles(ClientContext &context, const string &pattern) {
+static void AddMatchingFiles(ClientContext &context, const string &pattern, vector<string> &files) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto globbed = fs.GlobFiles(pattern, FileGlobOptions::ALLOW_EMPTY);
-	vector<string> files;
 	if (globbed.empty()) {
 		files.push_back(pattern);
 	} else {
@@ -46,7 +45,40 @@ vector<string> ResolveFiles(ClientContext &context, const string &pattern) {
 			files.push_back(f.path);
 		}
 	}
+}
+
+vector<string> ResolveFiles(ClientContext &context, const TableFunctionBindInput &input) {
+	vector<string> files;
+	const auto &argument = input.inputs[0];
+	if (argument.type().id() != LogicalTypeId::LIST) {
+		AddMatchingFiles(context, StringValue::Get(argument), files);
+		return files;
+	}
+	const auto function = input.table_function.GetName().GetIdentifierName();
+	for (auto &pattern : ListValue::GetChildren(argument)) {
+		if (pattern.IsNull()) {
+			throw InvalidInputException("%s: input list contains a NULL path", function);
+		}
+		AddMatchingFiles(context, StringValue::Get(pattern), files);
+	}
+	if (files.empty()) {
+		throw InvalidInputException("%s: input list is empty", function);
+	}
 	return files;
+}
+
+void CheckNoNullArguments(const TableFunctionBindInput &input) {
+	const auto function = input.table_function.GetName().GetIdentifierName();
+	for (idx_t i = 0; i < input.inputs.size(); i++) {
+		if (input.inputs[i].IsNull()) {
+			throw BinderException("%s: argument %d must not be NULL", function, static_cast<int32_t>(i + 1));
+		}
+	}
+	for (auto &option : input.named_parameters) {
+		if (option.second.IsNull()) {
+			throw BinderException("%s: option '%s' must not be NULL", function, option.first.GetIdentifierName());
+		}
+	}
 }
 
 void ReadPdfHandleBytes(ClientContext &context, FileHandle &handle, const string &path, int64_t size, string &out) {
@@ -107,6 +139,37 @@ void ReadPdfInput(ClientContext &context, const char *fn, const string &path, st
 	ReadAllBytes(context, path, bytes);
 }
 
+[[noreturn]] static void ThrowUnreadable(const string &function, const string &path) {
+	throw IOException("%s: could not open '%s' (corrupt or not a PDF)", function, path);
+}
+
+[[noreturn]] static void ThrowEncrypted(const string &function, const string &path) {
+	throw IOException("%s: '%s' is encrypted; supply the correct password with the password option", function, path);
+}
+
+[[noreturn]] static void ThrowNoPages(const string &function, const string &path) {
+	throw IOException("%s: '%s' has no readable pages (empty or unreadable document)", function, path);
+}
+
+void ThrowPdfError(const string &function, const string &path, const std::exception &error) {
+	if (auto *document = dynamic_cast<const pdf_qpdf::DocumentError *>(&error)) {
+		const string name = document->path.empty() ? path : string(document->path);
+		switch (document->reason) {
+		case pdf_qpdf::DocumentError::Reason::WRONG_PASSWORD:
+			ThrowEncrypted(function, name);
+		case pdf_qpdf::DocumentError::Reason::NO_PAGES:
+			ThrowNoPages(function, name);
+		case pdf_qpdf::DocumentError::Reason::UNREADABLE:
+			ThrowUnreadable(function, name);
+		}
+	}
+	ErrorData data(error);
+	if (data.Type() != ExceptionType::INVALID) {
+		data.Throw();
+	}
+	throw InvalidInputException("%s: %s", function, string(error.what()));
+}
+
 PdfDocument LoadDoc(const string &function, const string &bytes, const string &password, const string &path) {
 	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
 	// poppler's load_from_raw_data takes an int length; guard against silent
@@ -117,13 +180,13 @@ PdfDocument LoadDoc(const string &function, const string &bytes, const string &p
 	auto doc = unique_ptr<poppler::document>(
 	    poppler::document::load_from_raw_data(bytes.data(), (int)bytes.size(), password, password));
 	if (!doc) {
-		throw IOException("%s: could not open '%s' (corrupt or not a PDF)", function, path);
+		ThrowUnreadable(function, path);
 	}
 	if (doc->is_locked()) {
-		throw IOException("%s: '%s' is encrypted; supply the correct password via password := '...'", function, path);
+		ThrowEncrypted(function, path);
 	}
 	if (doc->pages() <= 0) {
-		throw IOException("%s: '%s' has no readable pages (empty or unreadable document)", function, path);
+		ThrowNoPages(function, path);
 	}
 	// First successful document open initializes poppler's globalParams. Register
 	// bundled base-14 substitute fonts so subsequent rasterization does not depend

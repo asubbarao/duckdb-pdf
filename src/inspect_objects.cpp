@@ -11,10 +11,9 @@ namespace pdf {
 //===--------------------------------------------------------------------===//
 // qpdf suite: pdf_objects(kind := 'form_fields') / pdf_objects(kind := 'annotations') (table functions)
 //
-// One VARCHAR path/glob argument resolved through the same ResolveFiles used
-// by read_pdf. Rows are materialized on the first scan call (side effects and
-// file reads at scan time, not bind — EXPLAIN touches nothing), serially,
-// under QpdfMutex (in qpdf_ops.cpp).
+// The files resolve through the same ResolveFiles that read_pdf uses. Rows are materialized on the first scan call
+// (side effects and file reads at scan time, not bind — EXPLAIN touches nothing), serially, under QpdfMutex (in
+// qpdf_ops.cpp).
 //===--------------------------------------------------------------------===//
 
 // Strip the leading '/' from a PDF name ('/Link' -> 'Link'); empty stays empty.
@@ -27,7 +26,19 @@ static string PdfNameToText(const string &name) {
 
 struct PdfQpdfRowsBindData : public TableFunctionData {
 	vector<string> files;
+	string password;
 };
+
+static unique_ptr<PdfQpdfRowsBindData> BindFilesAndPassword(ClientContext &context, TableFunctionBindInput &input) {
+	auto result = make_uniq<PdfQpdfRowsBindData>();
+	result->files = ResolveFiles(context, input);
+	for (auto &kv : input.named_parameters) {
+		if (StringUtil::Lower(kv.first.GetIdentifierName()) == "password") {
+			result->password = StringValue::Get(kv.second);
+		}
+	}
+	return result;
+}
 
 unique_ptr<GlobalTableFunctionState> PdfQpdfRowsInit(ClientContext &, TableFunctionInitInput &) {
 	return make_uniq<PdfQpdfRowsState>();
@@ -50,8 +61,7 @@ void PdfQpdfRowsEmit(PdfQpdfRowsState &st, DataChunk &output) {
 // field has no widget annotation on any page; value is NULL when /V is unset.
 static unique_ptr<FunctionData> PdfFormFieldsBind(ClientContext &context, TableFunctionBindInput &input,
                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto result = make_uniq<PdfQpdfRowsBindData>();
-	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
+	auto result = BindFilesAndPassword(context, input);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BOOLEAN};
 	names = {"file", "page", "field_name", "field_type", "value", "is_required"};
@@ -74,14 +84,15 @@ static string PdfFormFieldTypeText(const string &raw_type) {
 	return raw_type; // unknown: pass qpdf's raw name through untouched
 }
 
-static void PdfFormFieldsExecute(ClientContext &context, const string &path, std::vector<std::vector<Value>> &rows) {
+static void PdfFormFieldsExecute(ClientContext &context, const string &path, const string &password,
+                                 std::vector<std::vector<Value>> &rows) {
 	string bytes;
 	ReadPdfInput(context, "pdf_objects", path, bytes);
 	std::vector<pdf_qpdf::FormField> fields;
 	try {
-		fields = pdf_qpdf::ReadFormFields(bytes);
+		fields = pdf_qpdf::ReadFormFields(bytes, password);
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_objects: %s", string(e.what()));
+		ThrowPdfError("pdf_objects", path, e);
 	}
 	for (auto &field : fields) {
 		// A field with no widget annotation on any page keeps page NULL.
@@ -97,7 +108,7 @@ static void PdfFormFieldsScan(ClientContext &context, TableFunctionInput &data_p
 	auto &st = data_p.global_state->Cast<PdfQpdfRowsState>();
 	if (!st.executed) {
 		for (auto &path : bind.files) {
-			PdfFormFieldsExecute(context, path, st.rows);
+			PdfFormFieldsExecute(context, path, bind.password, st.rows);
 		}
 		st.executed = true;
 	}
@@ -110,8 +121,7 @@ static void PdfFormFieldsScan(ClientContext &context, TableFunctionInput &data_p
 // hyperlinks" (WHERE subtype = 'Link').
 static unique_ptr<FunctionData> PdfAnnotationsBind(ClientContext &context, TableFunctionBindInput &input,
                                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto result = make_uniq<PdfQpdfRowsBindData>();
-	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
+	auto result = BindFilesAndPassword(context, input);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::DOUBLE,
 	                LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE};
@@ -119,14 +129,15 @@ static unique_ptr<FunctionData> PdfAnnotationsBind(ClientContext &context, Table
 	return std::move(result);
 }
 
-static void PdfAnnotationsExecute(ClientContext &context, const string &path, std::vector<std::vector<Value>> &rows) {
+static void PdfAnnotationsExecute(ClientContext &context, const string &path, const string &password,
+                                  std::vector<std::vector<Value>> &rows) {
 	string bytes;
 	ReadPdfInput(context, "pdf_objects", path, bytes);
 	std::vector<pdf_qpdf::Annotation> annotations;
 	try {
-		annotations = pdf_qpdf::ReadAnnotations(bytes);
+		annotations = pdf_qpdf::ReadAnnotations(bytes, password);
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_objects: %s", string(e.what()));
+		ThrowPdfError("pdf_objects", path, e);
 	}
 	for (auto &annot : annotations) {
 		Value contents_val = annot.has_contents ? Value(annot.contents) : Value(LogicalType::VARCHAR);
@@ -142,7 +153,7 @@ static void PdfAnnotationsScan(ClientContext &context, TableFunctionInput &data_
 	auto &st = data_p.global_state->Cast<PdfQpdfRowsState>();
 	if (!st.executed) {
 		for (auto &path : bind.files) {
-			PdfAnnotationsExecute(context, path, st.rows);
+			PdfAnnotationsExecute(context, path, bind.password, st.rows);
 		}
 		st.executed = true;
 	}
@@ -158,21 +169,9 @@ static void PdfAnnotationsScan(ClientContext &context, TableFunctionInput &data_
 // EmbeddedImage structs into rows (emitting `data` as a BLOB).
 //===--------------------------------------------------------------------===//
 
-struct PdfImagesBindData : public TableFunctionData {
-	vector<string> files;
-	string password;
-};
-
 static unique_ptr<FunctionData> PdfImagesBind(ClientContext &context, TableFunctionBindInput &input,
                                               vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto result = make_uniq<PdfImagesBindData>();
-	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
-	for (auto &kv : input.named_parameters) {
-		auto key = StringUtil::Lower(kv.first.GetIdentifierName());
-		if (key == "password") {
-			result->password = StringValue::Get(kv.second);
-		}
-	}
+	auto result = BindFilesAndPassword(context, input);
 	// `file` is included for glob parity with the other qpdf-backed table funcs.
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
 	                LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
@@ -190,7 +189,7 @@ static void PdfImagesExecute(ClientContext &context, const string &path, const s
 	try {
 		imgs = pdf_qpdf::ReadImages(bytes, password);
 	} catch (const std::exception &e) {
-		throw InvalidInputException("pdf_objects: %s", string(e.what()));
+		ThrowPdfError("pdf_objects", path, e);
 	}
 	for (auto &img : imgs) {
 		Value colorspace = img.colorspace.empty() ? Value(LogicalType::VARCHAR) : Value(img.colorspace);
@@ -202,7 +201,7 @@ static void PdfImagesExecute(ClientContext &context, const string &path, const s
 }
 
 static void PdfImagesScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &bind = data_p.bind_data->Cast<PdfImagesBindData>();
+	auto &bind = data_p.bind_data->Cast<PdfQpdfRowsBindData>();
 	auto &st = data_p.global_state->Cast<PdfQpdfRowsState>();
 	if (!st.executed) {
 		for (auto &path : bind.files) {
@@ -214,11 +213,6 @@ static void PdfImagesScan(ClientContext &context, TableFunctionInput &data_p, Da
 }
 
 //---- pdf_info(detail := 'qpdf') --------------------------------------------------------
-struct PdfQpdfInfoBindData : public TableFunctionData {
-	vector<string> files;
-	string password;
-};
-
 struct PdfQpdfInfoState : public GlobalTableFunctionState {
 	idx_t idx = 0;
 	idx_t MaxThreads() const override {
@@ -228,13 +222,7 @@ struct PdfQpdfInfoState : public GlobalTableFunctionState {
 
 static unique_ptr<FunctionData> PdfQpdfInfoBind(ClientContext &context, TableFunctionBindInput &input,
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto result = make_uniq<PdfQpdfInfoBindData>();
-	result->files = ResolveFiles(context, StringValue::Get(input.inputs[0]));
-	for (auto &kv : input.named_parameters) {
-		if (StringUtil::Lower(kv.first.GetIdentifierName()) == "password") {
-			result->password = StringValue::Get(kv.second);
-		}
-	}
+	auto result = BindFilesAndPassword(context, input);
 	return_types = {LogicalType::VARCHAR, LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::INTEGER,
 	                LogicalType::BIGINT,  LogicalType::BIGINT,  LogicalType::BIGINT,  LogicalType::BIGINT,
 	                LogicalType::BIGINT,  LogicalType::BOOLEAN, LogicalType::INTEGER, LogicalType::INTEGER,
@@ -278,7 +266,7 @@ static unique_ptr<GlobalTableFunctionState> PdfQpdfInfoInit(ClientContext &, Tab
 }
 
 static void PdfQpdfInfoScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &bind = data_p.bind_data->Cast<PdfQpdfInfoBindData>();
+	auto &bind = data_p.bind_data->Cast<PdfQpdfRowsBindData>();
 	auto &st = data_p.global_state->Cast<PdfQpdfInfoState>();
 	idx_t count = 0;
 	while (count < STANDARD_VECTOR_SIZE && st.idx < bind.files.size()) {
@@ -289,7 +277,7 @@ static void PdfQpdfInfoScan(ClientContext &context, TableFunctionInput &data_p, 
 		try {
 			s = pdf_qpdf::InspectDocument(bytes, bind.password);
 		} catch (const std::exception &e) {
-			throw IOException("pdf_info: %s", string(e.what()));
+			ThrowPdfError("pdf_info", path, e);
 		}
 		int c = 0;
 		OutString(output.data[c++], count, path);
@@ -329,21 +317,23 @@ static void PdfQpdfInfoScan(ClientContext &context, TableFunctionInput &data_p, 
 void RegisterInspectObjects(PdfRegistry &registry) {
 	TableFunction pdf_form_fields("pdf_form_fields", {LogicalType::VARCHAR}, PdfFormFieldsScan, PdfFormFieldsBind,
 	                              PdfQpdfRowsInit);
-	registry.objects.Add("form_fields", NativePdfReader<PdfQpdfRowsBindData>(pdf_form_fields));
+	AddNamedParameter(pdf_form_fields, "password", LogicalType::VARCHAR);
+	registry.objects.AddReader("form_fields", NativePdfReader<PdfQpdfRowsBindData>(pdf_form_fields));
 
 	TableFunction pdf_annotations("pdf_annotations", {LogicalType::VARCHAR}, PdfAnnotationsScan, PdfAnnotationsBind,
 	                              PdfQpdfRowsInit);
-	registry.objects.Add("annotations", NativePdfReader<PdfQpdfRowsBindData>(pdf_annotations));
+	AddNamedParameter(pdf_annotations, "password", LogicalType::VARCHAR);
+	registry.objects.AddReader("annotations", NativePdfReader<PdfQpdfRowsBindData>(pdf_annotations));
 
 	// pdf_objects(kind := 'images'): extract embedded raster image XObjects (stored JPEG/bitmap).
 	TableFunction pdf_images("pdf_images", {LogicalType::VARCHAR}, PdfImagesScan, PdfImagesBind, PdfQpdfRowsInit);
 	AddNamedParameter(pdf_images, "password", LogicalType::VARCHAR);
-	registry.objects.Add("images", NativePdfReader<PdfImagesBindData>(pdf_images));
+	registry.objects.AddReader("images", NativePdfReader<PdfQpdfRowsBindData>(pdf_images));
 
 	TableFunction pdf_qpdf_info("pdf_qpdf_info", {LogicalType::VARCHAR}, PdfQpdfInfoScan, PdfQpdfInfoBind,
 	                            PdfQpdfInfoInit);
 	AddNamedParameter(pdf_qpdf_info, "password", LogicalType::VARCHAR);
-	registry.census.Add("qpdf", NativePdfReader<PdfQpdfInfoBindData>(pdf_qpdf_info));
+	registry.census.AddReader("qpdf", NativePdfReader<PdfQpdfRowsBindData>(pdf_qpdf_info));
 }
 
 } // namespace pdf

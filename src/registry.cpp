@@ -1,6 +1,7 @@
 // Registration: one public name per family of functions.
 #include "registry.hpp"
 #include "pdf_function_docs.hpp"
+#include "pdf_input.hpp"
 #include "pdf_options.hpp"
 
 namespace duckdb {
@@ -8,6 +9,7 @@ namespace pdf {
 
 static unique_ptr<FunctionData> PdfTableFamilyBind(ClientContext &context, TableFunctionBindInput &input,
                                                    vector<LogicalType> &types, vector<Identifier> &names) {
+	CheckNoNullArguments(input);
 	// Replacing the bound function also replaces function_info. Retain ownership
 	// of the descriptor until the delegated binder has finished using it.
 	auto owner = input.table_function.function_info;
@@ -18,8 +20,6 @@ static unique_ptr<FunctionData> PdfTableFamilyBind(ClientContext &context, Table
 	if (!info.selector.empty()) {
 		auto selected = parameters.find(Identifier(info.selector));
 		if (selected != parameters.end()) {
-			if (selected->second.IsNull())
-				throw BinderException("%s: %s must not be NULL", info.name, info.selector);
 			mode = StringUtil::Lower(StringValue::Get(selected->second));
 			parameters.erase(selected);
 		}
@@ -27,8 +27,6 @@ static unique_ptr<FunctionData> PdfTableFamilyBind(ClientContext &context, Table
 	if (info.name == "pdf_render") {
 		auto directory = parameters.find(Identifier("output_dir"));
 		if (directory != parameters.end()) {
-			if (directory->second.IsNull())
-				throw BinderException("pdf_render: output_dir must not be NULL");
 			mode = "write";
 			inputs.push_back(directory->second);
 			parameters.erase(directory);
@@ -44,9 +42,6 @@ static unique_ptr<FunctionData> PdfTableFamilyBind(ClientContext &context, Table
 				throw BinderException("%s: option '%s' is not supported for %s '%s'", info.name,
 				                      parameter.first.GetIdentifierName(),
 				                      info.selector.empty() ? "mode" : info.selector, mode);
-			if (parameter.second.IsNull())
-				throw BinderException("%s: option '%s' must not be NULL", info.name,
-				                      parameter.first.GetIdentifierName());
 		}
 		function.name = Identifier(info.name);
 		input.table_function = BoundTableFunction(function);
@@ -61,8 +56,19 @@ static unique_ptr<FunctionData> PdfTableFamilyBind(ClientContext &context, Table
 	                      info.selector.empty() ? "mode" : info.selector, mode, inputs[0].type().ToString());
 }
 
+TableFunction WithFileList(TableFunction function) {
+	function.GetSignature().GetParameter(0).SetType(LogicalType::LIST(LogicalType::VARCHAR));
+	return function;
+}
+
+// PdfTableFamilyBind puts a variant in the place of the family, so this never runs. Without
+// a scan function DuckDB raises an internal error for a subquery or a column as argument.
+static void PdfTableFamilyScan(ClientContext &, TableFunctionInput &, DataChunk &) {
+	throw InternalException("A family of PDF functions was scanned");
+}
+
 TableFunction PdfTableFamily::Function(const vector<LogicalType> &arguments) const {
-	TableFunction function(Identifier(info->name), arguments, nullptr, PdfTableFamilyBind);
+	TableFunction function(Identifier(info->name), arguments, PdfTableFamilyScan, PdfTableFamilyBind);
 	function.function_info = info;
 	if (!info->selector.empty())
 		AddNamedParameter(function, info->selector.c_str(), LogicalType::VARCHAR);
@@ -115,6 +121,13 @@ void PdfRegistry::RegisterFunction(TableFunction function) {
 	loader.RegisterFunction(std::move(info));
 }
 
+void PdfRegistry::RegisterReader(TableFunction function) {
+	TableFunctionSet functions(function.name);
+	functions.AddFunction(WithFileList(function));
+	functions.AddFunction(std::move(function));
+	RegisterFunction(std::move(functions));
+}
+
 void PdfRegistry::RegisterFunction(TableFunctionSet functions) {
 	CreateTableFunctionInfo info(std::move(functions));
 	info.functions.ApplyToFunctions([&](TableFunction &overload) { AddPdfFunctionDocs(overload, info); });
@@ -136,14 +149,10 @@ void PdfRegistry::RegisterVolatile(ScalarFunctionSet functions) {
 }
 
 void PdfRegistry::RegisterFamilies() {
-	RegisterFunction(readers.Function({LogicalType::VARCHAR}));
-	RegisterFunction(census.Function({LogicalType::VARCHAR}));
-	RegisterFunction(objects.Function({LogicalType::VARCHAR}));
+	for (auto *family : {&readers, &census, &objects, &render}) {
+		RegisterReader(family->Function({LogicalType::VARCHAR}));
+	}
 	RegisterFunction(split.Function({LogicalType::VARCHAR, LogicalType::VARCHAR}));
-	TableFunctionSet render_set("pdf_render");
-	render_set.AddFunction(render.Function({LogicalType::VARCHAR}));
-	render_set.AddFunction(render.Function({LogicalType::LIST(LogicalType::VARCHAR)}));
-	RegisterFunction(std::move(render_set));
 }
 
 } // namespace pdf
