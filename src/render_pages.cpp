@@ -35,6 +35,7 @@ struct PagePng {
 
 static PagePng RenderPageToPng(ClientContext &context, poppler::page &page, int page_no, int dpi) {
 	const auto image = RenderPageImage(context, "pdf_render", page, page_no, dpi);
+	pdf_interrupt::Check(); // drawing can take seconds
 	PagePng png;
 	png.width = image.width();
 	png.height = image.height();

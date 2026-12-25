@@ -481,8 +481,7 @@ The model for English is built in. For another language install its Tesseract mo
 both. Models are looked for in `tessdata_dir`, then `TESSDATA_PREFIX`, then the usual directories, and
 English at last in the extension.
 
-A wrong or missing model is an error in `pdf_ocr`, `ocr_image` and with `ocr := true`. When a reader turns to
-OCR by itself, it returns no text for the page instead, and `used_ocr` is false.
+A model that is not installed is an error that names the package to install.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -490,7 +489,7 @@ OCR by itself, it returns no text for the page instead, and `used_ocr` is false.
 | `ocr_dpi` | 300 | Resolution for reading a page, 1 to 2400. A list of up to five tries each and keeps the best. |
 | `ocr_retry` | true | Read a page again at twice the resolution when the confidence is under 55. |
 | `ocr_psm`, `ocr_oem` | 3, 3 | Tesseract's page segmentation mode and engine mode. |
-| `ocr_preprocess` | true | Straighten and clean the picture of the page first. |
+| `ocr_preprocess` | true | Turn the page upright, straighten it, even out its light and enlarge small print first. |
 | `ocr_smooth` | 0 | 0 to 50. Smooths printed halftones, in tenths of a pixel at 300 dpi. Values under 1500 / dpi do nothing. |
 | `tessdata_dir` | | Directory with Tesseract models. |
 | `ocr_vars` | | Tesseract variables, such as `MAP {'tessedit_char_whitelist': '0123456789'}`. Unknown ones are ignored. |
