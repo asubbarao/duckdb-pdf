@@ -1,6 +1,7 @@
 // Layout engine: words into columns, lines and reading order.
 #include "pdf_layout.hpp"
 #include "glyph_names.hpp"
+#include "utf8proc.hpp"
 
 #include <map>
 
@@ -53,19 +54,27 @@ std::vector<pdf_page::Word> MergeSpacelessBoxes(std::vector<pdf_page::Word> boxe
 		}
 		if (!merged.empty()) {
 			auto &previous = merged.back();
-			double gap = current.x0 - previous.x1;
+			const bool leftwards = (current.right_to_left || current.turned_run >= 0) && current.x0 < previous.x0;
+			double gap = leftwards ? previous.x0 - current.x1 : current.x0 - previous.x1;
 			double overlap = MinValue<double>(current.y1, previous.y1) - MaxValue<double>(current.y0, previous.y0);
 			double shorter = MinValue<double>(current.y1 - current.y0, previous.y1 - previous.y0);
 			bool same_line = shorter > 0.0 && overlap >= LAYOUT_LINE_OVERLAP_MIN_RATIO * shorter;
 			// The gap test is horizontal, so it only describes two upright boxes.
 			if (current.rotation == 0 && previous.rotation == 0 && !previous.has_space_after && same_line &&
 			    std::fabs(gap) < LAYOUT_JOIN_MAX_GAP_RATIO * shorter) {
-				previous.text = pdf_page::JoinNegations(previous.text + current.text);
+				// Right-to-left text starts at its right end, wherever Poppler lists it.
+				const bool current_first = !leftwards && current.right_to_left && current.turned_run < 0;
+				previous.text = pdf_page::JoinNegations(current_first ? current.text + previous.text
+				                                                      : previous.text + current.text);
 				previous.x0 = MinValue<double>(previous.x0, current.x0);
 				previous.y0 = MinValue<double>(previous.y0, current.y0);
 				previous.x1 = MaxValue<double>(previous.x1, current.x1);
 				previous.y1 = MaxValue<double>(previous.y1, current.y1);
-				previous.space_drawn_after = current.space_drawn_after;
+				if (leftwards) {
+					previous.space_drawn_before = current.space_drawn_before;
+				} else {
+					previous.space_drawn_after = current.space_drawn_after;
+				}
 				previous.has_space_after = current.has_space_after; // a word of three runs keeps merging
 				continue;
 			}
@@ -192,6 +201,34 @@ bool LayoutIsAlphabeticWord(const string &text) {
 	return true;
 }
 
+// Whether the character at `at` is of a script that puts no space between words: Chinese,
+// Japanese, Thai and Lao, with their punctuation. Korean has spaces.
+static bool LayoutIsUnspaced(const string &text, size_t at) {
+	const auto byte = [&](size_t i) {
+		return at + i < text.size() ? static_cast<unsigned char>(text[at + i]) : 0;
+	};
+	const bool is_east_asian = byte(0) >= 0xE3 && byte(0) <= 0xE9;
+	const bool is_thai_or_lao = byte(0) == 0xE0 && byte(1) >= 0xB8 && byte(1) <= 0xBB;
+	const bool is_wide = byte(0) == 0xEF && (byte(1) == 0xBC || byte(1) == 0xBD);
+	const bool is_rare = byte(0) == 0xF0 && byte(1) >= 0xA0 && byte(1) <= 0xB3;
+	return is_east_asian || is_thai_or_lao || is_wide || is_rare;
+}
+
+size_t LayoutWordsIn(const string &text) {
+	size_t unspaced = 0;
+	for (size_t i = 0; i < text.size(); i++) {
+		unspaced += LayoutIsUnspaced(text, i);
+	}
+	return MaxValue<size_t>(1, unspaced / 2);
+}
+
+bool LayoutLinesNeedSpace(const string &line_end, const string &next) {
+	size_t last = line_end.size();
+	while (last > 0 && (static_cast<unsigned char>(line_end[--last]) & 0xC0) == 0x80) {
+	}
+	return !LayoutIsUnspaced(line_end, last) || !LayoutIsUnspaced(next, 0);
+}
+
 // Words set this much larger than the body font are display type — titles and
 // banners, which routinely straddle a gutter. They get no vote on where the
 // gutters are, but they are still placed in a band afterwards.
@@ -210,6 +247,23 @@ static double LayoutMedianCharWidth(const std::vector<LayoutWord> &words) {
 
 static bool LayoutEvenWidths(std::initializer_list<double> widths) {
 	return std::min(widths) >= LAYOUT_COLUMN_MIN_WIDTH_RATIO * std::max(widths);
+}
+
+// A few words may be drawn out of turn, such as a page number.
+static constexpr double LAYOUT_DRAWN_COLUMN_MAX_STRAY_RATIO = 0.05;
+
+// Whether a page draws nearly all of its left side before its right side, as it does with
+// columns of text and not with the rows of a table. The last page of a paper has a full
+// left column and a few lines in the right one, which only this tells from other pages.
+static bool LayoutDrawnOneByOne(const std::vector<int> &left, std::vector<int> &right) {
+	if (left.empty() || right.empty() || *std::min_element(left.begin(), left.end()) < 0) {
+		return false;
+	}
+	const auto strays = static_cast<size_t>(LAYOUT_DRAWN_COLUMN_MAX_STRAY_RATIO * static_cast<double>(right.size()));
+	std::nth_element(right.begin(), right.begin() + static_cast<std::ptrdiff_t>(strays), right.end());
+	const int start = right[strays];
+	const auto after = std::count_if(left.begin(), left.end(), [&](int at) { return at > start; });
+	return static_cast<double>(after) <= LAYOUT_DRAWN_COLUMN_MAX_STRAY_RATIO * static_cast<double>(left.size());
 }
 
 // Keep the existing page-wide candidates first; the vertical-run fallback below
@@ -240,7 +294,8 @@ static std::vector<std::pair<double, double>> LayoutGutters(const std::vector<La
 static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const std::vector<LayoutWord> &words,
                                                                          double min_width, double narrow_width,
                                                                          double narrowest_width, double page_left,
-                                                                         double page_right, double min_band) {
+                                                                         double page_right, double min_band,
+                                                                         bool only_prose = false) {
 	struct EdgeCluster {
 		double position;
 		size_t count;
@@ -285,20 +340,23 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 		n_lines = MaxValue<int32_t>(n_lines, l);
 	}
 	std::vector<size_t> words_on_line(static_cast<size_t>(n_lines) + 1, 0);
-	for (int32_t l : line_of) {
-		words_on_line[static_cast<size_t>(l)]++;
-	}
+	size_t all_words = 0;
 	struct PlacedWord {
 		double x0;
 		double x1;
 		size_t line;
-		size_t alphabetic; // 0 or 1
+		size_t count;      // LayoutWordsIn
+		size_t alphabetic; // as many, or 0
+		int drawn_at;
 	};
 	std::vector<PlacedWord> placed;
 	placed.reserve(words.size());
 	for (size_t i = 0; i < words.size(); i++) {
-		placed.push_back({words[i].x0, words[i].x1, static_cast<size_t>(line_of[i]),
-		                  static_cast<size_t>(LayoutIsAlphabeticWord(words[i].text))});
+		const size_t count = LayoutWordsIn(words[i].text);
+		placed.push_back({words[i].x0, words[i].x1, static_cast<size_t>(line_of[i]), count,
+		                  LayoutIsAlphabeticWord(words[i].text) ? count : 0, words[i].drawn_at});
+		words_on_line[static_cast<size_t>(line_of[i])] += count;
+		all_words += count;
 	}
 	std::vector<PlacedWord> in_lines = placed;
 	std::sort(in_lines.begin(), in_lines.end(), [](const PlacedWord &a, const PlacedWord &b) {
@@ -321,13 +379,21 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 		bool crosses;
 	};
 	std::vector<LineSides> sides(words_on_line.size());
+	std::vector<int> left_drawn, right_drawn;
+	std::vector<double> left_line_words, right_line_words;
 	auto words_left_of = [&](double x) {
-		return static_cast<size_t>(
-		    std::count_if(placed.begin(), placed.end(), [&](const PlacedWord &word) { return word.x1 <= x; }));
+		size_t count = 0;
+		for (const auto &word : placed) {
+			count += word.x1 <= x ? word.count : 0;
+		}
+		return count;
 	};
 	auto words_right_of = [&](double x) {
-		return static_cast<size_t>(
-		    std::count_if(placed.begin(), placed.end(), [&](const PlacedWord &word) { return word.x0 >= x; }));
+		size_t count = 0;
+		for (const auto &word : placed) {
+			count += word.x0 >= x ? word.count : 0;
+		}
+		return count;
 	};
 	right_edges.erase(std::remove_if(right_edges.begin(), right_edges.end(),
 	                                 [&](const EdgeCluster &right) {
@@ -356,24 +422,37 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 			for (const auto &word : placed) {
 				auto &line = sides[word.line];
 				if (word.x1 <= left.position + edge_tol) {
-					line.left_words++;
+					line.left_words += word.count;
 					line.left_alphabetic += word.alphabetic;
 				} else if (word.x0 >= right.position - edge_tol) {
-					line.right_words++;
+					line.right_words += word.count;
 					line.right_alphabetic += word.alphabetic;
 				} else {
 					line.crosses = true;
 				}
 			}
+			// The columns may fill only a part of the page, with lines across it above or below.
+			size_t first_parted = sides.size(), last_parted = 0;
+			for (size_t l = 1; l < sides.size(); l++) {
+				if (!sides[l].crosses && sides[l].left_words > 0 && sides[l].right_words > 0) {
+					first_parted = MinValue(first_parted, l);
+					last_parted = l;
+				}
+			}
 			size_t crossing_words = 0;
-			std::vector<double> left_line_words;
-			std::vector<double> right_line_words;
+			size_t words_among_columns = 0, crossing_among_columns = 0;
+			left_line_words.clear();
+			right_line_words.clear();
 			size_t left_side_words = 0;
 			size_t right_side_words = 0;
 			size_t left_side_alphabetic = 0;
 			size_t right_side_alphabetic = 0;
 			for (size_t l = 1; l < sides.size(); l++) {
 				const auto &line = sides[l];
+				if (l >= first_parted && l <= last_parted) {
+					words_among_columns += words_on_line[l];
+					crossing_among_columns += line.crosses ? words_on_line[l] : 0;
+				}
 				if (line.crosses) {
 					crossing_words += words_on_line[l];
 					continue;
@@ -394,14 +473,14 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 			if (left_lines < LAYOUT_MIN_GUTTER_SIDE_LINES || right_lines < LAYOUT_MIN_GUTTER_SIDE_LINES) {
 				continue;
 			}
-			const double crossing_ratio = static_cast<double>(crossing_words) / static_cast<double>(words.size());
-			if (crossing_ratio > LAYOUT_GUTTER_MAX_CROSSING_WORD_RATIO_FOR_COLUMNS) {
+			const double crossing_ratio = static_cast<double>(crossing_words) / static_cast<double>(all_words);
+			if (static_cast<double>(crossing_among_columns) >
+			    LAYOUT_GUTTER_MAX_CROSSING_WORD_RATIO_FOR_COLUMNS * static_cast<double>(words_among_columns)) {
 				continue;
 			}
 			const double left_width = midpoint - page_left;
 			const double right_width = page_right - midpoint;
-			const double sparser_median =
-			    MinValue<double>(Median(std::move(left_line_words)), Median(std::move(right_line_words)));
+			const double sparser_median = MinValue<double>(Median(left_line_words), Median(right_line_words));
 			const double line_ratio = static_cast<double>(MinValue<size_t>(left_lines, right_lines)) /
 			                          static_cast<double>(MaxValue<size_t>(left_lines, right_lines));
 			// Both sides hold at least LAYOUT_MIN_GUTTER_SIDE_LINES lines of words here.
@@ -412,13 +491,24 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 			candidate.first = left.position;
 			candidate.second = right.position;
 			candidate.side_lines = left_lines + right_lines;
+			left_drawn.clear();
+			right_drawn.clear();
+			for (const auto &word : placed) {
+				if (word.x1 <= left.position + edge_tol) {
+					left_drawn.push_back(word.drawn_at);
+				} else if (word.x0 >= right.position - edge_tol) {
+					right_drawn.push_back(word.drawn_at);
+				}
+			}
+			const bool one_by_one = LayoutDrawnOneByOne(left_drawn, right_drawn);
 			candidate.parts_prose = sparser_median >= LAYOUT_COLUMN_MIN_MEDIAN_WORDS &&
-			                        line_ratio >= LAYOUT_COLUMN_MIN_LINE_RATIO &&
+			                        (line_ratio >= LAYOUT_COLUMN_MIN_LINE_RATIO || one_by_one) &&
 			                        alphabetic_ratio >= LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO;
 			const bool is_plain =
 			    crossing_ratio <= LAYOUT_GUTTER_MAX_CROSSING_WORD_RATIO && right.position - left.position >= min_width;
-			candidate.stands_alone = is_plain || (candidate.parts_prose && LayoutEvenWidths({left_width, right_width}));
-			if (candidate.stands_alone || candidate.parts_prose) {
+			candidate.stands_alone =
+			    is_plain || (candidate.parts_prose && (one_by_one || LayoutEvenWidths({left_width, right_width})));
+			if (candidate.parts_prose || (candidate.stands_alone && !only_prose)) {
 				candidates.push_back(candidate);
 			}
 		}
@@ -448,7 +538,7 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 	for (const auto &word : placed) {
 		if (three_columns_lines > 0 && word.x0 >= three_columns.first->second - edge_tol &&
 		    word.x1 <= three_columns.second->first + edge_tol) {
-			middle_words++;
+			middle_words += word.count;
 			middle_alphabetic += word.alphabetic;
 		}
 	}
@@ -476,8 +566,7 @@ static std::vector<std::pair<double, double>> LayoutGuttersByVerticalRun(const s
 
 // Two short-lined columns, such as an index or a list of symbols, are told from a table
 // by the order they were drawn in: a page draws all of one column before the next, and a
-// table row by row. A few words may stand apart, such as a page number.
-static constexpr double LAYOUT_DRAWN_COLUMN_MAX_STRAY_RATIO = 0.05;
+// table row by row.
 static constexpr double LAYOUT_DRAWN_COLUMN_MIN_MEDIAN_WORDS = 3.0;
 
 static std::vector<std::pair<double, double>>
@@ -492,7 +581,7 @@ LayoutGutterByDrawingOrder(std::vector<LayoutWord> words, double min_width, doub
 		std::map<int32_t, double> words_on_line;
 		size_t alphabetic = 0;
 		for (size_t i = begin; i < end; i++) {
-			words_on_line[line_of[i]]++;
+			words_on_line[line_of[i]] += static_cast<double>(LayoutWordsIn(words[i].text));
 			alphabetic += LayoutIsAlphabeticWord(words[i].text);
 		}
 		std::vector<double> counts;
@@ -526,6 +615,70 @@ LayoutGutterByDrawingOrder(std::vector<LayoutWord> words, double min_width, doub
 		reach = MaxValue(reach, words[i].x1);
 	}
 	return {};
+}
+
+// Whether the two sides of a gutter are the halves of rows, such as the names and the
+// amounts of an invoice, and not columns of text: the page draws them row by row, and at
+// least one side holds no lines of prose; with `only_values`, amounts start most lines on the
+// right.
+static bool LayoutPartsRows(const std::vector<LayoutWord> &words, const std::pair<double, double> &gutter,
+                            bool only_values) {
+	struct Row {
+		size_t left = 0;
+		size_t right = 0;
+		const LayoutWord *value = nullptr; // the first word on the right
+	};
+	const double middle = 0.5 * (gutter.first + gutter.second);
+	std::vector<int32_t> no_bands(words.size(), 0);
+	const auto line_of = LayoutLineIds(words, no_bands);
+	std::map<int32_t, Row> rows;
+	std::vector<std::pair<int, bool>> drawn; // and whether on the right side
+	size_t alphabetic[2] = {0, 0}, total[2] = {0, 0};
+	for (size_t i = 0; i < words.size(); i++) {
+		if (words[i].drawn_at < 0) {
+			return false;
+		}
+		const bool is_right = words[i].x0 > middle;
+		const size_t count = LayoutWordsIn(words[i].text);
+		auto &row = rows[line_of[i]];
+		(is_right ? row.right : row.left) += count;
+		if (is_right && (!row.value || words[i].x0 < row.value->x0)) {
+			row.value = &words[i];
+		}
+		total[is_right] += count;
+		alphabetic[is_right] += LayoutIsAlphabeticWord(words[i].text) ? count : 0;
+		drawn.emplace_back(words[i].drawn_at, is_right);
+	}
+	std::sort(drawn.begin(), drawn.end());
+	size_t changes = 0;
+	for (size_t i = 1; i < drawn.size(); i++) {
+		changes += drawn[i].second != drawn[i - 1].second;
+	}
+	size_t full_rows = 0, values = 0;
+	std::vector<double> lines[2];
+	for (const auto &row : rows) {
+		const auto first = row.second.value && !row.second.value->text.empty()
+		                       ? static_cast<unsigned char>(row.second.value->text[0])
+		                       : 'a';
+		values += first < 0x80 && !isalpha(first);
+		full_rows += row.second.left > 0 && row.second.right > 0;
+		if (row.second.left > 0) {
+			lines[0].push_back(static_cast<double>(row.second.left));
+		}
+		if (row.second.right > 0) {
+			lines[1].push_back(static_cast<double>(row.second.right));
+		}
+	}
+	bool is_prose = true;
+	for (const int side : {0, 1}) {
+		is_prose = is_prose && Median(std::move(lines[side])) >= LAYOUT_COLUMN_MIN_MEDIAN_WORDS &&
+		           static_cast<double>(alphabetic[side]) >=
+		               LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO * static_cast<double>(total[side]);
+	}
+	if (only_values && 2 * values <= full_rows) {
+		return false;
+	}
+	return full_rows >= 3 && changes + 1 >= 2 * full_rows && !is_prose;
 }
 
 int LayoutPageRotation(const std::vector<LayoutWord> &words) {
@@ -687,11 +840,20 @@ std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, dou
 
 	// A page-wide sweep can leave only figure/table corridors. Retry with the
 	// longest line-spanning runs before concluding that the page is one column.
-	auto gutters = choose_gutters(LayoutGutters(body_words, min_gutter));
+	auto between_columns = [&](std::vector<std::pair<double, double>> found, bool only_values) {
+		found.erase(std::remove_if(found.begin(), found.end(),
+		                           [&](const std::pair<double, double> &gutter) {
+			                           return LayoutPartsRows(body_words, gutter, only_values);
+		                           }),
+		            found.end());
+		return found;
+	};
+	auto gutters = choose_gutters(between_columns(LayoutGutters(body_words, min_gutter), false));
 	if (gutters.empty()) {
-		gutters = choose_gutters(LayoutGuttersByVerticalRun(body_words, min_gutter, narrow_gutter,
-		                                                    LAYOUT_NARROWEST_GUTTER_MIN_CHARS * char_width, left, right,
-		                                                    min_band));
+		gutters = choose_gutters(between_columns(
+		    LayoutGuttersByVerticalRun(body_words, min_gutter, narrow_gutter,
+		                               LAYOUT_NARROWEST_GUTTER_MIN_CHARS * char_width, left, right, min_band),
+		    true));
 	}
 	if (gutters.empty()) {
 		gutters = LayoutGutterByDrawingOrder(body_words, char_width, left, right);
@@ -699,21 +861,106 @@ std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, dou
 	if (gutters.empty()) {
 		return band_of;
 	}
+	// The part beside a wide gutter can be columns itself, set closer together, such as an
+	// article next to a box of figures.
+	if (gutters.size() == 1) {
+		std::vector<LayoutWord> parts[2];
+		for (const auto &word : body_words) {
+			parts[0.5 * (word.x0 + word.x1) > 0.5 * (gutters[0].first + gutters[0].second)].push_back(word);
+		}
+		const std::pair<double, double> sides[2] = {{left, gutters[0].first}, {gutters[0].second, right}};
+		std::vector<std::pair<double, double>> nested;
+		for (const int side : {0, 1}) {
+			if (sides[side].second - sides[side].first >= 2.0 * min_band &&
+			    parts[side].size() >= 2 * LAYOUT_MIN_GUTTER_SIDE_WORDS) {
+				auto found = LayoutGuttersByVerticalRun(
+				    parts[side], min_gutter, narrow_gutter, LAYOUT_NARROWEST_GUTTER_MIN_CHARS * char_width,
+				    sides[side].first, sides[side].second, min_band, /*only_prose=*/true);
+				nested.insert(nested.end(), found.begin(), found.end());
+			}
+		}
+		gutters.insert(gutters.end(), nested.begin(), nested.end());
+		std::sort(gutters.begin(), gutters.end());
+	}
 	if (accepted_gutters) {
 		*accepted_gutters = gutters;
 	}
+	// The first column is the right one where text runs to the left.
+	const bool to_left =
+	    std::count_if(words.begin(), words.end(), [](const LayoutWord &word) { return word.right_to_left; }) * 2 >
+	    static_cast<std::ptrdiff_t>(words.size());
 	for (size_t i = 0; i < words.size(); i++) {
 		const double mid = 0.5 * (words[i].x0 + words[i].x1);
 		int32_t band = 0;
 		for (const auto &g : gutters) {
 			double c = 0.5 * (g.first + g.second);
-			if (mid > c) {
+			if (to_left ? mid < c : mid > c) {
 				band++;
 			}
 		}
 		band_of[i] = band;
 	}
 	return band_of;
+}
+
+struct LineGroup {
+	std::vector<size_t> members;
+	int32_t band;
+	double y0;
+	double y1;
+	bool spanning;
+	bool rotated; // a line of turned text (rotation != 0)
+	double x0;
+	double x1;
+	bool is_table = false;
+	bool is_section_heading = false; // starts a new section of all columns
+};
+
+// A line set this much larger than the usual one can be a heading.
+static constexpr double LAYOUT_SECTION_HEADING_MIN_RATIO = 1.15;
+
+// A heading over all columns that is too short to reach the second one. All columns stop
+// above it and start again below it, side by side, so what follows it in its own column is
+// read after what stands above it in the others.
+static void LayoutFindSectionHeadings(std::vector<LineGroup> &fragments) {
+	std::vector<double> heights;
+	for (const auto &line : fragments) {
+		if (!line.rotated && !line.is_table) {
+			heights.push_back(line.y1 - line.y0);
+		}
+	}
+	const double usual = Median(std::move(heights));
+	for (auto &heading : fragments) {
+		const double height = heading.y1 - heading.y0;
+		if (heading.rotated || heading.is_table || heading.band != 0 ||
+		    height < LAYOUT_SECTION_HEADING_MIN_RATIO * usual) {
+			continue;
+		}
+		std::map<int32_t, double> next; // the top of the first line below, by column
+		bool stands_alone = true;
+		bool others_above = false;
+		for (const auto &line : fragments) {
+			if (&line == &heading || line.rotated) {
+				continue;
+			}
+			if (line.y0 >= heading.y1 - 0.25 * height) {
+				auto first = next.emplace(line.band, line.y0).first;
+				first->second = MinValue(first->second, line.y0);
+			} else if (line.y1 > heading.y0 + 0.25 * height) {
+				stands_alone = false;
+				break;
+			} else {
+				others_above = others_above || line.band != heading.band;
+			}
+		}
+		if (!stands_alone || !others_above || next.size() < 2 || next.count(heading.band) == 0) {
+			continue;
+		}
+		heading.is_section_heading =
+		    std::all_of(next.begin(), next.end(), [&](const std::pair<const int32_t, double> &top) {
+			    return std::fabs(top.second - next[heading.band]) < 0.5 * usual;
+		    });
+	}
 }
 
 // The two parts of a line across a gutter stand no further apart than this fraction of its
@@ -739,17 +986,6 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 	if (rotation != 0) {
 		words = LayoutToReadingCoords(words, rotation);
 	}
-	struct LineGroup {
-		std::vector<size_t> members;
-		int32_t band;
-		double y0;
-		double y1;
-		bool spanning;
-		bool rotated; // a line of turned text (rotation != 0)
-		double x0;
-		double x1;
-		bool is_table = false;
-	};
 	std::vector<size_t> order(words.size());
 	for (size_t i = 0; i < order.size(); i++) {
 		order[i] = i;
@@ -821,53 +1057,62 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 	// are two lines, not one — a rotated two-column page maps both columns onto the
 	// same x — so a quarter-turned word also has to sit next to the line it joins:
 	// no further along the reading direction than its own width (about one em).
-	std::sort(turned.begin(), turned.end(), [&](size_t a, size_t b) {
-		if (bands[a] != bands[b]) {
-			return bands[a] < bands[b];
+	std::stable_sort(turned.begin(), turned.end(),
+	                 [&](size_t a, size_t b) { return (words[a].rotation & 3) < (words[b].rotation & 3); });
+	for (size_t begin = 0; begin < turned.size();) {
+		std::vector<LayoutWord> upright;
+		const int rotation = words[turned[begin]].rotation & 3;
+		std::vector<size_t> same;
+		for (; begin < turned.size() && (words[turned[begin]].rotation & 3) == rotation; begin++) {
+			same.push_back(turned[begin]);
+			upright.push_back(words[turned[begin]]);
 		}
-		if (words[a].rotation != words[b].rotation) {
-			return words[a].rotation < words[b].rotation;
+		upright = LayoutToReadingCoords(upright, rotation);
+		std::vector<size_t> by_line(same.size());
+		for (size_t i = 0; i < by_line.size(); i++) {
+			by_line[i] = i;
 		}
-		if (words[a].rotation == 2) {
-			if (words[a].y0 != words[b].y0) {
-				return words[a].y0 < words[b].y0;
+		std::sort(by_line.begin(), by_line.end(), [&](size_t a, size_t b) {
+			if (bands[same[a]] != bands[same[b]]) {
+				return bands[same[a]] < bands[same[b]];
 			}
-		} else if (words[a].x0 != words[b].x0) {
-			return words[a].x0 < words[b].x0;
-		}
-		return LayoutReadingKey(words[a]) < LayoutReadingKey(words[b]);
-	});
-	const size_t first_turned_fragment = fragments.size();
-	for (size_t idx : turned) {
-		const auto &w = words[idx];
-		bool joined = fragments.size() > first_turned_fragment && bands[idx] == fragments.back().band &&
-		              w.rotation == words[fragments.back().members.front()].rotation;
-		if (joined) {
-			const auto &fragment = fragments.back();
-			if (w.rotation == 2) {
-				const double overlap = MinValue<double>(w.y1, fragment.y1) - MaxValue<double>(w.y0, fragment.y0);
-				const double shorter = MinValue<double>(w.y1 - w.y0, fragment.y1 - fragment.y0);
-				joined = shorter > 0.0 && overlap >= LAYOUT_LINE_OVERLAP_MIN_RATIO * shorter;
-			} else {
-				const double overlap = MinValue<double>(w.x1, fragment.x1) - MaxValue<double>(w.x0, fragment.x0);
-				const double narrower = MinValue<double>(w.x1 - w.x0, fragment.x1 - fragment.x0);
-				joined = narrower > 0.0 && overlap >= LAYOUT_LINE_OVERLAP_MIN_RATIO * narrower;
-				if (joined) {
-					// Reading direction is top to bottom for 1, bottom to top for 3.
-					const double gap = w.rotation == 1 ? w.y0 - fragment.y1 : fragment.y0 - w.y1;
-					joined = gap <= w.x1 - w.x0;
+			return upright[a].y0 != upright[b].y0 ? upright[a].y0 < upright[b].y0 : upright[a].x0 < upright[b].x0;
+		});
+		for (size_t line_begin = 0; line_begin < by_line.size();) {
+			double y0 = upright[by_line[line_begin]].y0, y1 = upright[by_line[line_begin]].y1;
+			size_t line_end = line_begin + 1;
+			for (; line_end < by_line.size(); line_end++) {
+				const auto &w = upright[by_line[line_end]];
+				const double shorter = MinValue<double>(w.y1 - w.y0, y1 - y0);
+				if (bands[same[by_line[line_end]]] != bands[same[by_line[line_begin]]] || shorter <= 0.0 ||
+				    MinValue(w.y1, y1) - MaxValue(w.y0, y0) < LAYOUT_LINE_OVERLAP_MIN_RATIO * shorter) {
+					break;
+				}
+				y0 = MinValue(y0, w.y0);
+				y1 = MaxValue(y1, w.y1);
+			}
+			std::sort(by_line.begin() + static_cast<std::ptrdiff_t>(line_begin),
+			          by_line.begin() + static_cast<std::ptrdiff_t>(line_end),
+			          [&](size_t a, size_t b) { return upright[a].x0 < upright[b].x0; });
+			double reach = 0.0;
+			for (size_t i = line_begin; i < line_end; i++) {
+				const auto &line_word = upright[by_line[i]];
+				const auto idx = same[by_line[i]];
+				const auto &w = words[idx];
+				if (i > line_begin && (rotation == 2 || line_word.x0 - reach <= line_word.y1 - line_word.y0)) {
+					auto &fragment = fragments.back();
+					fragment.members.push_back(idx);
+					fragment.y0 = MinValue<double>(fragment.y0, w.y0);
+					fragment.y1 = MaxValue<double>(fragment.y1, w.y1);
+					fragment.x0 = MinValue<double>(fragment.x0, w.x0);
+					fragment.x1 = MaxValue<double>(fragment.x1, w.x1);
+					reach = MaxValue(reach, line_word.x1);
+				} else {
+					fragments.push_back({{idx}, bands[idx], w.y0, w.y1, false, true, w.x0, w.x1});
+					reach = line_word.x1;
 				}
 			}
-		}
-		if (joined) {
-			auto &fragment = fragments.back();
-			fragment.members.push_back(idx);
-			fragment.y0 = MinValue<double>(fragment.y0, w.y0);
-			fragment.y1 = MaxValue<double>(fragment.y1, w.y1);
-			fragment.x0 = MinValue<double>(fragment.x0, w.x0);
-			fragment.x1 = MaxValue<double>(fragment.x1, w.x1);
-		} else {
-			fragments.push_back({{idx}, bands[idx], w.y0, w.y1, false, true, w.x0, w.x1});
+			line_begin = line_end;
 		}
 	}
 	for (auto &fragment : fragments) {
@@ -887,6 +1132,9 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 			}
 		}
 	}
+	if (!gutters.empty()) {
+		LayoutFindSectionHeadings(fragments);
+	}
 	std::vector<LineGroup> groups;
 	std::vector<bool> consumed(fragments.size(), false);
 	auto overlaps = [](const LineGroup &a, const LineGroup &b) {
@@ -899,8 +1147,8 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 		if (a.band == b.band) {
 			return false;
 		}
-		const auto &left_group = a.band < b.band ? a : b;
-		const auto &right_group = a.band < b.band ? b : a;
+		const auto &left_group = a.x0 < b.x0 ? a : b;
+		const auto &right_group = a.x0 < b.x0 ? b : a;
 		double left_end = left_group.members.empty() ? 0.0 : words[left_group.members.front()].x1;
 		for (size_t idx : left_group.members) {
 			left_end = MaxValue<double>(left_end, words[idx].x1);
@@ -915,6 +1163,12 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 	};
 	for (size_t i = 0; i < fragments.size(); i++) {
 		if (consumed[i]) {
+			continue;
+		}
+		if (fragments[i].is_section_heading) {
+			groups.push_back(fragments[i]);
+			groups.back().spanning = true;
+			consumed[i] = true;
 			continue;
 		}
 		bool merge = fragments[i].spanning && !fragments[i].is_table;
@@ -1042,16 +1296,11 @@ std::vector<int32_t> LayoutLineIds(std::vector<LayoutWord> words, std::vector<in
 	return line_of;
 }
 
-// Byte length of an end-of-line hyphen that the linked poppler's 'reading' text
-// removes when the line continues. Before 26.05 that is '-' alone; from 26.05 it
-// is also the soft hyphen and the characters its default
-// EndOfLineHyphenMode::RemoveAll treats as hyphens (TextOutputDev isHyphenChar).
+// Byte length of an end-of-line hyphen that is removed when the line continues: the
+// characters that Poppler 26.05 takes for one in its 'reading' text (TextOutputDev
+// isHyphenChar). Older versions know only '-'.
 size_t TrailingLineHyphenBytes(const string &line) {
-#if POPPLER_VERSION_MAJOR > 26 || (POPPLER_VERSION_MAJOR == 26 && POPPLER_VERSION_MINOR >= 5)
 	static const char *const HYPHENS[] = {"-", "\xC2\xAD", "\xE2\x80\x90", "\xEF\xB9\xA3", "\xEF\xBC\x8D"};
-#else
-	static const char *const HYPHENS[] = {"-"};
-#endif
 	for (const char *hyphen : HYPHENS) {
 		if (StringUtil::EndsWith(line, hyphen)) {
 			return strlen(hyphen);
@@ -1071,13 +1320,18 @@ bool LayoutSpaceBetween(const LayoutWord &word, const LayoutWord &next) {
 	if (word.rotation != next.rotation || word.font_size <= 0.0 || next.font_size <= 0.0) {
 		return true;
 	}
-	const double gap = LayoutReadingKey(next) - LayoutReadingEnd(word);
+	const bool leftwards = word.right_to_left || word.turned_run >= 0;
+	double gap = LayoutReadingKey(next) - LayoutReadingEnd(word);
+	if (leftwards) {
+		gap = MaxValue(gap, LayoutReadingKey(word) - LayoutReadingEnd(next));
+	}
 	const double size = MaxValue(word.font_size, next.font_size);
 	// The dots of an ellipsis or of a leader stand apart, but not as words do.
 	auto is_dots = [](const string &text) {
 		return text.find_first_not_of('.') == string::npos;
 	};
-	const bool drawn = word.space_drawn_after || next.space_drawn_before;
+	const bool drawn = word.space_drawn_after || next.space_drawn_before ||
+	                   (leftwards && (word.space_drawn_before || next.space_drawn_after));
 	if (!drawn && gap > 0.0 && gap < LAYOUT_DOTS_MAX_GAP_RATIO * size && is_dots(word.text) && is_dots(next.text)) {
 		return false;
 	}
@@ -1106,10 +1360,37 @@ static void LayoutSortAsDrawn(const std::vector<LayoutWord> &words, std::vector<
 	                 [&](size_t a, size_t b) { return words[a].drawn_at < words[b].drawn_at; });
 }
 
+// Puts the words of a line, sorted from left to right, in the order they are typed. False
+// when that is the order they are in.
+bool LayoutTurnLine(const std::vector<LayoutWord> &words, std::vector<size_t> &line) {
+	const auto to_left = std::count_if(line.begin(), line.end(), [&](size_t i) { return words[i].right_to_left; }) * 2 >
+	                     static_cast<std::ptrdiff_t>(line.size());
+	if (!to_left && std::none_of(line.begin(), line.end(), [&](size_t i) { return words[i].turned_run >= 0; })) {
+		return false;
+	}
+	if (to_left) {
+		std::reverse(line.begin(), line.end());
+	}
+	for (size_t begin = 0; begin < line.size();) {
+		const int run = words[line[begin]].turned_run;
+		size_t end = begin + 1;
+		while (run >= 0 && end < line.size() && words[line[end]].turned_run == run) {
+			end++;
+		}
+		std::reverse(line.begin() + static_cast<std::ptrdiff_t>(begin),
+		             line.begin() + static_cast<std::ptrdiff_t>(end));
+		begin = end;
+	}
+	return true;
+}
+
 // Sorts the words of one line into reading order.
 static void LayoutSortLine(const std::vector<LayoutWord> &words, std::vector<size_t> &line) {
 	std::sort(line.begin(), line.end(),
 	          [&](size_t a, size_t b) { return LayoutReadingKey(words[a]) < LayoutReadingKey(words[b]); });
+	if (LayoutTurnLine(words, line)) {
+		return;
+	}
 	// Words above one another, as in a fraction, have no order from left to right. The
 	// page draws them in the order they were typed.
 	bool stacked = false;
@@ -1201,6 +1482,53 @@ std::vector<LayoutLine> LayoutLines(const std::vector<LayoutWord> &words, double
 	return joined;
 }
 
+static utf8proc_category_t CategoryAt(const string &text, size_t at) {
+	utf8proc_int32_t letter = 0;
+	utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t *>(text.data()) + at,
+	                 UnsafeNumericCast<int64_t>(text.size() - at), &letter);
+	return utf8proc_category(letter);
+}
+
+enum class LineEnd : uint8_t { BREAK, JOIN, JOIN_WITHOUT_HYPHEN };
+
+// How a line that ends in a hyphen goes on in the next one. A hyphen that divides a word goes,
+// that of "2026-2027" or "Jean-Pierre" stays, and a sign on its own is no hyphen. German and
+// English also end a line in a hyphen that stands for a later word: "Vor- und Nachteile".
+static LineEnd LayoutLineEnd(const string &line, const string &next) {
+	const size_t hyphen = TrailingLineHyphenBytes(line);
+	if (hyphen == 0 || line.size() == hyphen || next.empty()) {
+		return LineEnd::BREAK;
+	}
+	if (StringUtil::EndsWith(line, "\xC2\xAD")) {
+		return LineEnd::JOIN_WITHOUT_HYPHEN; // a soft hyphen is nothing else
+	}
+	const string stem = line.substr(line.rfind(' ') + 1, line.size() - hyphen - line.rfind(' ') - 1);
+	size_t last = stem.size();
+	while (last > 0 && (static_cast<unsigned char>(stem[--last]) & 0xC0) == 0x80) {
+	}
+	const auto is_letter = [](utf8proc_category_t category) {
+		return category >= UTF8PROC_CATEGORY_LU && category <= UTF8PROC_CATEGORY_LO;
+	};
+	const auto is_mark = [](utf8proc_category_t category) {
+		return category == UTF8PROC_CATEGORY_MN || category == UTF8PROC_CATEGORY_MC;
+	};
+	const auto is_number = [](utf8proc_category_t category) {
+		return category >= UTF8PROC_CATEGORY_ND && category <= UTF8PROC_CATEGORY_NO;
+	};
+	if (stem.empty() || next == "und" || next == "oder" || next == "and" || next == "or") {
+		return LineEnd::BREAK;
+	}
+	const auto before = CategoryAt(stem, last), after = CategoryAt(next, 0);
+	if ((!is_letter(before) && !is_mark(before) && !is_number(before)) || (!is_letter(after) && !is_number(after))) {
+		return LineEnd::BREAK;
+	}
+	const bool all_capitals = StringUtil::Upper(stem) == stem && StringUtil::Upper(next) == next && next.size() > 1;
+	if (is_number(before) || is_number(after) || (after == UTF8PROC_CATEGORY_LU && !all_capitals)) {
+		return LineEnd::JOIN;
+	}
+	return LineEnd::JOIN_WITHOUT_HYPHEN;
+}
+
 string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, double page_height) {
 	const auto lines = LayoutLines(words, page_width, page_height);
 	string out;
@@ -1219,9 +1547,12 @@ string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, d
 		}
 		const bool same_flow = l + 1 < lines.size() && lines[l].band == lines[l + 1].band &&
 		                       words[idxs.front()].rotation == words[lines[l + 1].words.front()].rotation;
-		const size_t hyphen = same_flow ? TrailingLineHyphenBytes(line) : 0;
-		continues = hyphen > 0;
-		line.resize(line.size() - hyphen);
+		const LineEnd line_end =
+		    same_flow ? LayoutLineEnd(line, words[lines[l + 1].words.front()].text) : LineEnd::BREAK;
+		continues = line_end != LineEnd::BREAK;
+		if (line_end == LineEnd::JOIN_WITHOUT_HYPHEN) {
+			line.resize(line.size() - TrailingLineHyphenBytes(line));
+		}
 		out += line;
 	}
 	return out;
@@ -1270,6 +1601,8 @@ LayoutWord LayoutWordFromBox(const pdf_page::Word &box) {
 	word.drawn_at = box.drawn_at;
 	word.space_drawn_before = box.space_drawn_before;
 	word.space_drawn_after = box.space_drawn_after;
+	word.right_to_left = box.right_to_left;
+	word.turned_run = box.turned_run;
 	word.text = box.text;
 	return word;
 }

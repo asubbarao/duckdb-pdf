@@ -85,7 +85,8 @@ std::vector<Span> JoinLines(LineIterator line, LineIterator end) {
 	for (; line != end; ++line) {
 		for (size_t i = 0; i < line->words.size(); i++) {
 			auto &word = line->words[i];
-			bool space_before = i == 0 ? !words.empty() : word.space_before;
+			bool space_before =
+			    i == 0 ? !words.empty() && LayoutLinesNeedSpace(words.back().text, word.text) : word.space_before;
 			if (i == 0 && !words.empty() && BreaksInsideWord(words.back().text)) {
 				space_before = false;
 			} else if (i == 0 && !words.empty() && HyphenDividesWord(words.back().text, word.text)) {

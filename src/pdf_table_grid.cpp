@@ -4,6 +4,7 @@
 #include "pdf_ruled_tables.hpp"
 
 #include <limits>
+#include <numeric>
 
 namespace duckdb {
 namespace pdf {
@@ -168,6 +169,21 @@ static bool CellEndsBetween(const LayoutWord &word, const LayoutWord &next, doub
 	return gutter != gutters.end() && *gutter <= next.x0 + 1.0 && IsValue(word.text) && IsValue(next.text);
 }
 
+// The words of one cell and line, given from left to right, as text.
+static string LineText(const std::vector<LayoutWord> &line) {
+	std::vector<size_t> order(line.size());
+	std::iota(order.begin(), order.end(), size_t(0));
+	LayoutTurnLine(line, order);
+	string text;
+	for (const size_t i : order) {
+		if (!text.empty()) {
+			text.push_back(' ');
+		}
+		text += line[i].text;
+	}
+	return text;
+}
+
 // Group words of one geometric row into provisional cells by small x-gaps.
 static std::vector<ProvCell> GroupRowIntoCells(std::vector<LayoutWord> row, double gap_tol, size_t row_idx,
                                                const std::vector<double> &gutters = {}) {
@@ -187,14 +203,14 @@ static std::vector<ProvCell> GroupRowIntoCells(std::vector<LayoutWord> row, doub
 		cur.font_size = row[0].font_size;
 		cur.font_count = 1;
 	}
-	cur.text = row[0].text;
 	cur.row = row_idx;
+	size_t first = 0; // word of the cell
+	auto text_until = [&](size_t end) {
+		return LineText(
+		    {row.begin() + static_cast<std::ptrdiff_t>(first), row.begin() + static_cast<std::ptrdiff_t>(end)});
+	};
 	for (size_t i = 1; i < row.size(); ++i) {
 		if (!CellEndsBetween(row[i - 1], row[i], gap_tol, gutters)) {
-			if (!cur.text.empty()) {
-				cur.text.push_back(' ');
-			}
-			cur.text += row[i].text;
 			cur.x1 = std::max(cur.x1, row[i].x1);
 			cur.x0 = std::min(cur.x0, row[i].x0);
 			cur.y0 = std::min(cur.y0, row[i].y0);
@@ -208,9 +224,11 @@ static std::vector<ProvCell> GroupRowIntoCells(std::vector<LayoutWord> row, doub
 				cur.font_count++;
 			}
 		} else {
+			cur.text = text_until(i);
 			cur.starts_with_bullet = ElemIsListMarkerLine(cur.text);
 			cells.push_back(std::move(cur));
 			cur = ProvCell {};
+			first = i;
 			cur.x0 = row[i].x0;
 			cur.x1 = row[i].x1;
 			cur.y0 = row[i].y0;
@@ -221,10 +239,10 @@ static std::vector<ProvCell> GroupRowIntoCells(std::vector<LayoutWord> row, doub
 				cur.font_size = row[i].font_size;
 				cur.font_count = 1;
 			}
-			cur.text = row[i].text;
 			cur.row = row_idx;
 		}
 	}
+	cur.text = text_until(row.size());
 	cur.starts_with_bullet = ElemIsListMarkerLine(cur.text);
 	cells.push_back(std::move(cur));
 	return cells;
@@ -712,17 +730,6 @@ static std::vector<std::vector<LayoutWord>> WordLines(std::vector<LayoutWord> wo
 		std::sort(line.begin(), line.end(), [](const LayoutWord &a, const LayoutWord &b) { return a.x0 < b.x0; });
 	}
 	return lines;
-}
-
-static string LineText(const std::vector<LayoutWord> &line) {
-	string text;
-	for (auto &word : line) {
-		if (!text.empty()) {
-			text.push_back(' ');
-		}
-		text += word.text;
-	}
-	return text;
 }
 
 // Many tables rule off the header and the body but not the rows of the body. Such a band
