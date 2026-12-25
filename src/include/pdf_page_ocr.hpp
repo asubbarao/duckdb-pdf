@@ -81,7 +81,8 @@ double LayerAgreement(const string &layer, const string &ocr);
 // Word-level OCR with the same preprocessing + confidence-retry semantics as
 // OcrPage. On retry the higher-confidence pass wins, so the returned words carry
 // the confidences of whichever attempt was kept.
-pdf_ocr::WordsResult OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort);
+pdf_ocr::WordsResult OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort,
+                                  int32_t *dpi_used = nullptr);
 
 } // namespace pdf
 } // namespace duckdb
