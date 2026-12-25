@@ -3,6 +3,7 @@
 #include "native_reader.hpp"
 #include "pdf_input.hpp"
 #include "pdf_options.hpp"
+#include "qpdf_images.hpp"
 #include "registry.hpp"
 
 namespace duckdb {
@@ -11,9 +12,8 @@ namespace pdf {
 //===--------------------------------------------------------------------===//
 // qpdf suite: pdf_objects(kind := 'form_fields') / pdf_objects(kind := 'annotations') (table functions)
 //
-// The files resolve through the same ResolveFiles that read_pdf uses. Rows are materialized on the first scan call
-// (side effects and file reads at scan time, not bind — EXPLAIN touches nothing), serially, under QpdfMutex (in
-// qpdf_ops.cpp).
+// The files resolve through the same ResolveFiles that read_pdf uses. Rows are made on the first scan call, so
+// EXPLAIN reads nothing.
 //===--------------------------------------------------------------------===//
 
 // Strip the leading '/' from a PDF name ('/Link' -> 'Link'); empty stays empty.
@@ -86,8 +86,8 @@ static string PdfFormFieldTypeText(const string &raw_type) {
 
 static void PdfFormFieldsExecute(ClientContext &context, const string &path, const string &password,
                                  std::vector<std::vector<Value>> &rows) {
-	string bytes;
-	ReadPdfInput(context, "pdf_objects", path, bytes);
+	string storage;
+	const auto &bytes = ReadPdfInput(context, "pdf_objects", path, storage);
 	std::vector<pdf_qpdf::FormField> fields;
 	try {
 		fields = pdf_qpdf::ReadFormFields(bytes, password);
@@ -131,8 +131,8 @@ static unique_ptr<FunctionData> PdfAnnotationsBind(ClientContext &context, Table
 
 static void PdfAnnotationsExecute(ClientContext &context, const string &path, const string &password,
                                   std::vector<std::vector<Value>> &rows) {
-	string bytes;
-	ReadPdfInput(context, "pdf_objects", path, bytes);
+	string storage;
+	const auto &bytes = ReadPdfInput(context, "pdf_objects", path, storage);
 	std::vector<pdf_qpdf::Annotation> annotations;
 	try {
 		annotations = pdf_qpdf::ReadAnnotations(bytes, password);
@@ -163,10 +163,7 @@ static void PdfAnnotationsScan(ClientContext &context, TableFunctionInput &data_
 //===--------------------------------------------------------------------===//
 // pdf_objects(kind := 'images') -> one row per embedded raster image XObject per page.
 //
-// The page walk, filter-chain inspection, encoded-bytes passthrough, and PNG
-// re-wrapping all live in qpdf_ops.cpp (the C++17 qpdf TU). This file resolves
-// the file glob, parses the `password` named param, and shapes the plain
-// EmbeddedImage structs into rows (emitting `data` as a BLOB).
+// qpdf_images.cpp walks the pages and decodes; this file makes rows of its images.
 //===--------------------------------------------------------------------===//
 
 static unique_ptr<FunctionData> PdfImagesBind(ClientContext &context, TableFunctionBindInput &input,
@@ -181,35 +178,95 @@ static unique_ptr<FunctionData> PdfImagesBind(ClientContext &context, TableFunct
 	return std::move(result);
 }
 
-static void PdfImagesExecute(ClientContext &context, const string &path, const string &password,
-                             std::vector<std::vector<Value>> &rows) {
-	string bytes;
-	ReadPdfInput(context, "pdf_objects", path, bytes);
-	std::vector<pdf_qpdf::EmbeddedImage> imgs;
-	try {
-		imgs = pdf_qpdf::ReadImages(bytes, password);
-	} catch (const std::exception &e) {
-		ThrowPdfError("pdf_objects", path, e);
+struct PdfImagesState : public GlobalTableFunctionState {
+	vector<column_t> column_ids;
+	idx_t file_idx = 0;
+	string storage;
+	unique_ptr<pdf_qpdf::ImageReader> reader; // of the file at file_idx
+	idx_t MaxThreads() const override {
+		return 1;
 	}
-	for (auto &img : imgs) {
-		Value colorspace = img.colorspace.empty() ? Value(LogicalType::VARCHAR) : Value(img.colorspace);
-		Value data = Value::BLOB(const_data_ptr_cast(img.data.data()), img.data.size());
-		rows.push_back({Value(path), Value::INTEGER(img.page), Value::INTEGER(img.image_index), Value(img.name),
-		                Value::INTEGER(img.width), Value::INTEGER(img.height), Value::INTEGER(img.bits_per_component),
-		                colorspace, Value(img.format), data});
+};
+
+static unique_ptr<GlobalTableFunctionState> PdfImagesInit(ClientContext &, TableFunctionInitInput &input) {
+	auto state = make_uniq<PdfImagesState>();
+	state->column_ids = input.column_ids;
+	return std::move(state);
+}
+
+// The next image of all files; false after the last one. st.file_idx is the file it is in.
+static bool NextImage(ClientContext &context, const PdfQpdfRowsBindData &bind, PdfImagesState &st, bool want_data,
+                      pdf_qpdf::EmbeddedImage &image) {
+	for (; st.file_idx < bind.files.size(); st.file_idx++, st.reader.reset()) {
+		const auto &path = bind.files[st.file_idx];
+		if (!st.reader) {
+			const auto &bytes = ReadPdfInput(context, "pdf_objects", path, st.storage);
+			try {
+				st.reader = make_uniq<pdf_qpdf::ImageReader>(bytes, bind.password);
+			} catch (const std::exception &e) {
+				ThrowPdfError("pdf_objects", path, e);
+			}
+		}
+		try {
+			if (st.reader->Next(image, want_data)) {
+				return true;
+			}
+		} catch (const std::exception &e) {
+			ThrowPdfError("pdf_objects", path, e);
+		}
 	}
+	return false;
 }
 
 static void PdfImagesScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind = data_p.bind_data->Cast<PdfQpdfRowsBindData>();
-	auto &st = data_p.global_state->Cast<PdfQpdfRowsState>();
-	if (!st.executed) {
-		for (auto &path : bind.files) {
-			PdfImagesExecute(context, path, bind.password, st.rows);
+	auto &st = data_p.global_state->Cast<PdfImagesState>();
+	const bool want_data = std::find(st.column_ids.begin(), st.column_ids.end(), 9) != st.column_ids.end();
+	// Images can be large, so a chunk ends early once it holds a few megabytes of them.
+	const idx_t max_bytes = 4 * 1024 * 1024;
+	idx_t bytes = 0;
+	idx_t count = 0;
+	pdf_qpdf::EmbeddedImage image;
+	while (count < STANDARD_VECTOR_SIZE && bytes < max_bytes && NextImage(context, bind, st, want_data, image)) {
+		for (idx_t col = 0; col < st.column_ids.size(); col++) {
+			auto &out = output.data[col];
+			switch (st.column_ids[col]) {
+			case 0:
+				OutString(out, count, bind.files[st.file_idx]);
+				break;
+			case 1:
+				OutInt32(out, count, image.page);
+				break;
+			case 2:
+				OutInt32(out, count, image.image_index);
+				break;
+			case 3:
+				OutString(out, count, image.name);
+				break;
+			case 4:
+				OutInt32(out, count, image.width);
+				break;
+			case 5:
+				OutInt32(out, count, image.height);
+				break;
+			case 6:
+				OutInt32(out, count, image.bits_per_component);
+				break;
+			case 7:
+				OutStringOrNull(out, count, image.colorspace);
+				break;
+			case 8:
+				OutString(out, count, image.format);
+				break;
+			case 9:
+				OutBlob(out, count, image.data);
+				break;
+			}
 		}
-		st.executed = true;
+		bytes += image.data.size();
+		count++;
 	}
-	PdfQpdfRowsEmit(st, output);
+	output.SetChildCardinality(count);
 }
 
 //---- pdf_info(detail := 'qpdf') --------------------------------------------------------
@@ -271,8 +328,8 @@ static void PdfQpdfInfoScan(ClientContext &context, TableFunctionInput &data_p, 
 	idx_t count = 0;
 	while (count < STANDARD_VECTOR_SIZE && st.idx < bind.files.size()) {
 		auto &path = bind.files[st.idx];
-		string bytes;
-		ReadPdfInput(context, "pdf_info", path, bytes);
+		string storage;
+		const auto &bytes = ReadPdfInput(context, "pdf_info", path, storage);
 		pdf_qpdf::DocumentStats s;
 		try {
 			s = pdf_qpdf::InspectDocument(bytes, bind.password);
@@ -326,7 +383,8 @@ void RegisterInspectObjects(PdfRegistry &registry) {
 	registry.objects.AddReader("annotations", NativePdfReader<PdfQpdfRowsBindData>(pdf_annotations));
 
 	// pdf_objects(kind := 'images'): extract embedded raster image XObjects (stored JPEG/bitmap).
-	TableFunction pdf_images("pdf_images", {LogicalType::VARCHAR}, PdfImagesScan, PdfImagesBind, PdfQpdfRowsInit);
+	TableFunction pdf_images("pdf_images", {LogicalType::VARCHAR}, PdfImagesScan, PdfImagesBind, PdfImagesInit);
+	pdf_images.projection_pushdown = true;
 	AddNamedParameter(pdf_images, "password", LogicalType::VARCHAR);
 	registry.objects.AddReader("images", NativePdfReader<PdfQpdfRowsBindData>(pdf_images));
 

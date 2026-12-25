@@ -70,8 +70,8 @@ static void PdfCheckScan(ClientContext &context, TableFunctionInput &data_p, Dat
 	auto &state = data_p.global_state->Cast<PdfQpdfRowsState>();
 	if (!state.executed) {
 		for (auto &path : bind.files) {
-			string bytes;
-			ReadPdfInput(context, "pdf_check", path, bytes);
+			string storage;
+			const auto &bytes = ReadPdfInput(context, "pdf_check", path, storage);
 			pdf_pdfa::Report report;
 			try {
 				report = pdf_pdfa::Check(bytes, bind.password, bind.level);

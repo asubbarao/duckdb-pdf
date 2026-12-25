@@ -1,4 +1,5 @@
 // Runs the content streams of each page to find what they really use, and checks that against PDF/A.
+#include "pdf_interrupt.hpp"
 #include "pdfa_content.hpp"
 #include "pdfa_lexer.hpp"
 
@@ -657,6 +658,7 @@ void CheckPages(Checker &checker) {
 	PageChecker pages(checker);
 	int number = 0;
 	for (auto &page : QPDFPageDocumentHelper(checker.doc).getAllPages()) {
+		pdf_interrupt::Check();
 		pages.CheckPage(page, ++number);
 	}
 }

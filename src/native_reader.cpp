@@ -5,8 +5,9 @@
 namespace duckdb {
 namespace pdf {
 
-idx_t PdfScanLanes(ClientContext &context) {
-	return 4 * MaxValue<idx_t>(1, TaskScheduler::GetScheduler(context).NumberOfThreads());
+idx_t PdfScanLanes(ClientContext &context, idx_t file_size) {
+	const idx_t lanes = 4 * MaxValue<idx_t>(1, TaskScheduler::GetScheduler(context).NumberOfThreads());
+	return MinValue<idx_t>(lanes, 1 + file_size / 1024);
 }
 
 struct PdfNativeBindData : public TableFunctionData {
@@ -32,8 +33,7 @@ struct PdfNativeLocalState : public LocalTableFunctionState {
 class PdfNativeFileReader : public BaseFileReader {
 public:
 	PdfNativeFileReader(ClientContext &context, const OpenFileInfo &file, const PdfNativeBindData &bind)
-	    : BaseFileReader(file), bind(bind), decode_bind(bind.info.clone_bind(*bind.decode_bind, file.path)),
-	      lanes(bind.info.new_local ? PdfScanLanes(context) : 1) {
+	    : BaseFileReader(file), bind(bind), decode_bind(bind.info.clone_bind(*bind.decode_bind, file.path)), lanes(1) {
 		columns = MultiFileColumnDefinition::ColumnsFromNamesAndTypes(bind.names, bind.types);
 		input.context = &context;
 		input.path = file.path;
@@ -41,6 +41,9 @@ public:
 			auto &fs = FileSystem::GetFileSystem(context);
 			handle = fs.OpenFile(file.path, FileFlags::FILE_FLAGS_READ);
 			file_size = fs.GetFileSize(*handle);
+			if (bind.info.new_local) {
+				lanes = PdfScanLanes(context, static_cast<idx_t>(MaxValue<int64_t>(0, file_size)));
+			}
 		} catch (...) {
 			// Extraction keeps its existing strict/ignore_errors policy.
 			input.error = std::current_exception();
@@ -86,6 +89,7 @@ public:
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &, LocalTableFunctionState &local_p,
 	                 DataChunk &output) override {
 		context.BlockingInterruptCheck();
+		InterruptScope interrupt(context);
 		auto &local = local_p.Cast<PdfNativeLocalState>();
 		// The synchronous path (async_threads=0 or read_ahead_depth=0) uses the
 		// same read operation. Read-ahead has already completed it before Scan.
@@ -246,8 +250,8 @@ TableFunction MakeNativePdfReader(shared_ptr<PdfNativeFunctionInfo> info) {
 		auto &info = input.info->Cast<PdfNativeFunctionInfo>();
 		auto decode_bind = info.decode.bind(context, input, types, names);
 		vector<OpenFileInfo> paths;
-		for (auto &path : info.files(*decode_bind)) {
-			paths.emplace_back(path);
+		for (auto &path : info.take_files(*decode_bind)) {
+			paths.emplace_back(std::move(path));
 		}
 		auto multi_file_interface = make_uniq<PdfNativeMultiFileInfo>(info, std::move(decode_bind), types, names);
 		MultiFileOptions options;

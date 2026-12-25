@@ -111,6 +111,8 @@ set(EXTENSION_SOURCES
     src/pdf_input.cpp
     src/pdf_output.cpp
     src/staged_file.cpp
+    src/pdf_interrupt.cpp
+    src/png_writer.cpp
     src/pdf_options.cpp
     src/pdf_layout.cpp
     src/pdf_ruled_tables.cpp
@@ -145,6 +147,7 @@ set(EXTENSION_SOURCES
     src/ocr_renderer.cpp
     src/qpdf_ops.cpp
     src/qpdf_forms.cpp
+    src/qpdf_images.cpp
     src/poppler_private_ops.cpp
     src/glyph_names.cpp
     src/content_redactor.cpp
@@ -233,6 +236,7 @@ set(_PDF_CXX20 "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++20,-std=c++20>")
 set_source_files_properties(
   src/qpdf_ops.cpp
   src/qpdf_forms.cpp
+  src/qpdf_images.cpp
   src/qpdf_redact.cpp
   src/content_redactor.cpp
   src/pdfa_check.cpp
@@ -594,21 +598,25 @@ else()
   target_link_libraries(${LOADABLE_EXTENSION_NAME} ${WIN_PDF_LIBS})
 endif()
 
-# FreeType and libxml2 for pdf_check. The static builds have both already, below
-# poppler and tesseract, and link them with every other archive.
+# FreeType and libxml2 for pdf_check, libpng for pdf_render. The static builds
+# have them already, below poppler and tesseract, and link them with every other
+# archive.
 find_path(PDF_LIBXML2_INCLUDE_DIR libxml/parser.h PATH_SUFFIXES libxml2
                                                                 REQUIRED)
 find_path(PDF_FREETYPE_INCLUDE_DIR ft2build.h PATH_SUFFIXES freetype2 REQUIRED)
-include_directories(${PDF_LIBXML2_INCLUDE_DIR} ${PDF_FREETYPE_INCLUDE_DIR})
+find_path(PDF_PNG_INCLUDE_DIR png.h PATH_SUFFIXES libpng16 REQUIRED)
+include_directories(${PDF_LIBXML2_INCLUDE_DIR} ${PDF_FREETYPE_INCLUDE_DIR}
+                    ${PDF_PNG_INCLUDE_DIR})
 if(VCPKG_TOOLCHAIN OR WIN32)
   add_compile_definitions(LIBXML_STATIC)
 else()
   find_library(PDF_LIBXML2_LIBRARY xml2 REQUIRED)
   find_library(PDF_FREETYPE_LIBRARY freetype REQUIRED)
+  find_library(PDF_PNG_LIBRARY png REQUIRED)
   target_link_libraries(${EXTENSION_NAME} ${PDF_LIBXML2_LIBRARY}
-                        ${PDF_FREETYPE_LIBRARY})
+                        ${PDF_FREETYPE_LIBRARY} ${PDF_PNG_LIBRARY})
   target_link_libraries(${LOADABLE_EXTENSION_NAME} ${PDF_LIBXML2_LIBRARY}
-                        ${PDF_FREETYPE_LIBRARY})
+                        ${PDF_FREETYPE_LIBRARY} ${PDF_PNG_LIBRARY})
 endif()
 
 install(

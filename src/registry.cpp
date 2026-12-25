@@ -87,6 +87,15 @@ TableFunction PdfTableFamily::Function(const vector<LogicalType> &arguments) con
 	return function;
 }
 
+// Every pdf scalar works through whole documents, so it stops when the query is cancelled.
+static void MakeInterruptible(ScalarFunction &function) {
+	auto call = function.GetFunctionCallback();
+	function.SetFunctionCallback([call](DataChunk &args, ExpressionState &state, Vector &result) {
+		InterruptScope interrupt(state.GetContext());
+		call(args, state, result);
+	});
+}
+
 // DuckDB 2.0 turns an exception from a scalar that is not marked fallible into an INTERNAL
 // error. Every pdf scalar reads a path or blob that can be bad, so all of them are fallible.
 void PdfRegistry::RegisterFunction(ScalarFunction function) {
@@ -97,7 +106,10 @@ void PdfRegistry::RegisterFunction(ScalarFunction function) {
 	}
 	function.SetFallible();
 	CreateScalarFunctionInfo info(std::move(function));
-	info.functions.ApplyToFunctions([&](ScalarFunction &overload) { AddPdfFunctionDocs(overload, info); });
+	info.functions.ApplyToFunctions([&](ScalarFunction &overload) {
+		MakeInterruptible(overload);
+		AddPdfFunctionDocs(overload, info);
+	});
 	loader.RegisterFunction(std::move(info));
 }
 
@@ -111,7 +123,10 @@ void PdfRegistry::RegisterFunction(ScalarFunctionSet functions) {
 	});
 	functions.SetFallible();
 	CreateScalarFunctionInfo info(std::move(functions));
-	info.functions.ApplyToFunctions([&](ScalarFunction &overload) { AddPdfFunctionDocs(overload, info); });
+	info.functions.ApplyToFunctions([&](ScalarFunction &overload) {
+		MakeInterruptible(overload);
+		AddPdfFunctionDocs(overload, info);
+	});
 	loader.RegisterFunction(std::move(info));
 }
 

@@ -56,8 +56,8 @@ const string &BorrowAllBytes(ClientContext &context, const string &path, string 
 
 // Input side of every qpdf-backed reader: one filesystem (DuckDB's, so URLs and
 // object stores work) and one missing-file message, named for the SQL function
-// the user called.
-void ReadPdfInput(ClientContext &context, const char *fn, const string &path, string &bytes);
+// the user called. Returns the bytes as BorrowAllBytes does.
+const string &ReadPdfInput(ClientContext &context, const char *fn, const string &path, string &storage);
 
 // Turns an exception from the qpdf sources (see qpdf_ops.hpp) into the duckdb exception
 // that LoadDoc throws for the same problem. Exceptions of duckdb pass through.
@@ -117,7 +117,9 @@ public:
 	explicit operator bool() const {
 		return document != nullptr;
 	}
+	// Every loop over pages comes through here, so all of them stop when the query is cancelled.
 	PdfPage Page(int index) const {
+		pdf_interrupt::Check();
 		return PdfPage(unique_ptr<poppler::page>(document->create_page(index)), reader, index);
 	}
 	bool HasPageLabels() const {

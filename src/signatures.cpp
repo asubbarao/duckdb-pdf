@@ -105,8 +105,8 @@ static unique_ptr<FunctionData> PdfSignaturesBind(ClientContext &context, TableF
 
 static void PdfSignaturesExecute(ClientContext &context, const string &path, const string &password,
                                  std::vector<std::vector<Value>> &rows) {
-	string bytes;
-	ReadPdfInput(context, "pdf_objects", path, bytes);
+	string storage;
+	const auto &bytes = ReadPdfInput(context, "pdf_objects", path, storage);
 	std::vector<pdf_qpdf::SignatureInfo> sigs;
 	try {
 		sigs = pdf_qpdf::ReadSignatures(bytes, password);
@@ -201,6 +201,7 @@ static void PdfSignScan(ClientContext &context, TableFunctionInput &data_p, Data
 	auto &bind = data_p.bind_data->Cast<PdfSignBindData>();
 	auto &st = data_p.global_state->Cast<PdfQpdfRowsState>();
 	if (!st.executed) {
+		InterruptScope interrupt(context);
 		PdfCheckAccess(context, bind.input);
 		PdfCheckAccess(context, bind.output);
 		PdfCheckAccess(context, bind.cert_path);

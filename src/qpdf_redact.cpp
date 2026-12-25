@@ -1,6 +1,7 @@
 // Writes the output of pdf_redact with qpdf: pages as pictures, or without some glyphs
 // (C++17 TU, no duckdb headers).
 #include "content_redactor.hpp"
+#include "pdf_interrupt.hpp"
 #include "qpdf_internal.hpp"
 #include "qpdf_ops.hpp"
 
@@ -29,11 +30,11 @@ static std::string FlateDeflate(const std::string &raw) {
 }
 
 std::vector<RedactGeometry> ReadRedactGeometry(const std::string &input, const std::string &password) {
-	std::lock_guard<std::recursive_mutex> guard(QpdfMutex());
 	QPDF doc;
 	OpenQpdfFile(doc, input, password);
 	std::vector<RedactGeometry> result;
 	for (auto &page : PagesOf(doc, input)) {
+		pdf_interrupt::Check();
 		auto crop = page.getCropBox();
 		if (!crop.isArray() || crop.getArrayNItems() != 4)
 			throw std::runtime_error("invalid CropBox");
@@ -75,7 +76,6 @@ static void KeepOnly(QPDFObjectHandle page, const std::set<std::string> &keys) {
 std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std::string &output,
                                             const std::vector<RebuiltPage> &pages, const std::string &password) {
 	std::vector<PageFailure> failures;
-	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
 	OpenQpdfFile(doc, input, password);
 	QPDFPageDocumentHelper doc_pages(doc);
@@ -86,7 +86,7 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 	}
 	if (std::none_of(pages.begin(), pages.end(), [](const RebuiltPage &p) { return p.redacted; })) {
 		QPDFWriter writer(doc, output.c_str());
-		writer.write();
+		WriteOutput(writer);
 		return failures;
 	}
 	for (size_t i = 0; i < page_helpers.size(); ++i) {
@@ -169,7 +169,7 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 		clean_pages.addPage(page, false);
 	}
 	QPDFWriter writer(clean, output.c_str());
-	writer.write();
+	WriteOutput(writer);
 	return failures;
 }
 

@@ -13,8 +13,7 @@ namespace pdf {
 // Read-only "folder census" functions. They take the same files argument
 // as read_pdf (single path or glob), run serially per file, and follow the
 // strict-by-default failure contract: corrupt/missing/locked files throw unless
-// the reader supports ignore_errors and the caller opts in. Poppler work stays inside the
-// per-call PopplerMutex critical section.
+// the reader supports ignore_errors and the caller opts in.
 //===--------------------------------------------------------------------===//
 struct PdfInspectBindData : public TableFunctionData {
 	vector<string> files;

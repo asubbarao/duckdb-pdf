@@ -6,9 +6,11 @@
 namespace duckdb {
 namespace pdf {
 
-// The most lanes a file is read in. More lanes than threads even out pages that take
-// longer than others.
-idx_t PdfScanLanes(ClientContext &context);
+// The most lanes a file of `file_size` bytes is read in. More lanes than threads even out
+// pages that take longer than others. The size stands in for the page count, which is not
+// known yet when read-ahead gives out the lanes: in a folder of small files, lanes without
+// pages would cost as much as the pages.
+idx_t PdfScanLanes(ClientContext &context, idx_t file_size);
 
 // Local state of a decoder that reads a file in lanes, which PdfNativeFunctionInfo's
 // new_local makes. A decoder's global state says through MaxThreads how many lanes
@@ -22,7 +24,9 @@ struct PdfLaneState : public LocalTableFunctionState {
 struct PdfNativeFunctionInfo : public TableFunctionInfo {
 	TableFunction decode;
 	std::function<unique_ptr<FunctionData>(const FunctionData &, const string &)> clone_bind;
-	std::function<vector<string>(const FunctionData &)> files;
+	// Moves the list of files out of the bind data. The reader of each file copies the bind
+	// data, so with the list left in it the work grows with the square of the file count.
+	std::function<vector<string>(FunctionData &)> take_files;
 	std::function<unique_ptr<PdfLaneState>()> new_local;
 	explicit PdfNativeFunctionInfo(TableFunction decode) : decode(std::move(decode)) {
 	}
@@ -47,8 +51,8 @@ TableFunction NativePdfReader(TableFunction decode) {
 		}
 		return std::move(copy);
 	};
-	info->files = [](const FunctionData &source) {
-		return source.Cast<BIND_DATA>().files;
+	info->take_files = [](FunctionData &source) {
+		return std::move(source.Cast<BIND_DATA>().files);
 	};
 	return MakeNativePdfReader(std::move(info));
 }

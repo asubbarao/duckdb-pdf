@@ -20,11 +20,11 @@
 
 namespace duckdb {
 
-// Idempotent. Safe to call under PopplerMutex. No-ops until poppler has created
+// Idempotent. No-ops until poppler has created
 // globalParams (first document open). Retries until registration succeeds.
 void EnsurePdfBase14Fonts();
 
-// Called after a successful open under PopplerMutex.
+// Called after every successful open; does its work once.
 void PreparePopplerForRendering();
 
 // Called once when the extension loads. Poppler's messages then set the

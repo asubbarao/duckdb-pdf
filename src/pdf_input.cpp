@@ -129,14 +129,14 @@ void ReadAllBytes(ClientContext &context, const string &path, string &out) {
 	}
 }
 
-void ReadPdfInput(ClientContext &context, const char *fn, const string &path, string &bytes) {
+const string &ReadPdfInput(ClientContext &context, const char *fn, const string &path, string &storage) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	const bool ready_input =
 	    native_pdf_input && native_pdf_input->context == &context && native_pdf_input->path == path;
 	if (ready_input ? !native_pdf_input->file_exists : !fs.FileExists(path)) {
 		throw InvalidInputException("%s: input file '%s' does not exist", fn, path);
 	}
-	ReadAllBytes(context, path, bytes);
+	return BorrowAllBytes(context, path, storage);
 }
 
 [[noreturn]] static void ThrowUnreadable(const string &function, const string &path) {
@@ -171,7 +171,7 @@ void ThrowPdfError(const string &function, const string &path, const std::except
 }
 
 PdfDocument LoadDoc(const string &function, const string &bytes, const string &password, const string &path) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	// poppler's load_from_raw_data takes an int length; guard against silent
 	// truncation (and the corresponding garbage read) for >2 GiB inputs.
 	if (bytes.size() > (size_t)NumericLimits<int>::Maximum()) {

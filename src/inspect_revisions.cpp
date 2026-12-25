@@ -343,8 +343,8 @@ static void PdfRevisionsScan(ClientContext &context, TableFunctionInput &data_p,
 			st.row_idx = 0;
 			string path = bind.files[st.file_idx++];
 			st.current_file = path;
-			string bytes;
-			ReadAllBytes(context, path, bytes);
+			string storage;
+			const auto &bytes = BorrowAllBytes(context, path, storage);
 			// Password is accepted for API parity; trailers sit outside encrypted
 			// streams so revision discovery does not require decryption. Skip
 			// LoadDoc so a structured incremental tail remains visible even when

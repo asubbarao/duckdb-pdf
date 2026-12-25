@@ -6,7 +6,6 @@
 
 #include <qpdf/QPDFExc.hh>
 
-#include <mutex>
 #include <stdexcept>
 
 namespace pdf_pdfa {
@@ -58,7 +57,6 @@ static Report CheckBytes(const std::string &pdf_bytes, const std::string &passwo
 }
 
 Report Check(const std::string &pdf_bytes, const std::string &password, const std::string &level) {
-	std::lock_guard<std::recursive_mutex> guard(pdf_qpdf::QpdfMutex());
 	return CheckBytes(pdf_bytes, password, level, false);
 }
 

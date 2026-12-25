@@ -7,7 +7,7 @@ namespace duckdb {
 namespace pdf {
 
 string DocToText(const PdfDocument &doc, const string &layout_str) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	const bool auto_layout = LayoutIsAuto(layout_str);
 	auto layout = LayoutFromString(layout_str, false, "pdf_text");
 	string out;
@@ -65,7 +65,7 @@ string FmtCoord(double v) {
 }
 
 string DocToXml(const PdfDocument &doc) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	string out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<pdf2xml>\n";
 	int n = doc->pages();
 	for (int p = 0; p < n; p++) {
@@ -89,7 +89,7 @@ string DocToXml(const PdfDocument &doc) {
 }
 
 string DocToHtml(const PdfDocument &doc) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	string out = "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\"/>\n"
 	             "<style>.page{position:relative;border:1px solid #ccc;margin:8px auto;}"
 	             ".page span{position:absolute;white-space:pre;}</style>\n</head>\n<body>\n";

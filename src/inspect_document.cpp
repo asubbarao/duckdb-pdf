@@ -280,17 +280,19 @@ static unique_ptr<GlobalTableFunctionState> PdfInfoInit(ClientContext &, TableFu
 }
 
 static void PdfInfoScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
 	auto &st = data_p.global_state->Cast<PdfInfoState>();
 	idx_t count = 0;
 	while (count < STANDARD_VECTOR_SIZE && st.idx < bind.files.size()) {
 		context.BlockingInterruptCheck();
 		const auto &path = bind.files[st.idx++];
-		string bytes;
+		string storage;
 		PdfDocument doc;
+		int64_t file_size = 0;
 		try {
-			ReadAllBytes(context, path, bytes);
+			const auto &bytes = BorrowAllBytes(context, path, storage);
+			file_size = static_cast<int64_t>(bytes.size());
 			doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, path);
 		} catch (const std::exception &) {
 			context.BlockingInterruptCheck();
@@ -388,7 +390,7 @@ static void PdfInfoScan(ClientContext &context, TableFunctionInput &data_p, Data
 					OutDoubleNull(out, count);
 				break;
 			case 15:
-				OutInt64(out, count, static_cast<int64_t>(bytes.size()));
+				OutInt64(out, count, file_size);
 				break;
 			case 16:
 				if (has_pdfa_part)
@@ -504,7 +506,7 @@ static unique_ptr<GlobalTableFunctionState> PdfStructureInit(ClientContext &, Ta
 }
 
 static void PdfStructureScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
 	auto &st = data_p.global_state->Cast<PdfStructureState>();
 	idx_t count = 0;
@@ -516,9 +518,9 @@ static void PdfStructureScan(ClientContext &context, TableFunctionInput &data_p,
 			st.rows.clear();
 			st.row_idx = 0;
 			st.current_file = bind.files[st.file_idx++];
-			string bytes;
+			string storage;
 			try {
-				ReadAllBytes(context, st.current_file, bytes);
+				const auto &bytes = BorrowAllBytes(context, st.current_file, storage);
 				try {
 					st.rows = pdf_qpdf::ReadStructure(bytes, bind.opt.password);
 				} catch (const std::exception &e) {
@@ -597,7 +599,7 @@ static unique_ptr<GlobalTableFunctionState> PdfOutlineInit(ClientContext &, Tabl
 }
 
 static void PdfOutlineScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
 	auto &st = data_p.global_state->Cast<PdfOutlineState>();
 	idx_t count = 0;
@@ -610,9 +612,9 @@ static void PdfOutlineScan(ClientContext &context, TableFunctionInput &data_p, D
 			st.rows.clear();
 			st.row_idx = 0;
 			st.current_file = bind.files[st.file_idx++];
-			string bytes;
+			string storage;
 			try {
-				ReadAllBytes(context, st.current_file, bytes);
+				const auto &bytes = BorrowAllBytes(context, st.current_file, storage);
 				auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
 				unique_ptr<poppler::toc> toc(doc->create_toc());
 				if (toc && toc->root()) {
@@ -656,19 +658,13 @@ static void PdfOutlineScan(ClientContext &context, TableFunctionInput &data_p, D
 //===--------------------------------------------------------------------===//
 // pdf_objects(kind := 'attachments')  -> one row per embedded file
 //===--------------------------------------------------------------------===//
-struct PdfAttachmentRow {
-	string name;
-	string description;
-	int64_t size = -1; // poppler reports unknown size as < 0 -> NULL
-	string mime_type;
-	string data;
-};
-
 struct PdfAttachmentsState : public GlobalTableFunctionState {
+	vector<column_t> column_ids;
 	idx_t file_idx = 0;
-	idx_t row_idx = 0;
-	string current_file;
-	std::vector<PdfAttachmentRow> rows; // materialized per file; doc is not kept
+	string storage;
+	PdfDocument doc;
+	std::vector<poppler::embedded_file *> attachments; // of `doc`, which owns them
+	idx_t attachment_idx = 0;
 	idx_t MaxThreads() const override {
 		return 1;
 	}
@@ -682,58 +678,74 @@ static unique_ptr<FunctionData> PdfAttachmentsBind(ClientContext &context, Table
 	return PdfInspectBindCommon(context, input);
 }
 
-static unique_ptr<GlobalTableFunctionState> PdfAttachmentsInit(ClientContext &, TableFunctionInitInput &) {
-	return make_uniq<PdfAttachmentsState>();
+static unique_ptr<GlobalTableFunctionState> PdfAttachmentsInit(ClientContext &, TableFunctionInitInput &input) {
+	auto state = make_uniq<PdfAttachmentsState>();
+	state->column_ids = input.column_ids;
+	return std::move(state);
 }
 
 static void PdfAttachmentsScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
 	auto &st = data_p.global_state->Cast<PdfAttachmentsState>();
+	// Attachments can be large, so a chunk ends early once it holds a few megabytes of them.
+	const idx_t max_bytes = 4 * 1024 * 1024;
+	idx_t bytes = 0;
 	idx_t count = 0;
-	while (count < STANDARD_VECTOR_SIZE) {
-		if (st.row_idx >= st.rows.size()) {
+	while (count < STANDARD_VECTOR_SIZE && bytes < max_bytes) {
+		if (st.attachment_idx >= st.attachments.size()) {
 			// advance to the next file; files without attachments yield no rows
+			st.attachments.clear();
+			st.attachment_idx = 0;
+			st.doc.Close();
 			if (st.file_idx >= bind.files.size()) {
 				break;
 			}
-			st.rows.clear();
-			st.row_idx = 0;
-			st.current_file = bind.files[st.file_idx++];
-			string bytes;
-			ReadAllBytes(context, st.current_file, bytes);
-			auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
-			// embedded_file objects are owned by the document — copy everything
-			// out while the document is alive.
-			for (auto attachment : doc->embedded_files()) {
-				if (!attachment || !attachment->is_valid()) {
-					continue;
-				}
-				PdfAttachmentRow row;
-				// name() (not unicodeName()): CI's poppler predates unicodeName, and
-				// name() exists across all pinned poppler versions.
-				row.name = attachment->name();
-				row.description = UStringToUtf8(attachment->description());
-				row.size = (int64_t)attachment->size();
-				row.mime_type = attachment->mime_type();
-				auto payload = attachment->data();
-				row.data = string(payload.begin(), payload.end());
-				st.rows.push_back(std::move(row));
-			}
+			const auto &path = bind.files[st.file_idx++];
+			const auto &file_bytes = BorrowAllBytes(context, path, st.storage);
+			st.doc = LoadDoc(bind.opt.function, file_bytes, bind.opt.password, path);
+			st.attachments = st.doc->embedded_files();
 			continue;
 		}
-		auto &row = st.rows[st.row_idx];
-		OutString(output.data[0], count, st.current_file);
-		OutStringOrNull(output.data[1], count, row.name);
-		OutStringOrNull(output.data[2], count, row.description);
-		if (row.size < 0) {
-			OutInt64Null(output.data[3], count);
-		} else {
-			OutInt64(output.data[3], count, row.size);
+		context.BlockingInterruptCheck();
+		auto *attachment = st.attachments[st.attachment_idx++];
+		if (!attachment || !attachment->is_valid()) {
+			continue;
 		}
-		OutStringOrNull(output.data[4], count, row.mime_type);
-		OutBlob(output.data[5], count, row.data);
-		st.row_idx++;
+		for (idx_t col = 0; col < st.column_ids.size(); col++) {
+			auto &out = output.data[col];
+			switch (st.column_ids[col]) {
+			case 0:
+				OutString(out, count, bind.files[st.file_idx - 1]);
+				break;
+			case 1:
+				// name() (not unicodeName()): CI's poppler predates unicodeName, and
+				// name() exists across all pinned poppler versions.
+				OutStringOrNull(out, count, attachment->name());
+				break;
+			case 2:
+				OutStringOrNull(out, count, UStringToUtf8(attachment->description()));
+				break;
+			case 3:
+				// poppler reports an unknown size as -1
+				if (attachment->size() < 0) {
+					OutInt64Null(out, count);
+				} else {
+					OutInt64(out, count, attachment->size());
+				}
+				break;
+			case 4:
+				OutStringOrNull(out, count, attachment->mime_type());
+				break;
+			case 5: {
+				const auto data = attachment->data();
+				FlatVector::GetDataMutable<string_t>(out)[count] =
+				    StringVector::AddStringOrBlob(out, data.data(), data.size());
+				bytes += data.size();
+				break;
+			}
+			}
+		}
 		count++;
 	}
 	output.SetChildCardinality(count);
@@ -779,7 +791,7 @@ static unique_ptr<GlobalTableFunctionState> PdfPagesInfoInit(ClientContext &, Ta
 }
 
 static void PdfPagesInfoScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
 	auto &st = data_p.global_state->Cast<PdfPagesInfoState>();
 	idx_t count = 0;
@@ -791,8 +803,8 @@ static void PdfPagesInfoScan(ClientContext &context, TableFunctionInput &data_p,
 			st.rows.clear();
 			st.row_idx = 0;
 			st.current_file = bind.files[st.file_idx++];
-			string bytes;
-			ReadAllBytes(context, st.current_file, bytes);
+			string storage;
+			const auto &bytes = BorrowAllBytes(context, st.current_file, storage);
 			auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
 			st.has_page_labels = doc.HasPageLabels();
 			st.page_count = doc->pages();
@@ -880,7 +892,7 @@ static unique_ptr<GlobalTableFunctionState> PdfFontsInit(ClientContext &, TableF
 }
 
 static void PdfFontsScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
 	auto &st = data_p.global_state->Cast<PdfFontsState>();
 	idx_t count = 0;
@@ -892,8 +904,8 @@ static void PdfFontsScan(ClientContext &context, TableFunctionInput &data_p, Dat
 			st.rows.clear();
 			st.row_idx = 0;
 			st.current_file = bind.files[st.file_idx++];
-			string bytes;
-			ReadAllBytes(context, st.current_file, bytes);
+			string storage;
+			const auto &bytes = BorrowAllBytes(context, st.current_file, storage);
 			auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
 			// Prefer the page-walking iterator so each font is tagged with the
 			// page it first appears on; fall back to document::fonts() if the
@@ -980,7 +992,7 @@ static unique_ptr<GlobalTableFunctionState> PdfDestinationsInit(ClientContext &,
 }
 
 static void PdfDestinationsScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	std::lock_guard<std::recursive_mutex> poppler_guard(PopplerMutex());
+	PopplerDocGuard poppler_guard;
 	auto &bind = data_p.bind_data->Cast<PdfInspectBindData>();
 	auto &st = data_p.global_state->Cast<PdfDestinationsState>();
 	idx_t count = 0;
@@ -992,8 +1004,8 @@ static void PdfDestinationsScan(ClientContext &context, TableFunctionInput &data
 			st.rows.clear();
 			st.row_idx = 0;
 			st.current_file = bind.files[st.file_idx++];
-			string bytes;
-			ReadAllBytes(context, st.current_file, bytes);
+			string storage;
+			const auto &bytes = BorrowAllBytes(context, st.current_file, storage);
 			auto doc = LoadDoc(bind.opt.function, bytes, bind.opt.password, st.current_file);
 			// create_destination_map returns by value; destinations are movable.
 			auto dest_map = doc->create_destination_map();
@@ -1057,6 +1069,7 @@ void RegisterInspectDocument(PdfRegistry &registry) {
 
 	TableFunction pdf_attachments("pdf_attachments", {LogicalType::VARCHAR}, PdfAttachmentsScan, PdfAttachmentsBind,
 	                              PdfAttachmentsInit);
+	pdf_attachments.projection_pushdown = true;
 	AddNamedParameter(pdf_attachments, "password", LogicalType::VARCHAR);
 	registry.objects.AddReader("attachments", NativePdfReader<PdfInspectBindData>(pdf_attachments));
 

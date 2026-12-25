@@ -22,7 +22,8 @@ void PdfPageScan::Open(ClientContext &context, const PdfOptions &opt) {
 	end_page = opt.last_page < 0 ? page_count : MinValue<int>(opt.last_page, page_count);
 	first_page = MinValue<int>(first_page, end_page);
 	has_page_labels = document.HasPageLabels();
-	lanes = MinValue<idx_t>(PdfScanLanes(context), MaxValue<idx_t>(1, static_cast<idx_t>(end_page - first_page)));
+	lanes = MinValue<idx_t>(PdfScanLanes(context, bytes->size()),
+	                        MaxValue<idx_t>(1, static_cast<idx_t>(end_page - first_page)));
 	ReturnDocument(std::move(document));
 }
 

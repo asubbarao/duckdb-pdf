@@ -1,4 +1,5 @@
 // AcroForm fields: reading their values, and filling them with appearances every viewer can draw.
+#include "pdf_interrupt.hpp"
 #include "qpdf_internal.hpp"
 #include "qpdf_ops.hpp"
 #include "text_wrap.hpp"
@@ -722,6 +723,7 @@ void Flatten(QPDF &doc, QPDFAcroFormDocumentHelper &acroform, const std::vector<
 
 	std::vector<std::pair<QPDFObjectHandle, QPDFObjectHandle>> kept;
 	for (auto &page : QPDFPageDocumentHelper(doc).getAllPages()) {
+		pdf_interrupt::Check();
 		auto widgets = QPDFObjectHandle::newArray();
 		auto others = QPDFObjectHandle::newArray();
 		for (auto &annotation : page.getAnnotations()) {
@@ -743,7 +745,6 @@ void Flatten(QPDF &doc, QPDFAcroFormDocumentHelper &acroform, const std::vector<
 } // namespace
 
 std::vector<FormField> ReadFormFields(const std::string &pdf_bytes, const std::string &password) {
-	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	std::vector<FormField> result;
 	QPDF doc;
 	OpenQpdfBytes(doc, pdf_bytes, password);
@@ -754,6 +755,7 @@ std::vector<FormField> ReadFormFields(const std::string &pdf_bytes, const std::s
 	std::map<QPDFObjGen, int> widget_page; // 1-based
 	int page_number = 0;
 	for (auto &page : QPDFPageDocumentHelper(doc).getAllPages()) {
+		pdf_interrupt::Check();
 		page_number++;
 		for (auto &widget : acroform.getWidgetAnnotationsForPage(page)) {
 			widget_page.emplace(widget.getObjectHandle().getObjGen(), page_number);
@@ -793,7 +795,6 @@ std::vector<FormField> ReadFormFields(const std::string &pdf_bytes, const std::s
 
 void FillForm(const std::string &input, const std::string &output, const std::vector<FormValue> &values, bool flatten,
               const std::string &password) {
-	std::lock_guard<std::recursive_mutex> qpdf_guard(QpdfMutex());
 	QPDF doc;
 	OpenQpdfFile(doc, input, password);
 	QPDFAcroFormDocumentHelper acroform(doc);
@@ -831,7 +832,7 @@ void FillForm(const std::string &input, const std::string &output, const std::ve
 		Flatten(doc, acroform, fields);
 	}
 	QPDFWriter writer(doc, output.c_str());
-	writer.write();
+	WriteOutput(writer);
 }
 
 } // namespace pdf_qpdf

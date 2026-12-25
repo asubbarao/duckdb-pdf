@@ -196,40 +196,6 @@ struct SignatureInfo {
 // unreadable document surfaces via the error contract (thrown std::exception).
 std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const std::string &password);
 
-// One entry per embedded image XObject per page (the actual stored raster, not a
-// page render). `image_index` is 1-based within its page; `name` is the resource
-// name ('Im0'). `colorspace` is the raw PDF colorspace name ('DeviceRGB',
-// 'ICCBased', 'Indexed', ...). `format` and `data` are paired:
-//   'jpeg' — /DCTDecode terminal filter; `data` is the raw JPEG (JFIF) bytes,
-//            passthrough (any earlier generalized filter such as /FlateDecode is
-//            undone first, the DCT layer is preserved).
-//   'jp2'  — /JPXDecode terminal filter; `data` is the raw JPEG-2000 codestream.
-//   'ccitt'— /CCITTFaxDecode terminal filter (qpdf cannot decode it); `data` is
-//            the raw fax-encoded bytes.
-//   'png'  — everything else (Flate/RunLength/LZW/none) fully decoded to raw
-//            samples and re-wrapped as a PNG so `data` is directly usable. Only
-//            DeviceGray/CalGray 1- or 8-bit and DeviceRGB/CalRGB 8-bit are
-//            wrapped as PNG.
-//   'raw'  — decoded samples that we do not know how to wrap losslessly as PNG
-//            (DeviceCMYK, Indexed, ICCBased, DeviceN, image masks, exotic
-//            bit depths, ...); `data` is the decoded sample bytes as-is.
-struct EmbeddedImage {
-	int page = 0;        // 1-based
-	int image_index = 0; // 1-based within page
-	std::string name;    // resource name ('Im0')
-	int width = 0;
-	int height = 0;
-	int bits_per_component = 0;
-	std::string colorspace; // raw PDF colorspace name
-	std::string format;     // 'jpeg' | 'jp2' | 'ccitt' | 'png' | 'raw'
-	std::string data;       // encoded/wrapped bytes per `format`
-};
-// `password` may be empty (unencrypted / owner-open). A wrong password or
-// unreadable document surfaces via the error contract (thrown std::exception).
-// A single image whose stream data cannot be extracted is skipped rather than
-// aborting the whole document.
-std::vector<EmbeddedImage> ReadImages(const std::string &pdf_bytes, const std::string &password);
-
 // Stamps `text` as a large diagonal (45°) gray watermark centered on every
 // page, on TOP of existing content (a fresh Helvetica text run appended to each
 // page's content stream, drawn through an ExtGState alpha). Because extractors
@@ -322,7 +288,7 @@ struct RebuiltPage {
 // page count (the caller enforces this). `password` may be empty (unencrypted / owner-open). The caller validates paths
 // and that input != output; a bad password or unreadable file surfaces via the error contract (thrown std::exception).
 // When a page cannot be redacted with TEXT, nothing is written, and all such pages are
-// returned with the reason. Runs under QpdfMutex.
+// returned with the reason.
 struct PageFailure {
 	size_t page = 0; // from 0
 	std::string reason;

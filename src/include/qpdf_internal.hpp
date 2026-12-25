@@ -1,17 +1,14 @@
 // What the qpdf sources share. Only for files compiled as C++17 without duckdb headers; see qpdf_ops.hpp.
 #pragma once
 
-#include <mutex>
 #include <string>
 #include <vector>
 
 class QPDF;
 class QPDFPageObjectHelper;
+class QPDFWriter;
 
 namespace pdf_qpdf {
-
-// Every whole qpdf operation runs under this lock.
-std::recursive_mutex &QpdfMutex();
 
 // Opens a document from memory, which must outlive `doc`, or from a file. They throw DocumentError.
 void OpenQpdfBytes(QPDF &doc, const std::string &pdf_bytes, const std::string &password);
@@ -19,6 +16,9 @@ void OpenQpdfFile(QPDF &doc, const std::string &path, const std::string &passwor
 
 // The pages of the document at `path`, of which there is at least one: else DocumentError.
 std::vector<QPDFPageObjectHelper> PagesOf(QPDF &doc, const std::string &path);
+
+// Writes the output of `writer`, and stops when the query is cancelled.
+void WriteOutput(QPDFWriter &writer);
 
 // Escapes a byte string for use inside a PDF literal string `( ... )`.
 std::string EscapePdfLiteral(const std::string &s);
