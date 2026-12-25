@@ -1,0 +1,36 @@
+# name: test/sql/readme_quick_start.test
+# description: the quick start of README.md gives the results that it shows
+# group: [sql]
+
+require pdf
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, 'Tea', 4.50), (2, 'Coffee', 7.25), (3, 'Sugar', 1.20)) AS t(id, item, price))
+TO '{TEST_DIR}/orders.pdf' (FORMAT pdf, LAYOUT 'table');
+
+query II
+SELECT page, text FROM read_pdf('{TEST_DIR}/orders.pdf', grain := 'line') WHERE text ILIKE '%coffee%';
+----
+1	2 Coffee 7.25
+
+query III
+SELECT cells[1]::INTEGER AS id, cells[2] AS item, cells[3]::DECIMAL(9, 2) AS price
+FROM read_pdf('{TEST_DIR}/orders.pdf', grain := 'table')
+WHERE row_index > 0;
+----
+1	Tea	4.50
+2	Coffee	7.25
+3	Sugar	1.20
+
+query I
+SELECT contains(pdf_text('{TEST_DIR}/orders.pdf', {format: 'markdown'}), '|2|Coffee|7.25|');
+----
+true
+
+statement ok
+SELECT pdf_merge(['{TEST_DIR}/orders.pdf', '{TEST_DIR}/orders.pdf'], '{TEST_DIR}/twice.pdf');
+
+query I
+SELECT page_count FROM pdf_info('{TEST_DIR}/twice.pdf');
+----
+2
