@@ -1,0 +1,67 @@
+# name: test/sql/pdf_catalog_examples.test
+# description: every example in duckdb_functions() runs
+# group: [sql]
+
+require pdf
+
+statement ok
+CREATE TABLE examples AS
+SELECT row_number() OVER (ORDER BY example) - 1 AS id, example
+FROM (SELECT DISTINCT unnest(examples) AS example
+      FROM duckdb_functions()
+      WHERE regexp_matches(function_name, '^(read_|write_|to_)?pdf(_|$)|^poppler_|^(ocr_image|image_barcodes)$'));
+
+# The number of rounds of the loop below.
+query I
+SELECT count(*) FROM examples;
+----
+27
+
+# An example for each form of a function, with every option the scalar functions take.
+query I
+SELECT count(*) FROM duckdb_functions()
+WHERE regexp_matches(function_name, '^(read_|write_|to_)?pdf(_|$)|^poppler_|^(ocr_image|image_barcodes)$')
+  AND len(examples) <> 1;
+----
+0
+
+# The files that the examples name.
+statement ok
+COPY (SELECT content FROM read_blob('test/data/outline.pdf')) TO '{TEST_DIR}/document.pdf' (FORMAT blob);
+
+statement ok
+COPY (SELECT content FROM read_blob('test/data/form.pdf')) TO '{TEST_DIR}/form.pdf' (FORMAT blob);
+
+statement ok
+COPY (SELECT content FROM read_blob('test/data/hello.pdf')) TO '{TEST_DIR}/first.pdf' (FORMAT blob);
+
+statement ok
+COPY (SELECT content FROM read_blob('test/data/two_pages.pdf')) TO '{TEST_DIR}/second.pdf' (FORMAT blob);
+
+statement ok
+COPY (SELECT content FROM read_blob('test/data/sign_cert.pem')) TO '{TEST_DIR}/cert.pem' (FORMAT blob);
+
+statement ok
+COPY (SELECT content FROM read_blob('test/data/sign_key.pem')) TO '{TEST_DIR}/key.pem' (FORMAT blob);
+
+statement ok
+COPY (SELECT content FROM read_blob('test/data/barcode_qr.png')) TO '{TEST_DIR}/shelf.jpg' (FORMAT blob);
+
+# Makes the directory.
+statement ok
+SELECT count(*) FROM pdf_render('test/data/hello.pdf', output_dir := '{TEST_DIR}/parts', dpi := 10);
+
+# to_pdf needs an Office application and image_barcodes needs macOS: both are only bound.
+loop i 0 27
+
+statement ok
+SET VARIABLE example = (
+  SELECT 'SELECT count(COLUMNS(*)) FROM ('
+         || regexp_replace(rtrim(example, ';'), '''(parts|[a-z]+\.(pdf|pem|docx|jpg))''', '''{TEST_DIR}/\1''', 'g') || ')'
+         || CASE WHEN regexp_matches(example, 'to_pdf|image_barcodes') THEN ' WHERE false' ELSE '' END
+  FROM examples WHERE id = {i});
+
+statement ok
+FROM query(getvariable('example'));
+
+endloop
