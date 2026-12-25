@@ -161,6 +161,112 @@ index 2436159..b26e7aa 100644
      restoreState();
  }
  
+@@ -2007,6 +2007,14 @@
+     restoreState();
+ }
+ 
++// The step between the tiles to draw. Steps far smaller than the tile lay thousands of tiles
++// over each other; 16 in each direction look the same and end in reasonable time.
++static double tileStep(double step, double size)
++{
++    const double tooMany = floor(fabs(size) / 16 / step);
++    return tooMany > 1 ? step * tooMany : step;
++}
++
+ void Gfx::doTilingPatternFill(GfxTilingPattern *tPat, bool stroke, bool eoFill, bool text)
+ {
+     GfxPatternColorSpace *patCS;
+@@ -2174,6 +2182,8 @@
+     if (unlikely(xstep == 0 || ystep == 0)) {
+         goto restore;
+     }
++    xstep = tileStep(xstep, tPat->getBBox()[2] - tPat->getBBox()[0]);
++    ystep = tileStep(ystep, tPat->getBBox()[3] - tPat->getBBox()[1]);
+     if (tPat->getBBox()[0] < tPat->getBBox()[2]) {
+         xi0 = (int)ceil((xMin - tPat->getBBox()[2]) / xstep);
+         xi1 = (int)floor((xMax - tPat->getBBox()[0]) / xstep) + 1;
+@@ -2209,8 +2219,8 @@
+                 // do nothing
+             } else {
+                 out->updatePatternOpacity(state);
+-                for (yi = yi0; yi < yi1; ++yi) {
+-                    for (xi = xi0; xi < xi1; ++xi) {
++                for (yi = yi0; yi < yi1 && !(isInterrupted && isInterrupted()); ++yi) {
++                    for (xi = xi0; xi < xi1 && !(isInterrupted && isInterrupted()); ++xi) {
+                         x = xi * xstep;
+                         y = yi * ystep;
+                         m1[4] = x * m[0] + y * m[2] + m[4];
+diff --git a/poppler/JPEG2000Stream.cc b/poppler/JPEG2000Stream.cc
+--- a/poppler/JPEG2000Stream.cc
++++ b/poppler/JPEG2000Stream.cc
+@@ -22,6 +22,7 @@
+ 
+ #include "config.h"
+ #include "JPEG2000Stream.h"
++#include <algorithm>
+ #include <openjpeg.h>
+ 
+ struct JPXStreamPrivate
+@@ -320,10 +321,37 @@
+     priv->inited = true;
+ }
+ 
++#ifdef OPJ_HAS_STOP_CALLBACK
++static OPJ_BOOL decodingStopped()
++{
++    return isInterrupted && isInterrupted();
++}
++#endif
++
++// A few hundred bytes can declare a picture of any size, and every sample takes four bytes of memory.
++// The pixels are counted in an int.
++static bool isTooLarge(const opj_image_t *image, uint64_t length)
++{
++    const uint64_t maxSamples = std::clamp<uint64_t>(length * 10000, 1 << 27, 1 << 30);
++    uint64_t samples = 0;
++    for (OPJ_UINT32 i = 0; i < image->numcomps; ++i) {
++        const uint64_t pixels = static_cast<uint64_t>(image->comps[i].w) * image->comps[i].h;
++        if (pixels > maxSamples || (samples += pixels) > maxSamples) {
++            return true;
++        }
++    }
++    return false;
++}
++
+ void JPXStreamPrivate::init2(OPJ_CODEC_FORMAT format, const unsigned char *buf, int length, bool indexed)
+ {
+     JPXData jpxData;
+ 
++#ifdef OPJ_HAS_STOP_CALLBACK
++    static const bool stoppable = (opj_set_stop_callback(decodingStopped), true);
++    (void)stoppable;
++#endif
++
+     jpxData.data = buf;
+     jpxData.pos = 0;
+     jpxData.size = length;
+@@ -373,6 +399,11 @@
+         goto error;
+     }
+ 
++    if (isTooLarge(image, length)) {
++        error(errSyntaxError, -1, "Too large JPX picture");
++        goto error;
++    }
++
+     /* Optional if you want decode the entire image */
+     if (!opj_set_decode_area(decoder, image, parameters.DA_x0, parameters.DA_y0, parameters.DA_x1, parameters.DA_y1)) {
+         error(errSyntaxWarning, -1, "X2");
+@@ -399,6 +430,9 @@
+     }
+     opj_stream_destroy(stream);
+     opj_destroy_codec(decoder);
++    if (isInterrupted && isInterrupted()) {
++        return;
++    }
+     if (format == OPJ_CODEC_JP2) {
+         error(errSyntaxWarning, -1, "Did no succeed opening JPX Stream as JP2, trying as J2K.");
+         init2(OPJ_CODEC_J2K, buf, length, indexed);
 diff --git a/poppler/Gfx.h b/poppler/Gfx.h
 index d620577..fc8a228 100644
 --- a/poppler/Gfx.h
@@ -175,6 +281,269 @@ index d620577..fc8a228 100644
      std::vector<int> stateGuards; // a stack of state limits; to guard against unmatched pops
      bool fontChanged; // set if font or text matrix has changed
      GfxClipType clip; // do a clip?
+diff --git a/poppler/JBIG2Stream.cc b/poppler/JBIG2Stream.cc
+--- a/poppler/JBIG2Stream.cc
++++ b/poppler/JBIG2Stream.cc
+@@ -615,6 +615,14 @@
+     unsigned char *data;
+ };
+ 
++// 128 MB, which is an A0 page at 800 dpi. A few bytes can ask for any size, and every pixel takes time.
++static constexpr int maxBitmapBytes = 1 << 27;
++
++static bool stopDecoding()
++{
++    return isInterrupted && isInterrupted();
++}
++
+ JBIG2Bitmap::JBIG2Bitmap(unsigned int segNumA, int wA, int hA) : JBIG2Segment(segNumA)
+ {
+     w = wA;
+@@ -627,7 +635,7 @@
+     }
+     line = auxW >> 3;
+ 
+-    if (w <= 0 || h <= 0 || line <= 0 || h >= (INT_MAX - 1) / line) {
++    if (w <= 0 || h <= 0 || line <= 0 || h > maxBitmapBytes / line) {
+         error(errSyntaxError, -1, "invalid width/height");
+         data = nullptr;
+         return;
+@@ -700,7 +708,7 @@
+     if (unlikely(!data)) {
+         return;
+     }
+-    if (newH <= h || line <= 0 || newH >= (INT_MAX - 1) / line) {
++    if (newH <= h || line <= 0 || newH > maxBitmapBytes / line) {
+         error(errSyntaxError, -1, "invalid width/height");
+         gfree(data);
+         data = nullptr;
+@@ -779,7 +787,7 @@
+     unsigned int src0, src1, src, dest, s1, s2, m1, m2, m3;
+     bool oneByte;
+ 
+-    if (unlikely(!isOk())) {
++    if (unlikely(!isOk() || !bitmap->isOk())) {
+         return;
+     }
+     // check for the pathological case where y = -2^31
+@@ -1195,7 +1203,7 @@
+     mmrDecoder->setStream(curStr);
+     readSegments();
+ 
+-    if (pageBitmap) {
++    if (pageBitmap && pageBitmap->isOk()) {
+         dataPtr = pageBitmap->getDataPtr();
+         dataEnd = dataPtr + pageBitmap->getDataSize();
+     } else {
+@@ -1277,7 +1285,7 @@
+     int c1, c2, c3;
+ 
+     bool done = false;
+-    while (!done && readULong(&segNum)) {
++    while (!done && !stopDecoding() && readULong(&segNum)) {
+ 
+         // segment header flags
+         if (!readUByte(&segFlags)) {
+@@ -1686,6 +1694,9 @@
+     symHeight = 0;
+     i = 0;
+     while (i < numNewSyms) {
++        if (stopDecoding()) {
++            goto syntaxError;
++        }
+ 
+         // read the height class delta height
+         if (huff) {
+@@ -1708,6 +1719,9 @@
+ 
+         // read the symbols in this height class
+         while (true) {
++            if (stopDecoding()) {
++                goto syntaxError;
++            }
+ 
+             // read the delta width
+             if (huff) {
+@@ -2299,6 +2313,9 @@
+         // (this loop test is here to avoid an infinite loop with damaged
+         // JBIG2 streams where the normal loop exit doesn't get triggered)
+         while (inst < numInstances) {
++            if (stopDecoding()) {
++                return nullptr;
++            }
+ 
+             // T value
+             if (strips == 1) {
+@@ -2333,6 +2350,8 @@
+                     // don't loop too often with damaged JBIg2 streams
+                     return nullptr;
+                 }
++            } else if (unlikely(syms[symID] == nullptr)) {
++                return nullptr;
+             } else {
+ 
+                 // get the symbol bitmap
+@@ -2638,6 +2657,9 @@
+ 
+     // allocate the bitmap
+     bitmap = std::make_unique<JBIG2Bitmap>(segNum, w, h);
++    if (!bitmap->isOk() || gridW > maxBitmapBytes / gridH) {
++        return;
++    }
+     if (flags & 0x80) { // HDEFPIXEL
+         bitmap->clearToOne();
+     } else {
+@@ -2647,6 +2669,9 @@
+     // compute the skip bitmap
+     if (enableSkip) {
+         skipBitmap = std::make_unique<JBIG2Bitmap>(0, gridW, gridH);
++        if (!skipBitmap->isOk()) {
++            return;
++        }
+         skipBitmap->clearToZero();
+         for (m = 0; m < gridH; ++m) {
+             for (n = 0; n < gridW; ++n) {
+@@ -2675,6 +2700,10 @@
+     aty[3] = -2;
+     for (j = bpp - 1; j >= 0; --j) {
+         std::unique_ptr<JBIG2Bitmap> grayBitmap = readGenericBitmap(mmr, gridW, gridH, templ, false, enableSkip, skipBitmap.get(), atx, aty, -1);
++        if (!grayBitmap) {
++            gfree(grayImg);
++            return;
++        }
+         i = 0;
+         for (m = 0; m < gridH; ++m) {
+             for (n = 0; n < gridW; ++n) {
+@@ -2688,6 +2717,10 @@
+     // decode the image
+     i = 0;
+     for (m = 0; m < gridH; ++m) {
++        if (stopDecoding()) {
++            gfree(grayImg);
++            return;
++        }
+         xx = gridX + m * stepY;
+         yy = gridY + m * stepX;
+         for (n = 0; n < gridW; ++n) {
+@@ -2882,6 +2915,11 @@
+         }
+ 
+         for (y = 0; y < h; ++y) {
++            if (stopDecoding()) {
++                gfree(refLine);
++                gfree(codingLine);
++                return nullptr;
++            }
+ 
+             // copy coding line to ref line
+             for (i = 0; codingLine[i] < w; ++i) {
+@@ -3100,6 +3138,9 @@
+         ltp = false;
+         cx = cx0 = cx1 = cx2 = 0; // make gcc happy
+         for (y = 0; y < h; ++y) {
++            if (stopDecoding()) {
++                return nullptr;
++            }
+ 
+             // check for a "typical" (duplicate) row
+             if (tpgdOn) {
+@@ -3729,6 +3770,9 @@
+ 
+     ltp = false;
+     for (y = 0; y < h; ++y) {
++        if (stopDecoding()) {
++            return nullptr;
++        }
+ 
+         if (templ) {
+ 
+diff --git a/poppler/Lexer.cc b/poppler/Lexer.cc
+--- a/poppler/Lexer.cc
++++ b/poppler/Lexer.cc
+@@ -68,6 +68,19 @@
+ // Lexer
+ //------------------------------------------------------------------------
+ 
++// Whether a stream holds a picture. Its pixels are no objects or commands, and unpacking them all takes minutes where a
++// small file claims a giant picture.
++static bool isPicture(Stream *str)
++{
++    for (; str; str = str->getNextStream()) {
++        const StreamKind kind = str->getKind();
++        if (kind == strCCITTFax || kind == strDCT || kind == strJBIG2 || kind == strJPX) {
++            return true;
++        }
++    }
++    return false;
++}
++
+ Lexer::Lexer(XRef *xrefA, std::unique_ptr<Stream> &&str)
+ {
+     lookCharLastValueCached = LOOK_VALUE_NOT_CACHED;
+@@ -95,12 +108,7 @@
+         freeArray = false;
+     }
+     strPtr = 0;
+-    if (streams->getLength() > 0) {
+-        curStr = streams->get(strPtr);
+-        if (curStr.isStream()) {
+-            (void)curStr.streamRewind();
+-        }
+-    }
++    (void)openStream();
+ }
+ 
+ Lexer::~Lexer()
+@@ -113,6 +121,22 @@
+     }
+ }
+ 
++bool Lexer::openStream()
++{
++    for (; strPtr < streams->getLength(); ++strPtr) {
++        curStr = streams->get(strPtr);
++        if (!curStr.isStream()) {
++            return true;
++        }
++        if (!isPicture(curStr.getStream())) {
++            return curStr.streamRewind();
++        }
++        error(errSyntaxError, -1, "Skipped a picture where the content of a page is expected");
++        curStr = Object();
++    }
++    return true;
++}
++
+ int Lexer::getChar(bool comesFromLook)
+ {
+     int c;
+@@ -131,13 +155,8 @@
+             curStr.streamClose();
+             curStr = Object();
+             ++strPtr;
+-            if (strPtr < streams->getLength()) {
+-                curStr = streams->get(strPtr);
+-                if (curStr.isStream()) {
+-                    if (!curStr.streamRewind()) {
+-                        return EOF;
+-                    }
+-                }
++            if (!openStream()) {
++                return EOF;
+             }
+         }
+     }
+diff --git a/poppler/Lexer.h b/poppler/Lexer.h
+--- a/poppler/Lexer.h
++++ b/poppler/Lexer.h
+@@ -101,6 +101,7 @@
+ 
+ private:
+     int getChar(bool comesFromLook = false);
++    bool openStream(); // the one at strPtr, or the next that is no picture; false when it cannot be read
+     int lookChar();
+ 
+     Array *streams; // array of input streams
 diff --git a/poppler/Object.h b/poppler/Object.h
 index 382fc39..d986d0c 100644
 --- a/poppler/Object.h
@@ -293,6 +662,17 @@ index ad60c40..e081ddd 100644
  //------------------------------------------------------------------------
  // Stream (base class)
  //------------------------------------------------------------------------
+@@ -661,6 +663,10 @@
+ unsigned char *ImageStream::getLine()
+ {
+     if (unlikely(inputLine == nullptr || imgLine == nullptr)) {
++        return nullptr;
++    }
++
++    if (isInterrupted && isInterrupted()) {
+         return nullptr;
+     }
+ 
 diff --git a/poppler/Stream.h b/poppler/Stream.h
 index 267d2eb..2331819 100644
 --- a/poppler/Stream.h

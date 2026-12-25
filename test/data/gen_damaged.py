@@ -6,8 +6,14 @@ stale_form.pdf      one widget of a field kept an old value of its own
 cut_off.pdf         ends in the middle of an object: no table of objects, no trailer
 bad_stream.pdf      the content of the second page cannot be unpacked
 long_list.pdf       a page with a list of 10,001 annotations, none of which is one
+giant_picture.pdf   100 bytes that claim a picture of 30000 x 30000 pixels, once as content of the page and once drawn
+                    on it, there also with 60000 x 60000 pixels
+parts_picture.pdf   a JPEG 2000 picture whose table names one part of the only tile, with 200 parts in the file, and one
+                    that claims 60000 x 60000 pixels
+tiny_steps.pdf      a square repeated every thousandth of a point, 40 billion times on the page
 """
 import os
+import struct
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -100,6 +106,93 @@ save(
             PAGE % (CONTENT % 4 + b" /Annots [%s]" % (b"0 " * 10001)),
             PLAIN,
             HELVETICA,
+        ]
+    ),
+)
+
+
+def jbig2(side):
+    """A JBIG2 picture that says how large it is, and has next to no data for its pixels."""
+
+    def segment(number, kind, body):
+        return struct.pack(">IBBBI", number, kind, 0, 1, len(body)) + body
+
+    page = segment(0, 48, struct.pack(">IIIIBH", side, side, 0, 0, 0, 0))
+    adaptive = bytes([3, 0xFF, 0xFD, 0xFF, 2, 0xFE, 0xFE, 0xFE])
+    region = segment(1, 38, struct.pack(">IIIIBB", side, side, 0, 0, 0, 0) + adaptive + bytes(8))
+    data = page + region
+    head = b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 1" % (
+        side,
+        side,
+    )
+    return head + b" /Filter /JBIG2Decode /Length %d >>\nstream\n%s\nendstream" % (len(data), data)
+
+
+DRAWN = TEXT + b" q 50 0 0 50 20 20 cm /P1 Do Q q 50 0 0 50 90 20 cm /P2 Do Q"
+save(
+    "giant_picture.pdf",
+    pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>",
+            PAGE % b"/Contents [4 0 R 6 0 R 4 0 R] /Resources << /Font << /F1 5 0 R >> >>",
+            PLAIN,
+            HELVETICA,
+            jbig2(30000),
+            PAGE % b"/Contents 8 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /P1 6 0 R /P2 9 0 R >> >>",
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(DRAWN), DRAWN),
+            jbig2(60000),
+        ]
+    ),
+)
+
+
+def jpeg2000(side, parts):
+    """A gray JPEG 2000 picture of one empty tile, whose table of tile parts names the first part only."""
+
+    def segment(marker, body):
+        return struct.pack(">HH", marker, len(body) + 2) + body
+
+    data = (
+        b"\xff\x4f"
+        + segment(0xFF51, struct.pack(">HIIIIIIIIHBBB", 0, side, side, 0, 0, side, side, 0, 0, 1, 7, 1, 1))
+        + segment(0xFF52, bytes([0, 0, 0, 1, 0, 0, 4, 4, 0, 1]))
+        + segment(0xFF5C, bytes([0x40, 0x40]))
+        + segment(0xFF55, struct.pack(">BBBI", 0, 0x50, 0, 14))
+        + b"".join(segment(0xFF90, struct.pack(">HIBB", 0, 14, part, 0)) + b"\xff\x93" for part in range(parts))
+        + b"\xff\xd9"
+    )
+    head = b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray" % (side, side)
+    return head + b" /Filter /JPXDecode /Length %d >>\nstream\n%s\nendstream" % (len(data), data)
+
+
+save(
+    "parts_picture.pdf",
+    pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            PAGES,
+            PAGE % b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /P1 6 0 R /P2 7 0 R >> >>",
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(DRAWN), DRAWN),
+            HELVETICA,
+            jpeg2000(64, 200),
+            jpeg2000(60000, 1),
+        ]
+    ),
+)
+
+TILED = b"/Pattern cs /P1 scn 0 0 200 200 re f"
+save(
+    "tiny_steps.pdf",
+    pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            PAGES,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R"
+            b" /Resources << /Pattern << /P1 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(TILED), TILED),
+            b"<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 0.001 /YStep 0.001 /Resources << >>"
+            b" /Length 25 >>\nstream\n1 0 0 rg 0 0 10 10 re f  \nendstream",
         ]
     ),
 )
