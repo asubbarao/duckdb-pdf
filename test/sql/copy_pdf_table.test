@@ -55,13 +55,14 @@ WHERE starts_with(text, 'All orders') AND ends_with(text, 'page ' || page);
 ----
 8
 
-# Numbers end at the same right edge, text starts at the same left edge.
+# Numbers end at the same right edge, text starts at the same left edge. The edge is at 257.65, so rounding it to one
+# decimal gives two values where the last bits differ between machines.
 query II
-SELECT count(DISTINCT round(x1, 1)) FILTER (WHERE regexp_full_match(word, '-?\d+\.\d\d')) AS number_edges,
-       count(DISTINCT round(x0, 1)) FILTER (WHERE word = 'Customer') AS text_edges
-FROM read_pdf_words('__TEST_DIR__/orders.pdf');
+SELECT max(x1) FILTER (WHERE is_number) - min(x1) FILTER (WHERE is_number) < 0.01 AS one_number_edge,
+       max(x0) FILTER (WHERE word = 'Customer') - min(x0) FILTER (WHERE word = 'Customer') < 0.01 AS one_text_edge
+FROM (SELECT *, regexp_full_match(word, '-?\d+\.\d\d') AS is_number FROM read_pdf_words('__TEST_DIR__/orders.pdf'));
 ----
-1	1
+true	true
 
 # Landscape swaps the page sides, for both layouts.
 statement ok
