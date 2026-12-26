@@ -192,6 +192,12 @@ SELECT * FROM pdf_sign('__TEST_DIR__/signed_basic.pdf', '__TEST_DIR__/signed_bad
 ----
 Invalid Input Error: pdf_sign: the field 'Signature1' is signed already; choose another field_name
 
+# Nobody can say whether a signature is right that was never filled in: that is NULL, not false.
+query III
+SELECT field_name, covers_whole_file, verified FROM pdf_objects('test/data/certified_final.pdf', kind := 'signatures');
+----
+Author	false	NULL
+
 # A signature can forbid all changes, or lock a field.
 statement error
 SELECT * FROM pdf_sign('test/data/certified_final.pdf', '__TEST_DIR__/signed_bad.pdf',

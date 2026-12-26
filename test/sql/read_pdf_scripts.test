@@ -105,7 +105,7 @@ GROUP BY page ORDER BY page;
 
 # a font's name in Latin-1, and a font more than twice as high as its size
 query IIII
-SELECT font_name, font_size, round(y0), round(y1)
+SELECT font_name, font_size, round(y0, 1), round(y1, 1)
 FROM read_pdf_words('test/data/incomplete_fonts.pdf', auto_ocr := false) WHERE page = 3;
 ----
-Schön	10.0	63.0	76.0
+Schön	10.0	62.5	75.5

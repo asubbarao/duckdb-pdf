@@ -206,6 +206,13 @@ add_executable(pdf_output_permissions_test test/output_permissions_test.cpp)
 target_link_libraries(pdf_output_permissions_test duckdb_static)
 link_extension_libraries(pdf_output_permissions_test "")
 
+# Reads the streams of a redacted file, which no SQL function shows.
+add_executable(pdf_redact_contents_test test/redact_contents_test.cpp)
+target_link_libraries(pdf_redact_contents_test duckdb_static)
+link_extension_libraries(pdf_redact_contents_test "")
+find_package(ZLIB REQUIRED)
+target_link_libraries(pdf_redact_contents_test ZLIB::ZLIB)
+
 if(APPLE)
   find_library(PDF_CORESERVICES CoreServices REQUIRED)
   find_library(PDF_FOUNDATION Foundation REQUIRED)

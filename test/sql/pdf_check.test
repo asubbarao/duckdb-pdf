@@ -53,6 +53,21 @@ FROM pdf_check('test/data/form.pdf');
 ----
 true
 
+# Links may have an action, and buttons a look for each state. Only a field may not do things by itself.
+query IIII
+SELECT clause, page, object_id, detail FROM pdf_check('test/data/linked.pdf')
+WHERE clause IN ('6.3.3', '6.4.1') ORDER BY ALL;
+----
+6.3.3	2	41	/Widget without AP
+6.3.3	2	45	/Widget without AP
+6.3.3	4	42	/Widget without AP
+
+query II
+SELECT page, detail FROM pdf_check('test/data/redact_traces.pdf') WHERE clause = '6.4.1' ORDER BY ALL;
+----
+1	has AA
+NULL	has AA
+
 statement error
 SELECT * FROM pdf_check('test/data/pdf_check_2u.pdf', standard := 'pdfa-4');
 ----
