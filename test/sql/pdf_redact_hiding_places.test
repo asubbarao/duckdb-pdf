@@ -1,0 +1,73 @@
+# name: test/sql/pdf_redact_hiding_places.test
+# description: pdf_redact leaves nothing of a word in rarer places, and what stays keeps its place (test/data/gen_redact_hiding_places.py)
+# group: [sql]
+
+require pdf
+
+# test/redact_contents_test.cpp looks into the streams of the same files.
+query I
+SELECT len(regexp_extract_all(pdf_text('test/data/redact_hiding_places.pdf', {format: 'json'}), 'ZQ'));
+----
+48
+
+foreach method text image
+
+query IIII
+SELECT page, redacted, boxes_applied, method = '{method}' FROM pdf_redact('test/data/redact_hiding_places.pdf', '{TEST_DIR}/hiding_{method}.pdf',
+                [{page: 1, x: 139, y: 697, w: 48, h: 16}], method := '{method}');
+----
+1	true	1	true
+2	false	0	NULL
+
+query I
+SELECT regexp_extract_all(pdf_text('{TEST_DIR}/hiding_{method}.pdf', {format: 'json'}), '\w*ZQ\w*');
+----
+[]
+
+# The page without a box: the look of the check box, links to and from it, a note whose window is gone, and tags.
+query I
+SELECT string_agg(word, ' ' ORDER BY word)
+FROM read_pdf_words('{TEST_DIR}/hiding_{method}.pdf', auto_ocr := false) WHERE page = 2;
+----
+KEEPLOOK KEEPPAGE KEEPSHARED
+
+query III
+SELECT subtype, uri, contents FROM pdf_objects('{TEST_DIR}/hiding_{method}.pdf', kind := 'annotations') ORDER BY ALL;
+----
+Link	https://example.com/KEEPLINK	NULL
+Link	NULL	NULL
+Text	NULL	KEEPNOTE
+Widget	NULL	NULL
+
+query II
+SELECT field_name, value FROM pdf_objects('{TEST_DIR}/hiding_{method}.pdf', kind := 'form_fields');
+----
+KEEPBOX	Yes
+
+query II
+SELECT tag, alt FROM pdf_objects('{TEST_DIR}/hiding_{method}.pdf', kind := 'structure') WHERE page = 2;
+----
+P	KEEPALT
+
+query II
+SELECT contains(json, 'KEEPID'), contains(json, 'KEEPNS')
+FROM (SELECT pdf_text('{TEST_DIR}/hiding_{method}.pdf', {format: 'json'}) AS json);
+----
+true	true
+
+endloop
+
+# With text, the words around the removed one stay where they were, though they share its string or its line.
+query III
+SELECT before.word, abs(before.x0 - after.x0) < 0.01, abs(before.x1 - after.x1) < 0.01
+FROM read_pdf_words('test/data/redact_hiding_places.pdf', auto_ocr := false) AS before
+LEFT JOIN read_pdf_words('{TEST_DIR}/hiding_text.pdf', auto_ocr := false) AS after USING (page, word)
+WHERE page = 1 ORDER BY ALL;
+----
+FOUR	true	true
+KEEP	true	true
+KEEPONE	true	true
+KEEPSHARED	true	true
+KEEPTHREE	true	true
+KEEPTWO	true	true
+ZQTEXT	NULL	NULL

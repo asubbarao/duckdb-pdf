@@ -430,6 +430,7 @@ What is around the text can repeat it, so it goes as well:
 - A form field has one value. When it goes from one page, because a box touches it or the page becomes a picture, it
   goes from all. Answers to a removed comment go with it, and so do links on the page to the same address.
 - Tags stay, without the words that they repeat for a redacted page.
+- Comments that the program which made the file left in the contents of a redacted page.
 - Bookmarks, page labels, attachments, metadata, scripts, hidden fields and comments, layer names and encryption are
   always removed. Signatures become plain stamps.
 

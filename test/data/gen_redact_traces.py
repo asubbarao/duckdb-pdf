@@ -97,21 +97,22 @@ OBJECTS = {
 }
 
 
-def main() -> None:
+def write(objects: dict[int, str], path: Path) -> None:
     output = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"
     table = b""
-    for number in range(1, max(OBJECTS) + 1):
-        if number in OBJECTS:
+    for number in range(1, max(objects) + 1):
+        if number in objects:
             table += f"{len(output):010d} 00000 n \n".encode("ascii")
-            output += f"{number} 0 obj\n{OBJECTS[number]}\nendobj\n".encode("ascii")
+            output += f"{number} 0 obj\n{objects[number]}\nendobj\n".encode("ascii")
         else:
             table += b"0000000000 00000 f \n"
-    size = max(OBJECTS) + 1
+    size = max(objects) + 1
+    info = " /Info 56 0 R" if 56 in objects else ""
     xref = len(output)
     output += f"xref\n0 {size}\n0000000000 65535 f \n".encode("ascii") + table
-    output += f"trailer\n<< /Size {size} /Root 1 0 R /Info 56 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode("ascii")
-    OUT.write_bytes(output)
+    output += f"trailer\n<< /Size {size} /Root 1 0 R{info} >>\nstartxref\n{xref}\n%%EOF\n".encode("ascii")
+    path.write_bytes(output)
 
 
 if __name__ == "__main__":
-    main()
+    write(OBJECTS, OUT)

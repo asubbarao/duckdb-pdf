@@ -43,6 +43,11 @@ SELECT * FROM read_pdf('test/data/scanned.pdf', ocr := true, tessdata_dir := '/n
 ----
 could not load the Tesseract model
 
+statement error
+SELECT ocr_image(pdf_render('test/data/scanned.pdf', 1, {dpi: 100}), {tessdata_dir: '/nonexistent/tessdata'});
+----
+could not load the Tesseract model
+
 # ── parent vs nested tessdata_dir (DirWithModel) ───────────────────────────
 # Repo ships third_party/tessdata/eng.traineddata. Nested = that dir; parent =
 # third_party/ (resolver appends tessdata/). Portable — no brew/apt required.

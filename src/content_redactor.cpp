@@ -76,6 +76,9 @@ public:
 		if (token.getType() == QPDFTokenizer::tt_bad) {
 			throw std::runtime_error("the page's content is damaged");
 		}
+		if (token.getType() == QPDFTokenizer::tt_comment) {
+			return; // shown nowhere, and some programs repeat the text in them
+		}
 		operands.push_back(token);
 		if (token.getType() == QPDFTokenizer::tt_word) {
 			Operator(token.getValue());
@@ -83,8 +86,7 @@ public:
 		}
 	}
 	void handleEOF() override {
-		CopyOperator();
-		operands.clear();
+		operands.clear(); // without an operator they do nothing
 		while (!open_passages.empty()) {
 			ClosePassage();
 		}
@@ -201,6 +203,13 @@ private:
 				if (token.getType() == QPDFTokenizer::tt_name) {
 					used_names.insert(token.getValue());
 				}
+			}
+			// Of these, only the head of a picture has strings, for its colors. Viewers ignore others, but they stay.
+			if (name != "ID") {
+				operands.erase(
+				    std::remove_if(operands.begin(), operands.end(),
+				                   [](const Token &token) { return token.getType() == QPDFTokenizer::tt_string; }),
+				    operands.end());
 			}
 			CopyOperator();
 		}
