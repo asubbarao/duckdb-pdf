@@ -619,4 +619,103 @@ std::vector<Barcode> DetectVisionBarcodes(const unsigned char *data, size_t size
 	return barcodes;
 }
 
+namespace {
+
+NSDictionary *AskTool(const unsigned char *data, size_t size, NSDictionary *query) {
+	std::string error;
+	NSData *image = [NSData dataWithBytesNoCopy:const_cast<unsigned char *>(data) length:size freeWhenDone:NO];
+	NSDictionary *reply = AskVisionTool(image, query, error);
+	if (!reply) {
+		throw std::runtime_error(error);
+	}
+	return reply;
+}
+
+PixelBox BoxOf(NSArray<NSNumber *> *corners) {
+	PixelBox box;
+	if (corners.count == 4) {
+		box.x0 = corners[0].doubleValue;
+		box.y0 = corners[1].doubleValue;
+		box.x1 = corners[2].doubleValue;
+		box.y1 = corners[3].doubleValue;
+	}
+	return box;
+}
+
+std::vector<VisionDocument::Grid> GridsOf(NSArray<NSDictionary *> *found) {
+	std::vector<VisionDocument::Grid> grids;
+	for (NSDictionary *entry in found) {
+		VisionDocument::Grid grid;
+		for (NSArray<NSString *> *row in entry[@"rows"]) {
+			std::vector<std::string> cells;
+			for (NSString *cell in row) {
+				cells.push_back(FromNSString(cell));
+			}
+			grid.rows.push_back(std::move(cells));
+		}
+		grid.box = BoxOf(entry[@"box"]);
+		grids.push_back(std::move(grid));
+	}
+	return grids;
+}
+
+} // namespace
+
+std::vector<VisionObject> DetectVisionObjects(const unsigned char *data, size_t size, const std::string &kind) {
+	std::vector<VisionObject> objects;
+	NSDictionary *query = @{@"task" : @"objects", @"kind" : [NSString stringWithUTF8String:kind.c_str()]};
+	for (NSDictionary *entry in AskTool(data, size, query)[@"objects"]) {
+		VisionObject object;
+		object.has_label = entry[@"label"] != nil;
+		object.label = FromNSString(entry[@"label"]);
+		object.confidence = [entry[@"confidence"] doubleValue];
+		object.has_box = entry[@"box"] != nil;
+		object.box = BoxOf(entry[@"box"]);
+		objects.push_back(std::move(object));
+	}
+	return objects;
+}
+
+std::vector<float> VisionEmbedding(const unsigned char *data, size_t size) {
+	std::vector<float> embedding;
+	for (NSNumber *number in AskTool(data, size, @{@"task" : @"embedding"})[@"embedding"]) {
+		embedding.push_back(number.floatValue);
+	}
+	return embedding;
+}
+
+std::string StraightenVisionPage(const unsigned char *data, size_t size) {
+	NSData *picture = AskTool(data, size, @{@"task" : @"straighten"})[@"picture"];
+	return picture ? std::string(static_cast<const char *>(picture.bytes), picture.length) : std::string();
+}
+
+VisionDocument ReadVisionDocument(const unsigned char *data, size_t size, const std::string &language) {
+	NSMutableDictionary *query = [@{@"task" : @"document", @"tilt" : @(ImageTilt(data, size))} mutableCopy];
+	if (language != "auto") {
+		std::string error;
+		NSArray<NSString *> *languages = nil;
+		if (@available(macOS 10.15, *)) {
+			languages = VisionLanguages([[VNRecognizeTextRequest alloc] init], language, error);
+		}
+		if (!languages) {
+			throw std::runtime_error(error);
+		}
+		query[@"languages"] = languages;
+	}
+	NSDictionary *reply = AskTool(data, size, query);
+	VisionDocument document;
+	document.title = FromNSString(reply[@"title"]);
+	document.text = FromNSString(reply[@"text"]);
+	for (NSDictionary *entry in reply[@"paragraphs"]) {
+		document.paragraphs.push_back({FromNSString(entry[@"text"]), BoxOf(entry[@"box"])});
+	}
+	document.tables = GridsOf(reply[@"tables"]);
+	document.lists = GridsOf(reply[@"lists"]);
+	for (NSDictionary *entry in reply[@"data"]) {
+		document.data.push_back({FromNSString(entry[@"kind"]), FromNSString(entry[@"text"]),
+		                         FromNSString(entry[@"value"]), FromNSString(entry[@"unit"]), BoxOf(entry[@"box"])});
+	}
+	return document;
+}
+
 } // namespace pdf_ocr

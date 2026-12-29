@@ -189,6 +189,10 @@ PdfResult RenderSearchablePdf(const unsigned char *data, int width, int height, 
 // (decode → SetImage is tesseract/leptonica only).
 TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Options &opt);
 
+// Clockwise degrees that straighten the page in an encoded image, or 0 when it is straight,
+// does not decode, or no lines of text show which way it leans.
+double ImageTilt(const unsigned char *data, size_t size);
+
 // Bundled tessdata (eng from tessdata_fast): extract to a process temp dir.
 // Implemented in generated tessdata_embed.cpp. Empty string if language is not
 // bundled or extract failed. HasBundledTessdata is a pure catalog check.

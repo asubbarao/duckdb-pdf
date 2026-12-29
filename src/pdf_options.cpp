@@ -139,6 +139,8 @@ void ParseNamed(const TableFunctionBindInput &input, PdfOptions &o) {
 			o.force_tables = BooleanValue::Get(kv.second);
 		} else if (key == "password") {
 			o.password = StringValue::Get(kv.second);
+		} else if (key == "trust") {
+			o.trust = StringValue::Get(kv.second);
 		} else if (key == "first_page") {
 			o.first_page = IntegerValue::Get(kv.second);
 		} else if (key == "last_page") {

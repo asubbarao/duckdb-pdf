@@ -148,6 +148,8 @@ set(EXTENSION_SOURCES
     src/qpdf_inspect.cpp
     src/qpdf_page_writer.cpp
     src/qpdf_signatures.cpp
+    src/qpdf_changes.cpp
+    src/signature_details.cpp
     src/qpdf_stamp.cpp
     src/qpdf_text.cpp
     src/poppler_private_ops.cpp
@@ -188,6 +190,70 @@ if(APPLE)
   list(APPEND EXTENSION_SOURCES src/vision_ocr.mm src/vision_helper.mm)
   set_source_files_properties(src/vision_ocr.mm src/vision_helper.mm
                               PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+
+  # vision_tool.swift — a program of its own that vision_helper.mm starts, embedded
+  # as bytes. Reading a document needs the macOS 26 SDK. Where the selected Xcode is
+  # older, as on GitHub's macos-15 machines, another one that is installed builds it;
+  # it links to nothing of the extension, so the two need not agree.
+  file(GLOB VISION_XCODES /Applications/Xcode*.app/Contents/Developer)
+  list(SORT VISION_XCODES COMPARE NATURAL ORDER DESCENDING)
+  set(VISION_XCODE "")
+  set(VISION_SDK 0)
+  foreach(DEVELOPER_DIR "" ${VISION_XCODES})
+    if(VISION_SDK VERSION_GREATER_EQUAL 26)
+      break()
+    endif()
+    set(VISION_ENV -E env --unset=SDKROOT --unset=MACOSX_DEPLOYMENT_TARGET)
+    if(DEVELOPER_DIR)
+      list(APPEND VISION_ENV DEVELOPER_DIR=${DEVELOPER_DIR})
+    endif()
+    execute_process(
+      COMMAND ${CMAKE_COMMAND} ${VISION_ENV} xcrun --sdk macosx swiftc --version
+      RESULT_VARIABLE NO_SWIFT
+      OUTPUT_QUIET ERROR_QUIET)
+    execute_process(
+      COMMAND ${CMAKE_COMMAND} ${VISION_ENV} xcrun --sdk macosx
+              --show-sdk-version
+      OUTPUT_VARIABLE SDK
+      OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(NO_SWIFT EQUAL 0 AND SDK VERSION_GREATER VISION_SDK)
+      set(VISION_SDK ${SDK})
+      set(VISION_XCODE ${VISION_ENV})
+    endif()
+  endforeach()
+  message(STATUS "vision_tool.swift: macOS SDK ${VISION_SDK}")
+  set(VISION_TOOL_GEN ${CMAKE_CURRENT_BINARY_DIR}/vision_tool_embed.cpp)
+  set(VISION_TOOL_SCRIPT
+      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_vision_tool.py)
+  set(VISION_TOOL_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/vision_tool.swift)
+  if(VISION_XCODE)
+    set(VISION_TOOL ${CMAKE_CURRENT_BINARY_DIR}/duckdb_pdf_vision)
+    if(CMAKE_OSX_ARCHITECTURES)
+      list(GET CMAKE_OSX_ARCHITECTURES 0 VISION_ARCH)
+    else()
+      set(VISION_ARCH ${CMAKE_SYSTEM_PROCESSOR})
+    endif()
+    add_custom_command(
+      OUTPUT ${VISION_TOOL}
+      COMMAND
+        ${CMAKE_COMMAND} ${VISION_XCODE} xcrun --sdk macosx swiftc -O
+        -swift-version 5 -parse-as-library -target
+        ${VISION_ARCH}-apple-macos13.0 ${VISION_TOOL_SOURCE} -o ${VISION_TOOL}
+      DEPENDS ${VISION_TOOL_SOURCE}
+      COMMENT "Building the program that calls Apple Vision from Swift"
+      VERBATIM)
+  else()
+    set(VISION_TOOL -)
+  endif()
+  add_custom_command(
+    OUTPUT ${VISION_TOOL_GEN}
+    COMMAND ${Python3_EXECUTABLE} ${VISION_TOOL_SCRIPT} ${VISION_TOOL}
+            ${VISION_TOOL_GEN}
+    DEPENDS ${VISION_TOOL_SCRIPT} $<$<BOOL:${VISION_XCODE}>:${VISION_TOOL}>
+    COMMENT "Embedding that program into vision_tool_embed.cpp"
+    VERBATIM)
+  set_source_files_properties(${VISION_TOOL_GEN} PROPERTIES GENERATED TRUE)
+  list(APPEND EXTENSION_SOURCES ${VISION_TOOL_GEN})
 else()
   list(APPEND EXTENSION_SOURCES src/vision_ocr_stub.cpp)
 endif()
@@ -263,6 +329,8 @@ set_source_files_properties(
   src/qpdf_redact.cpp
   src/qpdf_redact_rest.cpp
   src/qpdf_signatures.cpp
+  src/qpdf_changes.cpp
+  src/signature_details.cpp
   src/qpdf_stamp.cpp
   src/qpdf_text.cpp
   src/content_redactor.cpp

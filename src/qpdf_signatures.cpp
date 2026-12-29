@@ -115,35 +115,20 @@ static bool CmsVerify(const std::string &message, const std::string &cms_der) {
 	return rc == 1;
 }
 
-// Best-effort CN from the CMS signer certificate (for signer_name fallback).
-static std::string CmsSignerCN(const std::string &cms_der) {
-	if (cms_der.empty()) {
-		return std::string();
-	}
-	const unsigned char *p = reinterpret_cast<const unsigned char *>(cms_der.data());
-	CMS_ContentInfo *cms = d2i_CMS_ContentInfo(nullptr, &p, static_cast<long>(cms_der.size()));
-	if (!cms) {
-		ERR_clear_error();
-		return std::string();
-	}
-	std::string cn;
-	STACK_OF(X509) *signers = CMS_get0_signers(cms);
-	if (signers && sk_X509_num(signers) > 0) {
-		cn = X509CommonName(sk_X509_value(signers, 0));
-	}
-	// CMS_get0_signers may be empty until verify; fall back to embedded certs.
-	if (cn.empty()) {
-		STACK_OF(X509) *certs = CMS_get1_certs(cms);
-		if (certs) {
-			if (sk_X509_num(certs) > 0) {
-				cn = X509CommonName(sk_X509_value(certs, 0));
-			}
-			sk_X509_pop_free(certs, X509_free);
+// What the signature that certifies the document allows, by its /DocMDP rule; empty for other signatures.
+static const char *const CERTIFICATIONS[] = {"no_changes", "form_filling", "comments"};
+static std::string CertificationOf(QPDFObjectHandle signature) {
+	auto references = signature.getKey("/Reference");
+	for (int i = 0; references.isArray() && i < references.getArrayNItems(); i++) {
+		auto reference = references.getArrayItem(i);
+		if (!reference.getKeyIfDict("/TransformMethod").isNameAndEquals("/DocMDP")) {
+			continue;
 		}
+		auto allowed = reference.getKeyIfDict("/TransformParams").getKeyIfDict("/P");
+		const auto level = allowed.isInteger() ? allowed.getIntValue() : 2; // the default of the standard
+		return level >= 1 && level <= 3 ? CERTIFICATIONS[level - 1] : std::string();
 	}
-	CMS_ContentInfo_free(cms);
-	ERR_clear_error();
-	return cn;
+	return std::string();
 }
 
 // Whether the bytes that the ranges leave out are the signature itself and nothing else. A wider gap could hold
@@ -158,7 +143,8 @@ static bool GapIsSignature(const std::string &file, const std::vector<int64_t> &
 	       gap.find_first_not_of("0123456789abcdefABCDEF \r\n\t", 1) == gap.size() - 1;
 }
 
-std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const std::string &password) {
+std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const std::string &password,
+                                          const std::string &trust) {
 	std::vector<SignatureInfo> sigs;
 
 	// The same bytes serve the ByteRange coverage check and the CMS message rebuild.
@@ -235,6 +221,8 @@ std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const st
 			if (!spans_ok) {
 				out.covers_whole_file = false;
 				message.clear();
+			} else {
+				out.signed_until = last_off + last_len;
 			}
 		}
 
@@ -265,10 +253,11 @@ std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const st
 		}
 		// else: no Contents → leave verified NULL (empty/incomplete sig dict).
 
-		if (out.signer_name.empty() && !cms_der.empty()) {
-			std::string cn = CmsSignerCN(cms_der);
-			if (!cn.empty()) {
-				out.signer_name = cn;
+		out.certification = CertificationOf(value);
+		if (!cms_der.empty()) {
+			out.details = ReadSignatureDetails(cms_der, trust);
+			if (out.signer_name.empty()) {
+				out.signer_name = out.details.signer_name;
 			}
 		}
 
@@ -368,10 +357,14 @@ public:
 	}
 
 	// The signature of `message`, without the message, in DER.
-	std::string Sign(const std::string &message) const {
-		// Binary: the bytes of a PDF are not text whose line ends may change.
-		const unsigned flags = CMS_DETACHED | CMS_BINARY | CMS_NOSMIMECAP;
+	std::string Sign(const std::string &message, const TimestampRequest &timestamp) const {
+		// Binary: the bytes of a PDF are not text whose line ends may change. CADES: the signature names its
+		// certificate, so that nobody can put another one with the same key in its place.
+		const unsigned flags = CMS_DETACHED | CMS_BINARY | CMS_NOSMIMECAP | CMS_CADES;
 		CmsPtr cms(CMS_sign(certificate.get(), key.get(), chain.get(), Reader(message).get(), flags));
+		if (cms && timestamp) {
+			AddTimestamp(cms.get(), timestamp);
+		}
 		const int length = cms ? i2d_CMS_ContentInfo(cms.get(), nullptr) : 0;
 		std::string der(static_cast<size_t>(std::max(length, 0)), '\0');
 		auto *end = reinterpret_cast<unsigned char *>(&der[0]);
@@ -584,10 +577,11 @@ static std::string WriteToMemory(QPDF &doc) {
 std::string SignDetached(const std::string &input, const std::string &output, const std::string &cert_path,
                          const std::string &key_path, const std::string &key_password, const std::string &reason,
                          const std::string &location, const std::string &signer_name, const std::string &wanted_field,
-                         const std::string &password) {
+                         const std::string &password, const std::string &certify, const TimestampRequest &timestamp) {
 	const Signer signer(cert_path, key_path, key_password);
 	// The size does not depend on what is signed, but some algorithms vary it by a few bytes.
-	const size_t capacity = signer.Sign("size").size() + 64;
+	// A time stamp holds the certificates of its authority, whose number is not known before.
+	const size_t capacity = signer.Sign("size", nullptr).size() + (timestamp ? 32768 : 64);
 
 	const auto original = ReadWholeFile(input);
 	QPDF doc;
@@ -598,6 +592,13 @@ std::string SignDetached(const std::string &input, const std::string &output, co
 	const auto field_name = ChooseField(form, wanted_field);
 	// A signature covers the bytes of the file, so they must stay.
 	const bool is_signed = !form.signatures.empty();
+	const auto certification = std::find(std::begin(CERTIFICATIONS), std::end(CERTIFICATIONS), certify);
+	if (!certify.empty() && certification == std::end(CERTIFICATIONS)) {
+		throw std::runtime_error("certify must be no_changes, form_filling or comments, not '" + certify + "'");
+	}
+	if (!certify.empty() && is_signed) {
+		throw std::runtime_error("only the first signature can certify a document, and this one is signed already");
+	}
 	if (is_signed) {
 		if (doc.isEncrypted()) {
 			throw std::runtime_error("a document that is both encrypted and signed cannot be signed again");
@@ -637,7 +638,16 @@ std::string SignDetached(const std::string &input, const std::string &output, co
 	set_text("/Name", signer_name);
 	set_text("/Reason", reason);
 	set_text("/Location", location);
-	field.replaceKey("/V", doc.makeIndirectObject(signature));
+	signature = doc.makeIndirectObject(signature);
+	if (!certify.empty()) {
+		signature.replaceKey("/Reference",
+		                     QPDFObjectHandle::parse("[<< /Type /SigRef /TransformMethod /DocMDP /TransformParams "
+		                                             "<< /Type /TransformParams /V /1.2 /P " +
+		                                             std::to_string(certification - std::begin(CERTIFICATIONS) + 1) +
+		                                             " >> >>]"));
+		doc.getRoot().replaceKey("/Perms", QPDFObjectHandle::newDictionary({{"/DocMDP", signature}}));
+	}
+	field.replaceKey("/V", signature);
 	doc.getRoot().getKey("/AcroForm").replaceKey("/SigFlags", QPDFObjectHandle::newInteger(3)); // exists, append only
 
 	std::vector<std::string> lines;
@@ -682,7 +692,7 @@ std::string SignDetached(const std::string &input, const std::string &output, co
 	offsets.resize(empty_range.size() - 1, ' ');
 	bytes.replace(range, empty_range.size(), offsets + "]");
 
-	const auto der = signer.Sign(bytes.substr(0, hole) + bytes.substr(after));
+	const auto der = signer.Sign(bytes.substr(0, hole) + bytes.substr(after), timestamp);
 	if (der.size() > capacity) {
 		throw std::runtime_error("the signature is larger than the space for it");
 	}

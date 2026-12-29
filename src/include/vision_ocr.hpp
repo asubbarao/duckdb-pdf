@@ -83,4 +83,61 @@ struct Barcode {
 std::vector<Barcode> DetectVisionBarcodes(const unsigned char *data, size_t size,
                                           const std::vector<std::string> &symbologies);
 
+//===--------------------------------------------------------------------===//
+// What else Vision sees in a picture. A program of its own does this work: see
+// vision_tool.swift and AskVisionTool in vision_helper.h.
+//
+// Boxes are pixels of the upright image, origin top-left. All of these throw
+// std::runtime_error when the BLOB does not decode or Vision fails, and on other
+// systems than macOS.
+//===--------------------------------------------------------------------===//
+struct PixelBox {
+	double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+};
+
+// `kind` is labels (what the picture shows, without boxes), faces, people, animals or
+// rectangles.
+struct VisionObject {
+	bool has_label = false;
+	std::string label;
+	double confidence = 0; // 0..100
+	bool has_box = false;
+	PixelBox box;
+};
+std::vector<VisionObject> DetectVisionObjects(const unsigned char *data, size_t size, const std::string &kind);
+
+// Numbers that lie close together for pictures that look alike.
+std::vector<float> VisionEmbedding(const unsigned char *data, size_t size);
+
+// The page in a photo, cut out and seen from straight above, as a PNG. Empty without one.
+std::string StraightenVisionPage(const unsigned char *data, size_t size);
+
+// A page with its structure (RecognizeDocumentsRequest, macOS 26).
+struct VisionDocument {
+	struct Paragraph {
+		std::string text;
+		PixelBox box;
+	};
+	struct Grid {
+		std::vector<std::vector<std::string>> rows;
+		PixelBox box;
+	};
+	struct Data {
+		std::string kind; // money, date, email, phone, address, link, ...
+		std::string text; // as printed ('' = NULL)
+		std::string value;
+		std::string unit; // the currency, for money ('' = NULL)
+		PixelBox box;
+	};
+	std::string title; // '' = NULL
+	std::string text;
+	std::vector<Paragraph> paragraphs;
+	std::vector<Grid> tables;
+	std::vector<Grid> lists; // rows of a marker and its item
+	std::vector<Data> data;
+};
+// `language` as in Options. A tilted page is read as if it were straight: Vision pairs the
+// cells of a table with those of the next row from a tilt of about one degree.
+VisionDocument ReadVisionDocument(const unsigned char *data, size_t size, const std::string &language);
+
 } // namespace pdf_ocr

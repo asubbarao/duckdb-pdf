@@ -1895,4 +1895,28 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 	return out;
 }
 
+double ImageTilt(const unsigned char *data, size_t size) {
+	Pix *picture = nullptr;
+	{
+		StderrSilence silence;
+		picture = pixReadMem(data, size);
+	}
+	Pix *grey = picture ? pixConvertTo8(picture, 0) : nullptr;
+	pixDestroy(&picture);
+	if (!grey || pixGetWidth(grey) < 16 || pixGetHeight(grey) < 16) {
+		pixDestroy(&grey);
+		return 0.0;
+	}
+	grey = EvenPaper(grey);
+	double tilt = FindTilt(grey);
+	if (tilt == 0.0) {
+		// The lines of a page that lies on its side run from top to bottom.
+		Pix *turned = pixRotateOrth(grey, 1);
+		tilt = turned ? FindTilt(turned) : 0.0;
+		pixDestroy(&turned);
+	}
+	pixDestroy(&grey);
+	return tilt;
+}
+
 } // namespace pdf_ocr

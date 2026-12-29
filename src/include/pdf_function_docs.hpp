@@ -49,8 +49,9 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
     {"pdf_objects", PdfFunctionForm::TABLE, "files",
      "List the objects of one kind in PDF files. kind is required: outline (bookmarks), structure (tags), "
      "destinations, fonts, form_fields, annotations (links and comments), attachments, images, signatures, "
-     "revisions or pages. Each kind has its own columns. verified, for signatures, says that the signed bytes "
-     "are unchanged, not that the certificate is trusted.",
+     "revisions, changes (what each revision added, changed or removed) or pages. Each kind has its own columns. "
+     "verified, for signatures, says that the signed bytes are unchanged; trust := 'roots.pem' also checks in "
+     "trusted that the certificate leads to one in that file.",
      "SELECT * FROM pdf_objects('document.pdf', kind := 'outline');"},
     {"pdf_text", PdfFunctionForm::SCALAR, "input,options",
      "Return a whole PDF, given as a path or a BLOB, as one VARCHAR. Options: format is text (default), "
@@ -106,7 +107,8 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "SELECT pdf_fill_form('form.pdf', 'filled.pdf', {notes: 'Call first', terms: true});"},
     {"pdf_rewrite", PdfFunctionForm::SCALAR, "input,output,options",
      "Write a changed copy of a PDF and return the output path. mode is required: compress (smaller, without "
-     "loss), repair (rebuild a damaged file), encrypt or decrypt. password opens an encrypted input; for "
+     "loss), repair (rebuild a damaged file), encrypt, decrypt or revision (the file as it was after the save with "
+     "that revision_index in pdf_objects kind revisions). password opens an encrypted input; for "
      "encrypt it is the new password, and owner_password a second one that lifts all restrictions. compress "
      "keeps the encryption of its input, repair drops it.",
      "SELECT pdf_rewrite('document.pdf', 'small.pdf', {mode: 'compress'});"},
@@ -127,7 +129,9 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "Sign a PDF with a certificate and a key, both PEM files, and write a new PDF. key_password opens the "
      "key; reason, location and signer_name are stored in the signature. An empty signature field called "
      "field_name is signed visibly; without one the signature is invisible. A PDF that is signed already keeps its "
-     "signatures valid: the new one is appended. pdf_objects kind signatures reads signatures.",
+     "signatures valid: the new one is appended. certify, for the first signature, says what may still change: "
+     "no_changes, form_filling or comments. timestamp_url names a time stamp authority (RFC 3161) that confirms "
+     "when the PDF was signed. pdf_objects kind signatures reads signatures.",
      "SELECT * FROM pdf_sign('document.pdf', 'signed.pdf', 'cert.pem', 'key.pem');"},
     {"write_pdf", PdfFunctionForm::SCALAR, "content,output_path",
      "Write text to a new PDF and return its path. Without output_path the PDF is a temporary file. Text "
@@ -157,6 +161,26 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "the box x0, y0, x1, y1 in pixels from the top left corner. Option: symbologies, such as 'EAN13,UPCE', "
      "restricts the search.",
      "SELECT unnest(image_barcodes(content), recursive := true) FROM read_blob('shelf.jpg');"},
+    {"image_document", PdfFunctionForm::SCALAR, "image_blob,options",
+     "Read the picture of a page with its structure through Apple Vision (macOS 26 or later). Returns a struct: "
+     "title, text, paragraphs, tables (cells is a list of rows), lists, and data: the amounts, dates, addresses, "
+     "phone numbers and links on the page with a value to compute with. Boxes are in pixels from the top left "
+     "corner. A tilted page is straightened first. Option: language (default eng; auto finds it).",
+     "SELECT image_document(pdf_render('document.pdf', 1, {dpi: 200})).tables;"},
+    {"image_objects", PdfFunctionForm::SCALAR, "image_blob,options",
+     "Find what a picture shows with Apple Vision (macOS only). Returns a list of structs: label, confidence (0 to "
+     "100) and the box x0, y0, x1, y1 in pixels from the top left corner. Option: kind is labels (default, words "
+     "for the whole picture, without boxes), faces, people, animals or rectangles.",
+     "SELECT unnest(image_objects(content, {kind: 'faces'}), recursive := true) FROM read_blob('photo.jpg');"},
+    {"image_embedding", PdfFunctionForm::SCALAR, "image_blob",
+     "Turn a picture into a list of numbers with Apple Vision (macOS only). Pictures that look alike have a small "
+     "list_distance, which finds copies and pages of the same form.",
+     "SELECT list_distance(image_embedding(pdf_render('document.pdf', 1)), image_embedding(pdf_render("
+     "'document.pdf', 2)));"},
+    {"image_straighten", PdfFunctionForm::SCALAR, "image_blob",
+     "Find the page in a photo with Apple Vision (macOS only), cut it out and show it from straight above. Returns "
+     "a PNG, or NULL when the picture shows no page.",
+     "SELECT ocr_image(image_straighten(content)) FROM read_blob('photo.jpg');"},
     {"pdf_ocr", PdfFunctionForm::TABLE, "input,output",
      "Read a scanned PDF through OCR and write a copy with a text layer that can be searched, one row per "
      "page. Pages that have text are left as they are; force := true reads them too, which can give their text "

@@ -10,6 +10,7 @@ namespace pdf_ocr {
 namespace {
 
 const char *const kUnavailable = "ocr backend 'vision': Apple Vision is only available on macOS";
+const char *const kNeedsMac = "this function uses Apple Vision, which is only available on macOS";
 
 } // namespace
 
@@ -46,6 +47,22 @@ TextResult RecognizeVisionImageBlob(const unsigned char *, size_t, const Options
 
 std::vector<Barcode> DetectVisionBarcodes(const unsigned char *, size_t, const std::vector<std::string> &) {
 	throw std::runtime_error("barcode detection uses Apple Vision, which is only available on macOS");
+}
+
+std::vector<VisionObject> DetectVisionObjects(const unsigned char *, size_t, const std::string &) {
+	throw std::runtime_error(kNeedsMac);
+}
+
+std::vector<float> VisionEmbedding(const unsigned char *, size_t) {
+	throw std::runtime_error(kNeedsMac);
+}
+
+std::string StraightenVisionPage(const unsigned char *, size_t) {
+	throw std::runtime_error(kNeedsMac);
+}
+
+VisionDocument ReadVisionDocument(const unsigned char *, size_t, const std::string &) {
+	throw std::runtime_error(kNeedsMac);
 }
 
 } // namespace pdf_ocr

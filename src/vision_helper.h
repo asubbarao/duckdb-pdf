@@ -28,4 +28,10 @@ bool VisionModelsMissing();
 // Returns nil and sets `error` when no helper could read it.
 NSArray<NSDictionary *> *RecognizeInVisionHelper(NSData *image, NSDictionary *request, std::string &error);
 
+// Asks the program of vision_tool.swift, which the extension carries with it, about an
+// encoded image. It runs until it has had nothing to do for a while, and is replaced when it
+// fails or hangs. Returns its reply, with a picture under `picture` when there is one, or nil
+// with `error` set.
+NSDictionary *AskVisionTool(NSData *image, NSDictionary *query, std::string &error);
+
 } // namespace pdf_ocr

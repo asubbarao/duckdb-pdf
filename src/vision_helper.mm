@@ -164,8 +164,21 @@ private:
 	int fd;
 };
 
+// The program of vision_tool.swift, embedded by scripts/embed_vision_tool.py; no bytes when it
+// could not be built.
+} // namespace
+} // namespace pdf_ocr
+extern const unsigned char PDF_VISION_TOOL[];
+extern const size_t PDF_VISION_TOOL_SIZE;
+namespace pdf_ocr {
+namespace {
+
+// A process that answers requests: the script above, or the embedded program.
 class Helper {
 public:
+	explicit Helper(bool is_tool = false) : is_tool(is_tool) {
+	}
+
 	// The reply to one request, or nil when the helper failed or took too long; it is
 	// gone then, and the next call starts another.
 	NSDictionary *Ask(NSData *request, NSData *image, int timeout_seconds) {
@@ -185,11 +198,45 @@ public:
 		if (!reply || reply[@"error"]) {
 			Stop();
 		}
+		RemoveProgram(); // it is loaded by now
 		return reply;
 	}
 
 private:
+	// Writes the embedded program to a folder of its own. Its name stays the same, since macOS
+	// keeps the models that Vision compiles by the name of the program.
+	bool WriteProgram() {
+		NSString *pattern = [NSTemporaryDirectory() stringByAppendingPathComponent:@"duckdb_pdf_XXXXXX"];
+		std::string made = pattern.fileSystemRepresentation;
+		if (!mkdtemp(&made[0])) {
+			return false;
+		}
+		folder = made;
+		const int file = open(Program().c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0700);
+		if (file < 0) {
+			return false;
+		}
+		const bool written = WriteAll(file, PDF_VISION_TOOL, PDF_VISION_TOOL_SIZE);
+		return close(file) == 0 && written;
+	}
+
+	std::string Program() const {
+		return folder + "/duckdb_pdf_vision";
+	}
+
+	void RemoveProgram() {
+		if (!folder.empty()) {
+			unlink(Program().c_str());
+			rmdir(folder.c_str());
+			folder.clear();
+		}
+	}
+
 	bool Start() {
+		if (is_tool && !WriteProgram()) {
+			RemoveProgram();
+			return false;
+		}
 		int in[2], out[2];
 		if (pipe(in) != 0) {
 			return false;
@@ -209,7 +256,10 @@ private:
 		// Its own group keeps Ctrl-C in a shell for the program that asked. No other
 		// descriptor is passed on.
 		posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP);
-		const char *arguments[] = {"/usr/bin/osascript", "-l", "JavaScript", "-e", SCRIPT, nullptr};
+		const std::string program = Program();
+		const char *script[] = {"/usr/bin/osascript", "-l", "JavaScript", "-e", SCRIPT, nullptr};
+		const char *tool[] = {program.c_str(), nullptr};
+		const char **arguments = is_tool ? tool : script;
 		const int failed = posix_spawn(&pid, arguments[0], &files, &attributes,
 		                               const_cast<char *const *>(arguments), environ);
 		posix_spawnattr_destroy(&attributes);
@@ -232,16 +282,33 @@ private:
 	}
 
 	NSDictionary *Exchange(NSData *request, NSData *image, Clock::time_point deadline) {
-		char length[LENGTH_DIGITS + 1] = {0};
-		if (!WriteMessage(to, request) || !WriteMessage(to, image) || !ReadAll(from, length, LENGTH_DIGITS, deadline)) {
+		if (!WriteMessage(to, request) || !WriteMessage(to, image)) {
 			return nil;
 		}
-		NSMutableData *reply = [NSMutableData dataWithLength:std::strtoul(length, nullptr, 10)];
-		if (!ReadAll(from, reply.mutableBytes, reply.length, deadline)) {
+		NSData *reply = ReadMessage(deadline);
+		NSData *picture = reply && is_tool ? ReadMessage(deadline) : nil;
+		if (!reply || (is_tool && !picture)) {
 			return nil;
 		}
 		id parsed = [NSJSONSerialization JSONObjectWithData:reply options:0 error:nil];
-		return [parsed isKindOfClass:[NSDictionary class]] ? parsed : nil;
+		if (![parsed isKindOfClass:[NSDictionary class]]) {
+			return nil;
+		}
+		if (picture.length == 0) {
+			return parsed;
+		}
+		NSMutableDictionary *with_picture = [parsed mutableCopy];
+		with_picture[@"picture"] = picture;
+		return with_picture;
+	}
+
+	NSData *ReadMessage(Clock::time_point deadline) {
+		char length[LENGTH_DIGITS + 1] = {0};
+		if (!ReadAll(from, length, LENGTH_DIGITS, deadline)) {
+			return nil;
+		}
+		NSMutableData *message = [NSMutableData dataWithLength:std::strtoul(length, nullptr, 10)];
+		return ReadAll(from, message.mutableBytes, message.length, deadline) ? message : nil;
 	}
 
 	void Stop() {
@@ -255,8 +322,11 @@ private:
 			close(from);
 		}
 		pid = to = from = -1;
+		RemoveProgram();
 	}
 
+	const bool is_tool;
+	std::string folder; // where the program is until the first reply
 	pid_t pid = -1;
 	int to = -1;
 	int from = -1;
@@ -298,6 +368,35 @@ NSArray<NSDictionary *> *RecognizeInVisionHelper(NSData *image, NSDictionary *re
 		}
 		NSString *reason = reply[@"error"];
 		if ([reason isKindOfClass:[NSString class]]) {
+			error = reason.UTF8String;
+		}
+	}
+	return nil;
+}
+
+NSDictionary *AskVisionTool(NSData *image, NSDictionary *query, std::string &error) {
+	static std::mutex lock;
+	static Helper &tool = *new Helper(true);
+	if (PDF_VISION_TOOL_SIZE == 0) {
+		error = "this build of the extension was made without a Swift compiler, which this function needs";
+		return nil;
+	}
+	NSData *request = [NSJSONSerialization dataWithJSONObject:query options:0 error:nil];
+	std::lock_guard<std::mutex> guard(lock);
+	error = "Vision did not answer";
+	for (int attempt = 1; request && attempt <= ATTEMPTS; attempt++) {
+		NSDictionary *reply = tool.Ask(request, image, attempt * FIRST_TIMEOUT_SECONDS);
+		NSString *refused = reply[@"refused"]; // another try would not change that
+		if (refused) {
+			error = refused.UTF8String;
+			return nil;
+		}
+		if (reply && !reply[@"error"]) {
+			error.clear();
+			return reply;
+		}
+		NSString *reason = reply[@"error"];
+		if (reason) {
 			error = reason.UTF8String;
 		}
 	}
