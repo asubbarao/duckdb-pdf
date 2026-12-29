@@ -214,7 +214,9 @@ struct PdfSignBindData : public TableFunctionData {
 
 // Posts a request to a time stamp authority through DuckDB's HTTP client. Plain http works everywhere, and is what
 // most authorities use, since the reply is signed; https needs the httpfs extension.
-static string AskTimestampAuthority(ClientContext &context, const string &url, const string &request) {
+static string AskTimestampAuthority(ClientContext &context, const string &address, const string &request) {
+	// Authorities are often given as a host alone, which DuckDB's client refuses.
+	const string url = address.find('/', address.find("://") + 3) == string::npos ? address + "/" : address;
 	auto &db = DatabaseInstance::GetDatabase(context);
 	auto &http = HTTPUtil::Get(db);
 	auto params = http.InitializeParameters(context, url);
