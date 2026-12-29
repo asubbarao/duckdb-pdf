@@ -39,7 +39,7 @@ SELECT pdf_rewrite('test/data/altered_form.pdf', '__TEST_DIR__/as_signed.pdf', {
 true
 
 query II
-SELECT name, value FROM pdf_objects('__TEST_DIR__/as_signed.pdf', kind := 'form_fields') WHERE name = 'amount';
+SELECT field_name, value FROM pdf_objects('__TEST_DIR__/as_signed.pdf', kind := 'form_fields') WHERE field_name = 'amount';
 ----
 amount	1,000.00
 

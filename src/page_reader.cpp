@@ -3,6 +3,7 @@
 // MUST NOT include duckdb.hpp, for the reason given in poppler_private_ops.cpp.
 
 #include "page_reader.hpp"
+#include "poppler_compat.hpp"
 #include "cjk_cmaps.hpp"
 #include "embedded_font.hpp"
 #include "glyph_names.hpp"
@@ -47,14 +48,8 @@ std::optional<GooString> OptionalPassword(const std::string &password) {
 	return password.empty() ? std::optional<GooString>() : std::optional<GooString>(GooString(password));
 }
 
-// Object takes a raw Stream pointer up to Poppler 25 and a unique_ptr after it.
-template <class OBJECT = Object>
-OBJECT StreamObject(std::unique_ptr<MemStream> stream) {
-	if constexpr (std::is_constructible_v<OBJECT, std::unique_ptr<Stream>>) {
-		return OBJECT(std::unique_ptr<Stream>(std::move(stream)));
-	} else {
-		return OBJECT(static_cast<Stream *>(stream.release()));
-	}
+Object StreamObject(std::unique_ptr<MemStream> stream) {
+	return Holding(std::unique_ptr<Stream>(std::move(stream)));
 }
 
 // getText returns an owned GooString pointer up to Poppler 25 and a unique_ptr to a
@@ -626,8 +621,7 @@ struct PageReader::State {
 	int rules_page = -1;
 
 	State(const std::string &bytes, const std::string &password)
-	    : doc(new MemStream(bytes.data(), 0, static_cast<Goffset>(bytes.size()), Object::null()),
-	          OptionalPassword(password), OptionalPassword(password)) {
+	    : doc(DocumentStream<PDFDoc>(bytes), OptionalPassword(password), OptionalPassword(password)) {
 	}
 
 	// Replace the stream object `holder[key]` refers to by its decompressed bytes, in
@@ -652,7 +646,7 @@ struct PageReader::State {
 
 	Object TextStream(const std::string &text) {
 		return StreamObject(std::make_unique<MemStream>(text.data(), 0, static_cast<Goffset>(text.size()),
-		                                                Object(new Dict(doc.getXRef()))));
+		                                                Holding(std::make_unique<Dict>(doc.getXRef()))));
 	}
 
 	// A font may name its encoding, or number its glyphs as one of Adobe's collections does, and
@@ -669,7 +663,7 @@ struct PageReader::State {
 		if (system.isDict()) {
 			Object registry = system.dictLookup("Registry"), ordering = system.dictLookup("Ordering");
 			if (registry.isString() && ordering.isString()) {
-				collection = registry.getString()->toStr() + "-" + ordering.getString()->toStr();
+				collection = TextOf(registry.getString()) + "-" + TextOf(ordering.getString());
 			}
 		}
 		const FontCMaps cmaps = FindFontCMaps(collection, encoding.getName());
@@ -781,24 +775,24 @@ struct PageReader::State {
 			return false;
 		}
 		// Letters and digits are half as wide as the characters.
-		Object widths(new Array(xref));
+		Object widths = Holding(std::make_unique<Array>(xref));
 		for (const int number : {1, 95, 500, 814, 939, 500}) {
-			widths.arrayAdd(Object(number));
+			widths.getArray()->add(Object(number));
 		}
-		Object descendant(new Dict(xref));
-		descendant.dictAdd("Type", Object(objName, "Font"));
-		descendant.dictAdd("Subtype", Object(objName, "CIDFontType2"));
+		Object descendant = Holding(std::make_unique<Dict>(xref));
+		descendant.dictAdd("Type", NameObject("Font"));
+		descendant.dictAdd("Subtype", NameObject("CIDFontType2"));
 		descendant.dictAdd("BaseFont", name.copy());
 		descendant.dictAdd("DW", Object(1000));
 		descendant.dictAdd("W", std::move(widths));
 		if (descriptor.isDict()) {
 			descendant.dictAdd("FontDescriptor", std::move(descriptor));
 		}
-		Object descendants(new Array(xref));
-		descendants.arrayAdd(std::move(descendant));
-		Object composite(new Dict(xref));
-		composite.dictAdd("Type", Object(objName, "Font"));
-		composite.dictAdd("Subtype", Object(objName, "Type0"));
+		Object descendants = Holding(std::make_unique<Array>(xref));
+		descendants.getArray()->add(std::move(descendant));
+		Object composite = Holding(std::make_unique<Dict>(xref));
+		composite.dictAdd("Type", NameObject("Font"));
+		composite.dictAdd("Subtype", NameObject("Type0"));
 		composite.dictAdd("BaseFont", std::move(name));
 		composite.dictAdd("Encoding", TextStream(*cmaps.encoding));
 		composite.dictAdd("ToUnicode", TextStream(*cmaps.to_unicode));
@@ -840,18 +834,18 @@ struct PageReader::State {
 		Object fonts = resources->lookup("Font");
 		bool changed = false;
 		for (int i = 0; fonts.isDict() && i < fonts.dictGetLength(); i++) {
-			const Object &reference = fonts.dictGetValNF(i);
+			const Object &reference = fonts.getDict()->getValNF(i);
 			if (reference.isRef() && !visited.insert(reference.getRefNum()).second) {
 				continue;
 			}
-			Object font = fonts.dictGetVal(i);
+			Object font = fonts.getDict()->getVal(i);
 			if (font.isDict()) {
 				KeepFont(font);
 				if (font.dictLookup("Subtype").isName("Type0") ? CompleteComposite(font) : CompleteGBKFont(font)) {
 					if (reference.isRef()) {
 						doc.getXRef()->setModifiedObject(&font, reference.getRef());
 					} else {
-						fonts.dictSet(fonts.dictGetKey(i), std::move(font));
+						fonts.dictSet(fonts.getDict()->getKey(i), std::move(font));
 						changed = true;
 					}
 				}
@@ -863,11 +857,11 @@ struct PageReader::State {
 		}
 		Object forms = resources->lookup("XObject");
 		for (int i = 0; forms.isDict() && i < forms.dictGetLength(); i++) {
-			const Object &reference = forms.dictGetValNF(i);
+			const Object &reference = forms.getDict()->getValNF(i);
 			if (!reference.isRef() || !visited.insert(reference.getRefNum()).second) {
 				continue;
 			}
-			Object form = forms.dictGetVal(i);
+			Object form = forms.getDict()->getVal(i);
 			if (form.isStream() && form.streamGetDict()->lookup("Subtype").isName("Form")) {
 				Object nested = form.streamGetDict()->lookup("Resources");
 				KeepFonts(nested.isDict() ? nested.getDict() : nullptr, depth + 1);
