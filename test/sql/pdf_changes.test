@@ -1,0 +1,93 @@
+# name: test/sql/pdf_changes.test
+# description: pdf_objects kind changes, and pdf_rewrite mode revision
+# group: [sql]
+
+require pdf
+
+statement ok
+PRAGMA enable_verification
+
+# altered_form.pdf (gen_altered_form.py) is a signed claim form that somebody changed and saved again.
+query IIIIIII
+SELECT revision_index, change, kind, page, name, old_value, new_value
+FROM pdf_objects('test/data/altered_form.pdf', kind := 'changes')
+ORDER BY change, kind, name;
+----
+1	added	comment	1	Text	NULL	Approved
+1	changed	form field	1	amount	1,000.00	9,000.00
+1	changed	page	1	NULL	NULL	NULL
+1	changed	property	NULL	Author	A. Adjuster	Someone Else
+1	removed	comment	1	Text	Receipts attached	NULL
+
+# All of it after the signature.
+query II
+SELECT count(*), bool_and(after_signature) FROM pdf_objects('test/data/altered_form.pdf', kind := 'changes');
+----
+5	true
+
+# A file that was saved once has no changes.
+query I
+SELECT count(*) FROM pdf_objects('test/data/hello.pdf', kind := 'changes');
+----
+0
+
+# The form as it was signed.
+query I
+SELECT pdf_rewrite('test/data/altered_form.pdf', '__TEST_DIR__/as_signed.pdf', {mode: 'revision', revision: 0})
+       LIKE '%as_signed.pdf';
+----
+true
+
+query II
+SELECT field_name, value FROM pdf_objects('__TEST_DIR__/as_signed.pdf', kind := 'form_fields') WHERE field_name = 'amount';
+----
+amount	1,000.00
+
+query I
+SELECT count(*) FROM pdf_objects('__TEST_DIR__/as_signed.pdf', kind := 'revisions');
+----
+1
+
+statement error
+SELECT pdf_rewrite('test/data/altered_form.pdf', '__TEST_DIR__/none.pdf', {mode: 'revision', revision: 2});
+----
+has 2 revisions, counted from 0, and none with number 2
+
+statement error
+SELECT pdf_rewrite('test/data/altered_form.pdf', '__TEST_DIR__/none.pdf', {mode: 'revision'});
+----
+mode 'revision' requires revision
+
+statement error
+SELECT pdf_rewrite('test/data/altered_form.pdf', '__TEST_DIR__/none.pdf', {mode: 'compress', revision: 0});
+----
+inapplicable option 'revision'
+
+# A second signature is a change after the first, and taking it back gives the first file, byte for byte.
+statement ok
+SELECT * FROM pdf_sign('test/data/hello.pdf', '__TEST_DIR__/once.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+
+statement ok
+SELECT * FROM pdf_sign('__TEST_DIR__/once.pdf', '__TEST_DIR__/twice.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem',
+                       reason := 'Second look');
+
+query IIII
+SELECT change, kind, name, new_value FROM pdf_objects('__TEST_DIR__/twice.pdf', kind := 'changes')
+WHERE kind IN ('signature', 'form field') ORDER BY kind;
+----
+added	form field	Signature2	(signed)
+added	signature	NULL	Second look
+
+query II
+SELECT field_name, revision_index FROM pdf_objects('__TEST_DIR__/twice.pdf', kind := 'signatures') ORDER BY ALL;
+----
+Signature1	0
+Signature2	1
+
+statement ok
+SELECT pdf_rewrite('__TEST_DIR__/twice.pdf', '__TEST_DIR__/back.pdf', {mode: 'revision', revision: 0});
+
+query I
+SELECT count(DISTINCT md5(content)) FROM read_blob(['__TEST_DIR__/once.pdf', '__TEST_DIR__/back.pdf']);
+----
+1

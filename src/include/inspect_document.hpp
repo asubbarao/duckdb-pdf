@@ -36,6 +36,9 @@ std::vector<ROW> ReadQpdfRows(ClientContext &context, const string &path, const 
 	}
 }
 
+// Where each revision of the file ends, oldest first: see inspect_revisions.cpp. Empty when nothing marks one.
+std::vector<int64_t> RevisionEnds(const string &bytes);
+
 template <class ROW>
 struct PdfFileRows : public GlobalTableFunctionState {
 	std::vector<ROW> rows;
@@ -66,17 +69,21 @@ void PdfRowsScan(ClientContext &, TableFunctionInput &data, DataChunk &output) {
 }
 
 // A reader that READs all rows of a file at once and WRITEs them one by one. Every one
-// takes password and ignore_errors; `integers` names further options.
+// takes password and ignore_errors; `integers` and `texts` name further options.
 template <class ROW, std::vector<ROW> (*READ)(ClientContext &, const string &path, const PdfOptions &),
           void (*WRITE)(DataChunk &, idx_t, const string &path, const ROW &)>
 TableFunction PdfRowsReader(const char *name, table_function_bind_t bind,
-                            std::initializer_list<const char *> integers = {}) {
+                            std::initializer_list<const char *> integers = {},
+                            std::initializer_list<const char *> texts = {}) {
 	TableFunction reader(Identifier(name), {LogicalType::VARCHAR}, PdfRowsScan<ROW, WRITE>, bind,
 	                     PdfRowsInit<ROW, READ>);
 	AddNamedParameter(reader, "password", LogicalType::VARCHAR);
 	AddNamedParameter(reader, "ignore_errors", LogicalType::BOOLEAN);
 	for (auto option : integers) {
 		AddNamedParameter(reader, option, LogicalType::INTEGER);
+	}
+	for (auto option : texts) {
+		AddNamedParameter(reader, option, LogicalType::VARCHAR);
 	}
 	return NativePdfReader<PdfInspectBindData>(std::move(reader));
 }

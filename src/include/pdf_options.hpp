@@ -36,6 +36,7 @@ struct PdfOptions {
 	bool parse_tables = false;
 	bool force_tables = false;
 	string password;
+	string trust; // a file of trusted certificates, for signatures
 	int32_t first_page = 1;
 	int32_t last_page = -1; // -1 => through end
 	// OCR backend: "tesseract" (linked default) or "external" (plugin C ABI or

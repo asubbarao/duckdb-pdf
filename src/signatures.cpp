@@ -4,6 +4,12 @@
 #include "pdf_output.hpp"
 #include "registry.hpp"
 
+#include "duckdb/common/http_util.hpp"
+#include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_helper.hpp"
+
+#include <algorithm>
+
 namespace duckdb {
 namespace pdf {
 
@@ -80,15 +86,76 @@ static Value PdfParseDateOrNull(const string &raw) {
 static unique_ptr<FunctionData> PdfSignaturesBind(ClientContext &context, TableFunctionBindInput &input,
                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
 	// `file` is included for glob parity with the other kinds of pdf_objects.
-	return_types = {LogicalType::VARCHAR,   LogicalType::VARCHAR, LogicalType::VARCHAR,
-	                LogicalType::TIMESTAMP, LogicalType::VARCHAR, LogicalType::VARCHAR,
-	                LogicalType::VARCHAR,   LogicalType::BOOLEAN, LogicalType::BOOLEAN};
-	names = {"file",   "field_name", "subfilter",         "signing_time", "signer_name",
-	         "reason", "location",   "covers_whole_file", "verified"};
-	return PdfInspectBindCommon(context, input);
+	const vector<std::pair<const char *, LogicalType>> columns = {{"file", LogicalType::VARCHAR},
+	                                                              {"field_name", LogicalType::VARCHAR},
+	                                                              {"subfilter", LogicalType::VARCHAR},
+	                                                              {"signing_time", LogicalType::TIMESTAMP},
+	                                                              {"signer_name", LogicalType::VARCHAR},
+	                                                              {"reason", LogicalType::VARCHAR},
+	                                                              {"location", LogicalType::VARCHAR},
+	                                                              {"covers_whole_file", LogicalType::BOOLEAN},
+	                                                              {"verified", LogicalType::BOOLEAN},
+	                                                              {"revision_index", LogicalType::INTEGER},
+	                                                              {"certification", LogicalType::VARCHAR},
+	                                                              {"certificate_name", LogicalType::VARCHAR},
+	                                                              {"issuer", LogicalType::VARCHAR},
+	                                                              {"serial_number", LogicalType::VARCHAR},
+	                                                              {"certificate_sha256", LogicalType::VARCHAR},
+	                                                              {"valid_from", LogicalType::TIMESTAMP},
+	                                                              {"valid_until", LogicalType::TIMESTAMP},
+	                                                              {"digest_algorithm", LogicalType::VARCHAR},
+	                                                              {"timestamp_time", LogicalType::TIMESTAMP},
+	                                                              {"timestamp_authority", LogicalType::VARCHAR},
+	                                                              {"timestamp_verified", LogicalType::BOOLEAN},
+	                                                              {"trusted", LogicalType::BOOLEAN},
+	                                                              {"trust_problem", LogicalType::VARCHAR}};
+	for (auto &column : columns) {
+		names.push_back(column.first);
+		return_types.push_back(column.second);
+	}
+	auto bind = PdfInspectBindCommon(context, input);
+	auto &trust = bind->Cast<PdfInspectBindData>().opt.trust;
+	if (!trust.empty()) {
+		PdfCheckAccess(context, trust);
+	}
+	return bind;
 }
 
-static void WriteSignature(DataChunk &output, idx_t i, const string &path, const pdf_qpdf::SignatureInfo &row) {
+// A signature and the revision that it was made in, or -1 when no revision ends where it does.
+struct SignatureRow {
+	pdf_qpdf::SignatureInfo signature;
+	int32_t revision_index = -1;
+};
+
+static std::vector<SignatureRow> ReadSignatureRows(ClientContext &context, const string &path, const PdfOptions &opt) {
+	FileBytes storage, trust_storage;
+	const auto &bytes = BorrowAllBytes(context, path, storage);
+	const string trust = opt.trust.empty() ? string() : BorrowAllBytes(context, opt.trust, trust_storage);
+	std::vector<SignatureRow> rows;
+	try {
+		if (!opt.trust.empty()) {
+			pdf_qpdf::CheckTrustedCertificates(trust);
+		}
+		const auto ends = RevisionEnds(bytes);
+		for (auto &signature : pdf_qpdf::ReadSignatures(bytes, opt.password, trust)) {
+			SignatureRow row;
+			const auto end = std::find(ends.begin(), ends.end(), signature.signed_until);
+			row.revision_index = end == ends.end() ? -1 : static_cast<int32_t>(end - ends.begin());
+			row.signature = std::move(signature);
+			rows.push_back(std::move(row));
+		}
+	} catch (const std::exception &e) {
+		ThrowPdfError(opt.function, path, e);
+	}
+	return rows;
+}
+
+static Value TimeOrNull(bool known, int64_t seconds) {
+	return known ? Value::TIMESTAMP(Timestamp::FromEpochSeconds(seconds)) : Value(LogicalType::TIMESTAMP);
+}
+
+static void WriteSignature(DataChunk &output, idx_t i, const string &path, const SignatureRow &found) {
+	auto &row = found.signature;
 	OutString(output.data[0], i, path);
 	OutString(output.data[1], i, row.field_name);
 	OutStringOrNull(output.data[2], i, row.subfilter);
@@ -99,6 +166,26 @@ static void WriteSignature(DataChunk &output, idx_t i, const string &path, const
 	OutBool(output.data[7], i, row.covers_whole_file);
 	// verified is NULL when the signature dict carried no usable /Contents.
 	output.SetValue(8, i, row.has_verified ? Value::BOOLEAN(row.verified) : Value(LogicalType::BOOLEAN));
+	if (found.revision_index >= 0) {
+		OutInt32(output.data[9], i, found.revision_index);
+	} else {
+		OutInt32Null(output.data[9], i);
+	}
+	auto &details = row.details;
+	OutStringOrNull(output.data[10], i, row.certification);
+	OutStringOrNull(output.data[11], i, details.signer_name);
+	OutStringOrNull(output.data[12], i, details.issuer);
+	OutStringOrNull(output.data[13], i, details.serial_number);
+	OutStringOrNull(output.data[14], i, details.certificate_sha256);
+	output.SetValue(15, i, TimeOrNull(details.has_validity, details.valid_from));
+	output.SetValue(16, i, TimeOrNull(details.has_validity, details.valid_until));
+	OutStringOrNull(output.data[17], i, details.digest_algorithm);
+	output.SetValue(18, i, TimeOrNull(details.has_timestamp, details.timestamp_time));
+	OutStringOrNull(output.data[19], i, details.timestamp_authority);
+	output.SetValue(20, i,
+	                details.has_timestamp ? Value::BOOLEAN(details.timestamp_verified) : Value(LogicalType::BOOLEAN));
+	output.SetValue(21, i, details.checked_trust ? Value::BOOLEAN(details.trusted) : Value(LogicalType::BOOLEAN));
+	OutStringOrNull(output.data[22], i, details.trust_problem);
 }
 
 // pdf_sign(input, output, cert_path, key_path) -> one row {output, field_name}.
@@ -122,7 +209,35 @@ struct PdfSignBindData : public TableFunctionData {
 	string signer_name;
 	string field_name; // empty for the first free one
 	string password;
+	string certify;
+	string timestamp_url;
 };
+
+// Posts a request to a time stamp authority through DuckDB's HTTP client, which httpfs provides. Most authorities use
+// plain http, since the reply is signed.
+static string AskTimestampAuthority(ClientContext &context, const string &address, const string &request) {
+	// Authorities are often given as a host alone, which DuckDB's client refuses.
+	const string url = address.find('/', address.find("://") + 3) == string::npos ? address + "/" : address;
+	ExtensionHelper::TryAutoLoadExtension(context, "httpfs");
+	auto &db = DatabaseInstance::GetDatabase(context);
+	auto &http = HTTPUtil::Get(db);
+	auto params = http.InitializeParameters(context, url);
+	HTTPHeaders headers(db);
+	headers.Insert("Content-Type", "application/timestamp-query");
+	PostRequestInfo post(url, headers, *params, const_data_ptr_cast(request.data()), request.size());
+	post.try_request = true;
+	unique_ptr<HTTPResponse> response;
+	try {
+		response = http.Request(post);
+	} catch (const NotImplementedException &) {
+		throw InvalidInputException("timestamp_url needs the httpfs extension: INSTALL httpfs; LOAD httpfs;");
+	}
+	if (!response || !response->Success()) {
+		throw IOException("could not get a time stamp from '%s': %s", url,
+		                  response ? response->GetError() : string("no response"));
+	}
+	return post.buffer_out.empty() ? response->body : post.buffer_out;
+}
 
 static unique_ptr<FunctionData> PdfSignBind(ClientContext &context, TableFunctionBindInput &input,
                                             vector<LogicalType> &return_types, vector<Identifier> &names) {
@@ -149,7 +264,23 @@ static unique_ptr<FunctionData> PdfSignBind(ClientContext &context, TableFunctio
 			result->field_name = StringValue::Get(kv.second);
 		} else if (key == "password") {
 			result->password = StringValue::Get(kv.second);
+		} else if (key == "certify") {
+			result->certify = StringUtil::Lower(StringValue::Get(kv.second));
+		} else if (key == "timestamp_url") {
+			result->timestamp_url = StringValue::Get(kv.second);
 		}
+	}
+	if (!result->certify.empty() && result->certify != "no_changes" && result->certify != "form_filling" &&
+	    result->certify != "comments") {
+		throw BinderException("pdf_sign: certify must be 'no_changes', 'form_filling' or 'comments', not '%s'",
+		                      result->certify);
+	}
+	if (!result->timestamp_url.empty()) {
+		if (!StringUtil::StartsWith(result->timestamp_url, "http://") &&
+		    !StringUtil::StartsWith(result->timestamp_url, "https://")) {
+			throw BinderException("pdf_sign: timestamp_url must start with http:// or https://");
+		}
+		PdfCheckAccess(context, result->timestamp_url);
 	}
 	return_types = {LogicalType::VARCHAR, LogicalType::VARCHAR};
 	names = {"output", "field_name"};
@@ -174,9 +305,15 @@ static void PdfSignScan(ClientContext &context, TableFunctionInput &data_p, Data
 		string field_name;
 		try {
 			AtomicPdfOutput staged(bind.output);
-			field_name =
-			    pdf_qpdf::SignDetached(bind.input, staged.TempPath(), bind.cert_path, bind.key_path, bind.key_password,
-			                           bind.reason, bind.location, bind.signer_name, bind.field_name, bind.password);
+			pdf_qpdf::TimestampRequest timestamp;
+			if (!bind.timestamp_url.empty()) {
+				timestamp = [&](const std::string &request) {
+					return AskTimestampAuthority(context, bind.timestamp_url, request);
+				};
+			}
+			field_name = pdf_qpdf::SignDetached(bind.input, staged.TempPath(), bind.cert_path, bind.key_path,
+			                                    bind.key_password, bind.reason, bind.location, bind.signer_name,
+			                                    bind.field_name, bind.password, bind.certify, timestamp);
 			staged.Commit();
 		} catch (const std::exception &e) {
 			ThrowPdfError("pdf_sign", bind.input, e);
@@ -189,10 +326,8 @@ static void PdfSignScan(ClientContext &context, TableFunctionInput &data_p, Data
 
 void RegisterSignatures(PdfRegistry &registry) {
 	// pdf_objects(kind := 'signatures'): detect + verify existing digital signatures (no signing).
-	registry.objects.AddReader(
-	    "signatures",
-	    PdfRowsReader<pdf_qpdf::SignatureInfo, ReadQpdfRows<pdf_qpdf::SignatureInfo, pdf_qpdf::ReadSignatures>,
-	                  WriteSignature>("pdf_signatures", PdfSignaturesBind));
+	registry.objects.AddReader("signatures", PdfRowsReader<SignatureRow, ReadSignatureRows, WriteSignature>(
+	                                             "pdf_signatures", PdfSignaturesBind, {}, {"trust"}));
 
 	// pdf_sign: create an adbe.pkcs7.detached CMS signature (inverse of
 	// pdf_objects(kind := 'signatures')). Single-row table function so it can carry named options.
@@ -205,6 +340,8 @@ void RegisterSignatures(PdfRegistry &registry) {
 	AddNamedParameter(pdf_sign, "signer_name", LogicalType::VARCHAR);
 	AddNamedParameter(pdf_sign, "field_name", LogicalType::VARCHAR);
 	AddNamedParameter(pdf_sign, "password", LogicalType::VARCHAR);
+	AddNamedParameter(pdf_sign, "certify", LogicalType::VARCHAR);
+	AddNamedParameter(pdf_sign, "timestamp_url", LogicalType::VARCHAR);
 	registry.RegisterFunction(pdf_sign);
 }
 

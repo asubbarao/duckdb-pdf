@@ -1,0 +1,113 @@
+# name: test/sql/pdf_signature_trust.test
+# description: whose certificate signed, whether it is trusted, time stamps and certifying signatures
+# group: [sql]
+
+require pdf
+
+statement ok
+PRAGMA enable_verification
+
+# What the certificate says. Nothing is said about trust unless certificates to trust are given.
+query IIIII
+SELECT certificate_name, issuer, digest_algorithm, valid_from < valid_until, trusted
+FROM pdf_objects('test/data/signed.pdf', kind := 'signatures');
+----
+Test Signer	Test Signer	SHA256	true	NULL
+
+query II
+SELECT length(certificate_sha256), length(serial_number) > 0
+FROM pdf_objects('test/data/signed.pdf', kind := 'signatures');
+----
+64	true
+
+# The certificate of signed.pdf signed itself, so it has to be listed.
+query II
+SELECT trusted, trust_problem
+FROM pdf_objects('test/data/signed.pdf', kind := 'signatures', trust := 'test/data/signed_fixture_cert.pem');
+----
+true	NULL
+
+query II
+SELECT trusted, trust_problem IS NOT NULL
+FROM pdf_objects('test/data/signed.pdf', kind := 'signatures', trust := 'test/data/sign_cert.pem');
+----
+false	true
+
+statement error
+SELECT * FROM pdf_objects('test/data/signed.pdf', kind := 'signatures', trust := 'test/data/sign_key.pem');
+----
+holds no certificate in PEM
+
+statement error
+SELECT * FROM pdf_objects('test/data/signed.pdf', kind := 'fonts', trust := 'test/data/sign_cert.pem');
+----
+option 'trust' is not supported for kind 'fonts'
+
+# Both files were signed with a certificate that was good in 2020 only (gen_audit_certs.py), and lead to the root.
+# Only for the second did an authority confirm that it was signed in that year.
+query IIII
+SELECT parse_filename(file), verified, trusted, trust_problem
+FROM pdf_objects(['test/data/expired_signer.pdf', 'test/data/timestamped.pdf'], kind := 'signatures',
+                 trust := 'test/data/audit_root.pem')
+ORDER BY file;
+----
+expired_signer.pdf	true	false	certificate has expired
+timestamped.pdf	true	true	NULL
+
+query IIII
+SELECT certificate_name, timestamp_time::DATE, timestamp_authority, timestamp_verified
+FROM pdf_objects('test/data/timestamped.pdf', kind := 'signatures');
+----
+Expired Signer	2020-06-15	Test Time Stamp Authority	true
+
+# An authority that nobody trusts could confirm any date.
+query I
+SELECT trusted FROM pdf_objects('test/data/timestamped.pdf', kind := 'signatures', trust := 'test/data/audit_signer.pem');
+----
+false
+
+# A signature that certifies the document
+statement ok
+SELECT * FROM pdf_sign('test/data/hello.pdf', '__TEST_DIR__/final.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem',
+                       certify := 'no_changes');
+
+query III
+SELECT certification, verified, covers_whole_file FROM pdf_objects('__TEST_DIR__/final.pdf', kind := 'signatures');
+----
+no_changes	true	true
+
+statement error
+SELECT * FROM pdf_sign('__TEST_DIR__/final.pdf', '__TEST_DIR__/again.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+----
+allows no changes
+
+statement ok
+SELECT * FROM pdf_sign('test/data/hello.pdf', '__TEST_DIR__/open.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem',
+                       certify := 'form_filling');
+
+statement ok
+SELECT * FROM pdf_sign('__TEST_DIR__/open.pdf', '__TEST_DIR__/open_twice.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+
+query III
+SELECT field_name, certification, verified FROM pdf_objects('__TEST_DIR__/open_twice.pdf', kind := 'signatures') ORDER BY ALL;
+----
+Signature1	form_filling	true
+Signature2	NULL	true
+
+statement error
+SELECT * FROM pdf_sign('__TEST_DIR__/open.pdf', '__TEST_DIR__/again.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem',
+                       certify := 'comments');
+----
+only the first signature can certify a document
+
+statement error
+SELECT * FROM pdf_sign('test/data/hello.pdf', '__TEST_DIR__/x.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem',
+                       certify := 'everything');
+----
+certify must be 'no_changes', 'form_filling' or 'comments', not 'everything'
+
+statement error
+SELECT * FROM pdf_sign('test/data/hello.pdf', '__TEST_DIR__/x.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem',
+                       timestamp_url := 'timestamp.example.com');
+----
+timestamp_url must start with http:// or https://

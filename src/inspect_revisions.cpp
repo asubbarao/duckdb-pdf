@@ -1,5 +1,7 @@
 // pdf_objects(kind := 'revisions')
 #include "inspect_document.hpp"
+#include "pdf_interrupt.hpp"
+#include "qpdf_ops.hpp"
 #include "registry.hpp"
 
 namespace duckdb {
@@ -305,6 +307,14 @@ static std::vector<PdfRevisionRow> EnumeratePdfRevisions(const string &bytes) {
 	return rows;
 }
 
+std::vector<int64_t> RevisionEnds(const string &bytes) {
+	std::vector<int64_t> ends;
+	for (auto &revision : EnumeratePdfRevisions(bytes)) {
+		ends.push_back(revision.eof_offset);
+	}
+	return ends;
+}
+
 static unique_ptr<FunctionData> PdfRevisionsBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	return_types = {LogicalType::INTEGER, LogicalType::BIGINT,  LogicalType::BIGINT,
@@ -338,7 +348,51 @@ static void WriteRevisionRow(DataChunk &output, idx_t i, const string &path, con
 	OutString(output.data[5], i, path);
 }
 
+//===--------------------------------------------------------------------===//
+// pdf_objects(kind := 'changes') -> one row per object that a revision added, changed or removed
+//===--------------------------------------------------------------------===//
+static unique_ptr<FunctionData> PdfChangesBind(ClientContext &context, TableFunctionBindInput &input,
+                                               vector<LogicalType> &return_types, vector<Identifier> &names) {
+	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::VARCHAR,
+	                LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
+	                LogicalType::INTEGER, LogicalType::BOOLEAN};
+	names = {"file", "revision_index", "change",    "kind",      "page",
+	         "name", "old_value",      "new_value", "object_id", "after_signature"};
+	return PdfInspectBindCommon(context, input);
+}
+
+static std::vector<pdf_qpdf::RevisionChange> ReadChangeRows(ClientContext &context, const string &path,
+                                                            const PdfOptions &opt) {
+	FileBytes storage;
+	const auto &bytes = BorrowAllBytes(context, path, storage);
+	InterruptScope interrupt(context);
+	try {
+		return pdf_qpdf::ReadChanges(bytes, RevisionEnds(bytes), opt.password);
+	} catch (const std::exception &e) {
+		ThrowPdfError(opt.function, path, e);
+	}
+}
+
+static void WriteChangeRow(DataChunk &output, idx_t i, const string &path, const pdf_qpdf::RevisionChange &row) {
+	OutString(output.data[0], i, path);
+	OutInt32(output.data[1], i, row.revision_index);
+	OutString(output.data[2], i, row.change);
+	OutString(output.data[3], i, row.kind);
+	if (row.page > 0) {
+		OutInt32(output.data[4], i, row.page);
+	} else {
+		OutInt32Null(output.data[4], i);
+	}
+	OutStringOrNull(output.data[5], i, row.name);
+	OutStringOrNull(output.data[6], i, row.old_value);
+	OutStringOrNull(output.data[7], i, row.new_value);
+	OutInt32(output.data[8], i, row.object_id);
+	OutBool(output.data[9], i, row.after_signature);
+}
+
 void RegisterInspectRevisions(PdfRegistry &registry) {
+	registry.objects.AddReader("changes", PdfRowsReader<pdf_qpdf::RevisionChange, ReadChangeRows, WriteChangeRow>(
+	                                          "pdf_changes", PdfChangesBind));
 	registry.objects.AddReader("revisions", PdfRowsReader<PdfRevisionRow, ReadRevisionRows, WriteRevisionRow>(
 	                                            "pdf_revisions", PdfRevisionsBind));
 }

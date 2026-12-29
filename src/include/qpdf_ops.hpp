@@ -26,6 +26,9 @@
 //===--------------------------------------------------------------------===//
 #pragma once
 
+#include "signature_details.hpp"
+
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -205,10 +208,31 @@ struct SignatureInfo {
 	bool covers_whole_file = false; // ByteRange starts at 0 and ends at EOF
 	bool has_verified = false;      // false = no /Contents → verified is NULL
 	bool verified = false;          // CMS_verify result when has_verified
+	std::string certification;      // what a certifying signature allows ('' = NULL)
+	int64_t signed_until = 0;       // where the last signed bytes end; 0 when the ByteRange is unusable
+	SignatureDetails details;
 };
 // `password` may be empty (unencrypted / owner-open). A wrong password or
 // unreadable document surfaces via the error contract (thrown std::exception).
-std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const std::string &password);
+// `trust` holds trusted certificates in PEM; see signature_details.hpp.
+std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const std::string &password,
+                                          const std::string &trust = std::string());
+
+// One object that a revision added, changed or removed.
+struct RevisionChange {
+	int revision_index = 0;
+	std::string change; // added, changed, removed
+	std::string kind;
+	int page = 0;          // 0 = NULL
+	std::string name;      // of a form field, property, font or attachment ('' = NULL)
+	std::string old_value; // of a form field, property, comment or link ('' = NULL)
+	std::string new_value;
+	int object_id = 0;
+	bool after_signature = false; // the document was signed before this revision
+};
+// `revision_ends` are the offsets where each revision of the file ends, oldest first.
+std::vector<RevisionChange> ReadChanges(const std::string &pdf_bytes, const std::vector<int64_t> &revision_ends,
+                                        const std::string &password);
 
 // Stamps `text` as a large diagonal (45°) gray watermark centered on every
 // page, on TOP of existing content (a fresh Helvetica text run appended to each
@@ -246,12 +270,16 @@ void Bates(const std::string &input, const std::string &output, const std::strin
 // A document that is signed already keeps its bytes, so that its signatures stay valid: the new one is appended as an
 // incremental update. Throws when a signature that exists forbids that, or when the document is encrypted as well.
 //
+// `certify` is '' or what may change after this first signature: no_changes, form_filling or comments. `timestamp`
+// asks a time stamp authority to confirm when the signature was made; empty for none.
+//
 // Throws std::runtime_error on: unreadable cert/key, wrong key_password, a CMS
 // signing failure, or a DER blob larger than the /Contents placeholder.
 std::string SignDetached(const std::string &input, const std::string &output, const std::string &cert_path,
                          const std::string &key_path, const std::string &key_password, const std::string &reason,
                          const std::string &location, const std::string &signer_name, const std::string &field_name,
-                         const std::string &password);
+                         const std::string &password, const std::string &certify = std::string(),
+                         const TimestampRequest &timestamp = nullptr);
 
 struct RedactGeometry {
 	double x0 = 0, y0 = 0, x1 = 0, y1 = 0;

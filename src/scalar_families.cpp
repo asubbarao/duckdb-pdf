@@ -1,5 +1,6 @@
 // Scalar functions with an options STRUCT.
 #include "document_ops.hpp"
+#include "inspect_document.hpp"
 #include "registry.hpp"
 #include "export_markdown.hpp"
 #include "export_text.hpp"
@@ -8,6 +9,9 @@
 #include "pdf_options.hpp"
 #include "pdf_output.hpp"
 #include "render_pages.hpp"
+#include "vision_ocr.hpp"
+
+#include <fstream>
 
 namespace duckdb {
 namespace pdf {
@@ -67,9 +71,10 @@ static const ScalarOption SCALAR_OPTIONS[] = {
     {"pdf_stamp", "password", OptionType::TEXT, nullptr, nullptr},
     {"pdf_fill_form", "flatten", OptionType::BOOLEAN, nullptr, nullptr},
     {"pdf_fill_form", "password", OptionType::TEXT, nullptr, nullptr},
-    {"pdf_rewrite", "mode", OptionType::TEXT, "compress,repair,encrypt,decrypt", nullptr},
+    {"pdf_rewrite", "mode", OptionType::TEXT, "compress,repair,encrypt,decrypt,revision", nullptr},
     {"pdf_rewrite", "password", OptionType::TEXT, nullptr, nullptr},
     {"pdf_rewrite", "owner_password", OptionType::TEXT, nullptr, "encrypt"},
+    {"pdf_rewrite", "revision", OptionType::NUMBER, nullptr, "revision"},
     {"ocr_image", "language", OptionType::TEXT, nullptr, nullptr},
     {"ocr_image", "format", OptionType::TEXT, nullptr, nullptr},
     {"ocr_image", "psm", OptionType::NUMBER, nullptr, nullptr},
@@ -82,6 +87,8 @@ static const ScalarOption SCALAR_OPTIONS[] = {
     {"ocr_image", "config", OptionType::TEXT, nullptr, nullptr},
     {"ocr_image", "backend", OptionType::TEXT, nullptr, nullptr},
     {"image_barcodes", "symbologies", OptionType::TEXT, nullptr, nullptr},
+    {"image_objects", "kind", OptionType::TEXT, "labels,faces,people,animals,rectangles", nullptr},
+    {"image_document", "language", OptionType::TEXT, nullptr, nullptr},
 };
 
 static const ScalarOption *FindScalarOption(const string &function, const string &name) {
@@ -304,6 +311,170 @@ static void PdfFamilyImageBarcodes(DataChunk &args, ExpressionState &state, Vect
 	}
 }
 
+//===--------------------------------------------------------------------===//
+// image_objects, image_document, image_embedding, image_straighten: see vision_ocr.hpp
+//===--------------------------------------------------------------------===//
+static child_list_t<LogicalType> WithBox(child_list_t<LogicalType> fields) {
+	for (auto corner : {"x0", "y0", "x1", "y1"}) {
+		fields.emplace_back(corner, LogicalType::DOUBLE);
+	}
+	return fields;
+}
+
+static void AddBox(vector<Value> &fields, const pdf_ocr::PixelBox &box, bool known = true) {
+	for (const double corner : {box.x0, box.y0, box.x1, box.y1}) {
+		fields.push_back(known ? Value::DOUBLE(corner) : Value(LogicalType::DOUBLE));
+	}
+}
+
+static Value TextOrNull(const string &text) {
+	return text.empty() ? Value(LogicalType::VARCHAR) : Value(text);
+}
+
+static LogicalType ImageObjectType() {
+	return LogicalType::STRUCT(WithBox({{"label", LogicalType::VARCHAR}, {"confidence", LogicalType::DOUBLE}}));
+}
+
+static LogicalType ImageParagraphType() {
+	return LogicalType::STRUCT(WithBox({{"text", LogicalType::VARCHAR}}));
+}
+
+static LogicalType ImageTableType() {
+	return LogicalType::STRUCT(WithBox({{"cells", LogicalType::LIST(LogicalType::LIST(LogicalType::VARCHAR))}}));
+}
+
+static LogicalType ImageListItemType() {
+	return LogicalType::STRUCT({{"marker", LogicalType::VARCHAR}, {"text", LogicalType::VARCHAR}});
+}
+
+static LogicalType ImageListType() {
+	return LogicalType::STRUCT(WithBox({{"items", LogicalType::LIST(ImageListItemType())}}));
+}
+
+static LogicalType ImageDataType() {
+	return LogicalType::STRUCT(WithBox({{"kind", LogicalType::VARCHAR},
+	                                    {"text", LogicalType::VARCHAR},
+	                                    {"value", LogicalType::VARCHAR},
+	                                    {"unit", LogicalType::VARCHAR}}));
+}
+
+static LogicalType ImageDocumentType() {
+	return LogicalType::STRUCT({{"title", LogicalType::VARCHAR},
+	                            {"text", LogicalType::VARCHAR},
+	                            {"paragraphs", LogicalType::LIST(ImageParagraphType())},
+	                            {"tables", LogicalType::LIST(ImageTableType())},
+	                            {"lists", LogicalType::LIST(ImageListType())},
+	                            {"data", LogicalType::LIST(ImageDataType())}});
+}
+
+static Value ImageDocumentValue(const pdf_ocr::VisionDocument &document) {
+	vector<Value> paragraphs, tables, lists, data;
+	for (auto &paragraph : document.paragraphs) {
+		vector<Value> fields {Value(paragraph.text)};
+		AddBox(fields, paragraph.box);
+		paragraphs.push_back(Value::STRUCT(ImageParagraphType(), std::move(fields)));
+	}
+	for (auto &table : document.tables) {
+		vector<Value> rows;
+		for (auto &row : table.rows) {
+			rows.push_back(Value::LIST(LogicalType::VARCHAR, vector<Value>(row.begin(), row.end())));
+		}
+		vector<Value> fields {Value::LIST(LogicalType::LIST(LogicalType::VARCHAR), std::move(rows))};
+		AddBox(fields, table.box);
+		tables.push_back(Value::STRUCT(ImageTableType(), std::move(fields)));
+	}
+	for (auto &list : document.lists) {
+		vector<Value> items;
+		for (auto &item : list.rows) {
+			items.push_back(Value::STRUCT(ImageListItemType(), {TextOrNull(item[0]), Value(item[1])}));
+		}
+		vector<Value> fields {Value::LIST(ImageListItemType(), std::move(items))};
+		AddBox(fields, list.box);
+		lists.push_back(Value::STRUCT(ImageListType(), std::move(fields)));
+	}
+	for (auto &entry : document.data) {
+		vector<Value> fields {Value(entry.kind), TextOrNull(entry.text), Value(entry.value), TextOrNull(entry.unit)};
+		AddBox(fields, entry.box);
+		data.push_back(Value::STRUCT(ImageDataType(), std::move(fields)));
+	}
+	return Value::STRUCT(ImageDocumentType(), {TextOrNull(document.title), Value(document.text),
+	                                           Value::LIST(ImageParagraphType(), std::move(paragraphs)),
+	                                           Value::LIST(ImageTableType(), std::move(tables)),
+	                                           Value::LIST(ImageListType(), std::move(lists)),
+	                                           Value::LIST(ImageDataType(), std::move(data))});
+}
+
+// Calls `read` with each picture and its options. A NULL picture or option gives NULL.
+template <class READ>
+static void ReadPictures(const char *function, DataChunk &args, ExpressionState &state, Vector &result, READ read) {
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto &context = state.GetContext();
+	for (idx_t row = 0; row < args.size(); row++) {
+		context.BlockingInterruptCheck();
+		auto image = args.GetValue(0, row);
+		if (image.IsNull() || (args.ColumnCount() > 1 && args.GetValue(1, row).IsNull())) {
+			FlatVector::SetNull(result, row, true);
+			continue;
+		}
+		PdfFamilyOptions opt =
+		    args.ColumnCount() > 1 ? PdfFamilyOptions(args.GetValue(1, row), function) : PdfFamilyOptions();
+		if (opt.HasNull()) {
+			FlatVector::SetNull(result, row, true);
+			continue;
+		}
+		string_t bytes = StringValue::Get(image);
+		try {
+			result.SetValue(row,
+			                read(reinterpret_cast<const unsigned char *>(bytes.GetDataUnsafe()), bytes.GetSize(), opt));
+		} catch (const InvalidInputException &) {
+			throw;
+		} catch (const std::exception &e) {
+			throw IOException("%s: %s", function, string(e.what()));
+		}
+	}
+}
+
+static void PdfFamilyImageObjects(DataChunk &args, ExpressionState &state, Vector &result) {
+	ReadPictures("image_objects", args, state, result,
+	             [](const unsigned char *data, size_t size, const PdfFamilyOptions &opt) {
+		             vector<Value> objects;
+		             const auto kind = opt.Selected("image_objects", "kind", "labels");
+		             for (auto &object : pdf_ocr::DetectVisionObjects(data, size, kind)) {
+			             vector<Value> fields {object.has_label ? Value(object.label) : Value(LogicalType::VARCHAR),
+			                                   Value::DOUBLE(object.confidence)};
+			             AddBox(fields, object.box, object.has_box);
+			             objects.push_back(Value::STRUCT(ImageObjectType(), std::move(fields)));
+		             }
+		             return Value::LIST(ImageObjectType(), std::move(objects));
+	             });
+}
+
+static void PdfFamilyImageDocument(DataChunk &args, ExpressionState &state, Vector &result) {
+	ReadPictures("image_document", args, state, result,
+	             [](const unsigned char *data, size_t size, const PdfFamilyOptions &opt) {
+		             return ImageDocumentValue(pdf_ocr::ReadVisionDocument(data, size, opt.Text("language", "eng")));
+	             });
+}
+
+static void PdfFamilyImageEmbedding(DataChunk &args, ExpressionState &state, Vector &result) {
+	ReadPictures("image_embedding", args, state, result,
+	             [](const unsigned char *data, size_t size, const PdfFamilyOptions &) {
+		             vector<Value> numbers;
+		             for (const float number : pdf_ocr::VisionEmbedding(data, size)) {
+			             numbers.push_back(Value::FLOAT(number));
+		             }
+		             return Value::LIST(LogicalType::FLOAT, std::move(numbers));
+	             });
+}
+
+static void PdfFamilyImageStraighten(DataChunk &args, ExpressionState &state, Vector &result) {
+	ReadPictures(
+	    "image_straighten", args, state, result, [](const unsigned char *data, size_t size, const PdfFamilyOptions &) {
+		    const auto page = pdf_ocr::StraightenVisionPage(data, size);
+		    return page.empty() ? Value(LogicalType::BLOB) : Value::BLOB(const_data_ptr_cast(page.data()), page.size());
+	    });
+}
+
 static PdfOptions TextOptions(const PdfFamilyOptions &opt) {
 	PdfOptions options;
 	options.function = "pdf_text";
@@ -508,6 +679,23 @@ static void PdfFamilyStamp(DataChunk &args, ExpressionState &state, Vector &resu
 	}
 }
 
+// The file as it was after one of its revisions: later ones are only appended, so it is the start of the file.
+static void WriteRevision(ClientContext &context, const string &input, const string &output, int64_t revision) {
+	FileBytes storage;
+	const auto &bytes = BorrowAllBytes(context, input, storage);
+	const auto ends = RevisionEnds(bytes);
+	if (revision < 0 || revision >= static_cast<int64_t>(ends.size())) {
+		throw InvalidInputException("pdf_rewrite: '%s' has %d revisions, counted from 0, and none with number %d",
+		                            input, static_cast<int64_t>(ends.size()), revision);
+	}
+	std::ofstream file(output, std::ios::binary | std::ios::trunc);
+	file.write(bytes.data(), static_cast<std::streamsize>(ends[static_cast<size_t>(revision)]));
+	file.close();
+	if (!file) {
+		throw IOException("pdf_rewrite: could not write '%s'", output);
+	}
+}
+
 static void PdfFamilyRewrite(DataChunk &args, ExpressionState &state, Vector &result) {
 	PdfCheckPairArgs(state.GetContext(), args);
 	result.SetVectorType(VectorType::FLAT_VECTOR);
@@ -535,6 +723,14 @@ static void PdfFamilyRewrite(DataChunk &args, ExpressionState &state, Vector &re
 			if (!opt.Has("password"))
 				throw InvalidInputException("pdf_rewrite: decrypt requires password");
 			result.SetValue(row, Value(PdfDecryptImpl(in, out, opt.Text("password"))));
+		} else if (mode == "revision") {
+			if (!opt.Has("revision"))
+				throw InvalidInputException("pdf_rewrite: mode 'revision' requires revision, the revision_index of "
+				                            "pdf_objects kind revisions");
+			const auto revision = opt.Int("revision", 0);
+			result.SetValue(row, Value(PdfStagedOperation("pdf_rewrite", in, out, [&](const string &path) {
+				                WriteRevision(state.GetContext(), in, path, revision);
+			                })));
 		} else {
 			result.SetValue(row, Value(PdfStagedOperation("pdf_rewrite", in, out, [&](const string &path) {
 				                pdf_qpdf::Repair(in, path, opt.Text("password"));
@@ -604,6 +800,20 @@ void RegisterScalarFamilies(PdfRegistry &registry) {
 	image_barcodes_options.SetResolveTypesCallback(PdfFamilyResolveOptions);
 	image_barcodes.AddFunction(std::move(image_barcodes_options));
 	registry.RegisterFunction(std::move(image_barcodes));
+	auto register_picture_reader = [&](const char *name, const LogicalType &type, scalar_function_t function) {
+		ScalarFunctionSet functions(name);
+		functions.AddFunction(ScalarFunction({LogicalType::BLOB}, type, function));
+		ScalarFunction with_options({LogicalType::BLOB, LogicalType::ANY}, type, function);
+		with_options.SetResolveTypesCallback(PdfFamilyResolveOptions);
+		functions.AddFunction(std::move(with_options));
+		registry.RegisterFunction(std::move(functions));
+	};
+	register_picture_reader("image_objects", LogicalType::LIST(ImageObjectType()), PdfFamilyImageObjects);
+	register_picture_reader("image_document", ImageDocumentType(), PdfFamilyImageDocument);
+	registry.RegisterFunction(ScalarFunction("image_embedding", {LogicalType::BLOB},
+	                                         LogicalType::LIST(LogicalType::FLOAT), PdfFamilyImageEmbedding));
+	registry.RegisterFunction(
+	    ScalarFunction("image_straighten", {LogicalType::BLOB}, LogicalType::BLOB, PdfFamilyImageStraighten));
 	ScalarFunctionSet text_set("pdf_text"), render_set("pdf_render");
 	for (auto input : {LogicalType::VARCHAR, LogicalType::BLOB}) {
 		text_set.AddFunction(ScalarFunction({input}, LogicalType::VARCHAR, PdfFamilyText));

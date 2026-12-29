@@ -97,7 +97,7 @@ WHERE function_name = 'read_pdf';
 | `pdf_render` | both | Pictures of pages, as PNG or SVG. |
 | **Look inside** | | |
 | `pdf_info` | `FROM` | Title, dates, page count, encryption, permissions. |
-| `pdf_objects` | `FROM` | Bookmarks, tags, fonts, form fields, links, attachments, pictures, signatures and more. |
+| `pdf_objects` | `FROM` | Bookmarks, tags, fonts, form fields, links, attachments, pictures, signatures, changes and more. |
 | `pdf_check` | `FROM` | What breaks the archive format PDF/A. |
 | **Change** | | |
 | `pdf_merge` | `SELECT` | Join files. |
@@ -105,7 +105,7 @@ WHERE function_name = 'read_pdf';
 | `pdf_split` | `FROM` | One file per page, or per document in a scanned batch. |
 | `pdf_stamp` | `SELECT` | Watermark or page numbers. |
 | `pdf_fill_form` | `SELECT` | Fill in a form. |
-| `pdf_rewrite` | `SELECT` | Compress, repair, encrypt or decrypt. |
+| `pdf_rewrite` | `SELECT` | Compress, repair, encrypt, decrypt or go back to an earlier save. |
 | `pdf_redact`, `pdf_redact_lateral` | `FROM` | Remove what is under a box. |
 | `pdf_sign` | `FROM` | Sign with a certificate. |
 | **Write** | | |
@@ -115,7 +115,13 @@ WHERE function_name = 'read_pdf';
 | **OCR** | | |
 | `ocr_image` | both | Text in a picture. |
 | `pdf_ocr` | `FROM` | A copy of a scan that can be searched. |
-| `image_barcodes` | `SELECT` | Barcodes and QR codes in a picture (macOS). |
+| **Apple Vision (macOS)** | | |
+| `image_document` | `SELECT` | The picture of a page as text, tables, lists, amounts and dates (macOS 26). |
+| `image_barcodes` | `SELECT` | Barcodes and QR codes in a picture. |
+| `image_objects` | `SELECT` | What a picture shows: labels, faces, people, animals, rectangles. |
+| `image_embedding` | `SELECT` | A picture as numbers, to find similar ones. |
+| `image_straighten` | `SELECT` | The page in a photo, cut out and flat. |
+| **Other** | | |
 | `poppler_version` | `SELECT` | The version of the library that reads PDFs. |
 
 `read_pdf_elements` and `pdf_to_text` are [old names](#migration).
@@ -309,8 +315,9 @@ allow_modify_other, allow_modify_all, warning_count
 | `annotations` | `file` VARCHAR, `page` INTEGER, `subtype` VARCHAR, `contents` VARCHAR, `uri` VARCHAR, `rect_x0` DOUBLE, `rect_y0` DOUBLE, `rect_x1` DOUBLE, `rect_y1` DOUBLE |
 | `attachments` | `file` VARCHAR, `name` VARCHAR, `description` VARCHAR, `size` BIGINT, `mime_type` VARCHAR, `data` BLOB |
 | `images` | `file` VARCHAR, `page` INTEGER, `image_index` INTEGER, `name` VARCHAR, `width` INTEGER, `height` INTEGER, `bits_per_component` INTEGER, `colorspace` VARCHAR, `format` VARCHAR, `data` BLOB |
-| `signatures` | `file` VARCHAR, `field_name` VARCHAR, `subfilter` VARCHAR, `signing_time` TIMESTAMP, `signer_name` VARCHAR, `reason` VARCHAR, `location` VARCHAR, `covers_whole_file` BOOLEAN, `verified` BOOLEAN |
+| `signatures` | `file` VARCHAR, `field_name` VARCHAR, `subfilter` VARCHAR, `signing_time` TIMESTAMP, `signer_name` VARCHAR, `reason` VARCHAR, `location` VARCHAR, `covers_whole_file` BOOLEAN, `verified` BOOLEAN, `revision_index` INTEGER, `certification` VARCHAR, `certificate_name` VARCHAR, `issuer` VARCHAR, `serial_number` VARCHAR, `certificate_sha256` VARCHAR, `valid_from` TIMESTAMP, `valid_until` TIMESTAMP, `digest_algorithm` VARCHAR, `timestamp_time` TIMESTAMP, `timestamp_authority` VARCHAR, `timestamp_verified` BOOLEAN, `trusted` BOOLEAN, `trust_problem` VARCHAR |
 | `revisions` | `revision_index` INTEGER, `startxref_offset` BIGINT, `eof_offset` BIGINT, `size_bytes` BIGINT, `is_incremental` BOOLEAN, `filename` VARCHAR |
+| `changes` | `file` VARCHAR, `revision_index` INTEGER, `change` VARCHAR, `kind` VARCHAR, `page` INTEGER, `name` VARCHAR, `old_value` VARCHAR, `new_value` VARCHAR, `object_id` INTEGER, `after_signature` BOOLEAN |
 | `pages` | `file` VARCHAR, `page` INTEGER, `page_count` INTEGER, `width` DOUBLE, `height` DOUBLE, `media_width` DOUBLE, `media_height` DOUBLE, `crop_width` DOUBLE, `crop_height` DOUBLE, `rotation` INTEGER, `orientation` VARCHAR, `label` VARCHAR, `duration` DOUBLE |
 
 - `structure` also takes `first_page` and `last_page`.
@@ -319,9 +326,21 @@ allow_modify_other, allow_modify_all, warning_count
 - `form_fields` has one row per field. The value of a check box or radio button is its state, such as
   `Yes` or `Off`.
 - `images` returns the pictures as they are stored. `format` says how to read `data`.
-- `signatures`: `verified` says that the signed bytes are unchanged. It does not say that the
-  certificate can be trusted. `covers_whole_file` is false when something was added after signing.
+- `signatures`: `verified` says that the signed bytes are unchanged. `covers_whole_file` is false when something was
+  added after signing, and `revision_index` is the save that was signed. `signer_name` is what the signer typed, if
+  anything; `certificate_name` and `issuer` come from the certificate. `certification` says what the first
+  signature allows to change: `no_changes`, `form_filling` or `comments`.
+- `trusted` is NULL unless you give `trust := 'roots.pem'`, a file of certificates that you trust. It is then true when
+  the certificate of the signer leads to one of them, and `trust_problem` says why not. A certificate has to be valid
+  now, or at `timestamp_time` when the time stamp authority leads to a certificate in the file as well. Whether a
+  certificate was revoked is not checked.
+- `signing_time` is the clock of the signer. `timestamp_time` was confirmed by a time stamp authority. Both are in UTC as
+  far as the file says so.
 - `revisions` has one row per save that was appended to the file, oldest first.
+- `changes` has one row per object that such a save added, changed or removed. `kind` is `form field`, `property`,
+  `comment`, `link`, `signature`, `page`, `page content`, `image`, `drawing`, `font`, `attachment`, `script`, `metadata`,
+  `document structure` or `other`. Fields, properties, comments and links have their `old_value` and `new_value`.
+  `after_signature` says that the file had been signed before that save.
 
 ### `pdf_check(files, standard := 'pdfa')`
 
@@ -442,7 +461,7 @@ be columns: `FROM jobs, pdf_redact_lateral(jobs.input, jobs.output, jobs.boxes)`
 ### `pdf_sign(input, output, certificate, key)`
 
 Signs with a certificate and a key in PEM files. Options: `key_password`, `reason`, `location`,
-`signer_name`, `field_name` and `password`. An empty signature field called `field_name` (default
+`signer_name`, `field_name`, `password`, `certify` and `timestamp_url`. An empty signature field called `field_name` (default
 `Signature1`) is signed, and shows signer, date, reason and location; without one the signature is invisible.
 Further certificates in the certificate file, up to the issuer, go into the signature. Returns
 `output` and `field_name`.
@@ -451,6 +470,19 @@ A file that is signed already keeps its bytes, and the signature is appended, so
 `pdf_objects` then shows them as `verified`, with `covers_whole_file` only for the last. Without `field_name` it takes
 the first free one of `Signature1`, `Signature2` and so on. A file whose certification allows no changes, whose
 signatures lock the field, or that is encrypted as well, is refused.
+
+`certify`, for the first signature only, says what may change afterwards: `no_changes`, `form_filling` (also further
+signatures) or `comments` (also comments). Viewers report any other change.
+
+`timestamp_url` is a time stamp authority (RFC 3161), such as `http://timestamp.digicert.com`. It confirms when the
+file was signed, so that the signature still counts after the certificate has expired. The authority gets a digest of
+the signature, not the file. The request goes through the
+`httpfs` extension, which DuckDB loads by itself when it may.
+
+```sql
+SELECT * FROM pdf_sign('contract.pdf', 'signed.pdf', 'cert.pem', 'key.pem',
+                       certify := 'form_filling', timestamp_url := 'http://timestamp.digicert.com');
+```
 
 ## Writing PDFs
 
@@ -568,6 +600,54 @@ on 15. Both read about equally well: Vision found 97% of the words and Tesseract
 | `language_correction` | `true` | `false` is 3 to 4 times faster and as good on clean pages, but worse on poor scans. |
 | `custom_words` | | Words to expect, separated by commas, such as `'subrogation, deductible'`. |
 | `minimum_text_height` | 0 | 0 to 1, a share of the height of the picture. A higher value is faster and can misread smaller text. |
+
+## Pictures (macOS)
+
+These functions take a picture as a BLOB: a photo, or a page drawn by `pdf_render`. Apple Vision does the work on your
+machine, in a process of its own. The first call of each kind can take a minute or two, while macOS prepares the model.
+Boxes are in pixels from the top left corner of the upright picture.
+
+### `image_document(image_blob [, options])`
+
+Reads a page with its structure. Needs macOS 26.
+
+```sql
+-- The rows of the first table
+SELECT unnest(image_document(pdf_render('invoice.pdf', 1, {dpi: 200})).tables[1].cells);
+-- Amounts and dates, as values to compute with
+SELECT d.kind, d.text, d.value, d.unit
+FROM (SELECT unnest(image_document(pdf_render('invoice.pdf', 1, {dpi: 200})).data) AS d);
+```
+
+It returns a STRUCT of `title`, `text`, `paragraphs`, `tables`, `lists` and `data`. The `kind` of `data` is `money` (with the
+currency in `unit`), `date`, `address`, `phone`, `email`, `link`, `measurement`, `tracking_number`, `flight` or `payment`.
+`language` works as `ocr_language` does.
+
+**Check tables that matter.** On a page that leans by one degree, Vision can put amounts beside the wrong names and
+gives no sign of it. The page is straightened first, which put every row right on our tilted test scan. For amounts that
+count, compare with `read_pdf(..., grain := 'table')`, which reads the page in another way.
+
+### `image_objects(image_blob [, {kind: ...}])`
+
+`labels` (default) are words for the whole picture, such as `document` or `receipt`, with a `confidence` from 0 to 100.
+`faces`, `people`, `animals` and `rectangles` have a box each.
+
+```sql
+SELECT filename, [o.label FOR o IN image_objects(content)] FROM read_blob('inbox/*.jpg');
+```
+
+### `image_embedding(image_blob)`
+
+A list of numbers. The smaller the `list_distance` of two pictures, the more they look alike: the same form, or a copy of
+the same page. Compare only numbers from the same version of macOS.
+
+### `image_straighten(image_blob)`
+
+Finds the page in a photo, cuts it out and shows it from straight above, as a PNG. NULL when there is no page.
+
+```sql
+SELECT ocr_image(image_straighten(content)) FROM read_blob('receipt.jpg');
+```
 
 ## Barcodes (macOS)
 

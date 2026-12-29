@@ -3,6 +3,7 @@
 // MUST NOT include duckdb.hpp, for the reason given in poppler_private_ops.cpp.
 
 #include "page_drawing.hpp"
+#include "poppler_compat.hpp"
 
 #include "GfxFont.h"
 #include "GfxState.h"
@@ -18,6 +19,7 @@
 #include <initializer_list>
 #include <limits>
 #include <optional>
+#include <string>
 #include <utility>
 
 namespace duckdb {
@@ -49,6 +51,19 @@ std::optional<Matrix6> Inverse(const Matrix6 &m) {
 	                (m[1] * m[4] - m[0] * m[5]) / determinant};
 }
 
+// The result and the last parameter of a function that changed both.
+template <class RESULT, class MATRIX>
+struct SoftMaskSignature {
+	using Result = RESULT;
+	using Matrix = MATRIX;
+};
+template <class RESULT, class MATRIX>
+SoftMaskSignature<RESULT, MATRIX> SignatureOf(RESULT (OutputDev::*)(GfxState *, Object *, Stream *, int, int, bool,
+                                                                    bool, MATRIX));
+using SoftMask = decltype(SignatureOf(&OutputDev::setSoftMaskFromImageMask));
+using SoftMaskResult = SoftMask::Result;
+using SoftMaskMatrix = SoftMask::Matrix;
+
 class DrawingOutput : public OutputDev {
 public:
 	bool upsideDown() override {
@@ -66,9 +81,16 @@ public:
 		to_page = Inverse({ctm[0], ctm[1], ctm[2], ctm[3], ctm[4], ctm[5]});
 	}
 
-	void beginString(GfxState *, const GooString *text) override {
+	// One of each pair overrides what this version of Poppler calls; see poppler_compat.hpp.
+	void beginString(GfxState *, const GooString *text) {
+		StartString(TextOf(text));
+	}
+	void beginString(GfxState *, const std::string &text) {
+		StartString(text);
+	}
+	void StartString(std::string bytes) {
 		drawing.strings.emplace_back();
-		drawing.strings.back().bytes = text->toStr();
+		drawing.strings.back().bytes = std::move(bytes);
 		glyph_bytes = 0;
 		is_horizontal = true;
 	}
@@ -85,7 +107,7 @@ public:
 		const auto &m = state->getTextMat();
 		const auto to_text = Inverse({m[0], m[1], m[2], m[3], 0.0, 0.0});
 		const double unit = state->getFontSize() * state->getHorizScaling();
-		if (!to_text || !(std::fabs(unit) > 1e-9) || state->getFont()->getWMode() != 0) {
+		if (!to_text || !(std::fabs(unit) > 1e-9) || static_cast<int>(state->getFont()->getWMode()) != 0) {
 			is_horizontal = false;
 			return;
 		}
@@ -116,8 +138,10 @@ public:
 	void drawImageMask(GfxState *state, Object *, Stream *, int, int, bool, bool, bool) override {
 		AddImage(*state);
 	}
-	void setSoftMaskFromImageMask(GfxState *state, Object *, Stream *, int, int, bool, bool, double *) override {
+	SoftMaskResult setSoftMaskFromImageMask(GfxState *state, Object *, Stream *, int, int, bool, bool,
+	                                        SoftMaskMatrix) override {
 		AddImage(*state);
+		return SoftMaskResult();
 	}
 	void drawImage(GfxState *state, Object *, Stream *, int, int, GfxImageColorMap *, bool, const int *,
 	               bool) override {
@@ -204,8 +228,7 @@ bool ShowsMoreThanText(PDFDoc &doc, int page) {
 
 std::vector<PageDrawing> ReadPageDrawings(const std::string &pdf_bytes, const std::string &password,
                                           const std::vector<int> &pages) {
-	PDFDoc doc(new MemStream(pdf_bytes.data(), 0, static_cast<Goffset>(pdf_bytes.size()), Object::null()),
-	           OptionalPassword(password), OptionalPassword(password));
+	PDFDoc doc(DocumentStream<PDFDoc>(pdf_bytes), OptionalPassword(password), OptionalPassword(password));
 	std::vector<PageDrawing> drawings;
 	for (const int page : pages) {
 		DrawingOutput output;
