@@ -138,8 +138,7 @@ State ReadState(QPDF &doc) {
 		auto page = helper.getObjectHandle();
 		belongs(page, number);
 		auto contents = page.getKey("/Contents");
-		for (auto &part :
-		     contents.isArray() ? contents.getArrayAsVector() : std::vector<QPDFObjectHandle> {contents}) {
+		for (auto &part : contents.isArray() ? contents.getArrayAsVector() : std::vector<QPDFObjectHandle> {contents}) {
 			belongs(part, number);
 			if (part.isIndirect()) {
 				page_contents.insert(part.getObjectID());

@@ -191,12 +191,16 @@ if(APPLE)
   set_source_files_properties(src/vision_ocr.mm src/vision_helper.mm
                               PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
-  # vision_tool.swift — a program of its own that vision_helper.mm starts, embedded
-  # as bytes. Reading a document needs the macOS 26 SDK. Where the selected Xcode is
-  # older, as on GitHub's macos-15 machines, another one that is installed builds it;
-  # it links to nothing of the extension, so the two need not agree.
+  # vision_tool.swift — a program of its own that vision_helper.mm starts,
+  # embedded as bytes. Reading a document needs the macOS 26 SDK. Where the
+  # selected Xcode is older, as on GitHub's macos-15 machines, another one that
+  # is installed builds it; it links to nothing of the extension, so the two
+  # need not agree.
   file(GLOB VISION_XCODES /Applications/Xcode*.app/Contents/Developer)
-  list(SORT VISION_XCODES COMPARE NATURAL ORDER DESCENDING)
+  list(
+    SORT VISION_XCODES
+    COMPARE NATURAL
+    ORDER DESCENDING)
   set(VISION_XCODE "")
   set(VISION_SDK 0)
   foreach(DEVELOPER_DIR "" ${VISION_XCODES})

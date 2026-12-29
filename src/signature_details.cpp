@@ -257,9 +257,8 @@ SignatureDetails ReadSignatureDetails(const std::string &cms_der, const std::str
 	}
 	if (trusted) {
 		details.checked_trust = true;
-		details.trust_problem =
-		    TrustProblem(certificate, certificates.get(), trusted.get(), X509_PURPOSE_ANY,
-		                 stamp_trusted ? stamp.time : static_cast<int64_t>(std::time(nullptr)));
+		details.trust_problem = TrustProblem(certificate, certificates.get(), trusted.get(), X509_PURPOSE_ANY,
+		                                     stamp_trusted ? stamp.time : static_cast<int64_t>(std::time(nullptr)));
 		details.trusted = details.trust_problem.empty();
 	}
 	return details;

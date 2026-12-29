@@ -397,11 +397,11 @@ static Value ImageDocumentValue(const pdf_ocr::VisionDocument &document) {
 		AddBox(fields, entry.box);
 		data.push_back(Value::STRUCT(ImageDataType(), std::move(fields)));
 	}
-	return Value::STRUCT(ImageDocumentType(),
-	                     {TextOrNull(document.title), Value(document.text),
-	                      Value::LIST(ImageParagraphType(), std::move(paragraphs)),
-	                      Value::LIST(ImageTableType(), std::move(tables)),
-	                      Value::LIST(ImageListType(), std::move(lists)), Value::LIST(ImageDataType(), std::move(data))});
+	return Value::STRUCT(ImageDocumentType(), {TextOrNull(document.title), Value(document.text),
+	                                           Value::LIST(ImageParagraphType(), std::move(paragraphs)),
+	                                           Value::LIST(ImageTableType(), std::move(tables)),
+	                                           Value::LIST(ImageListType(), std::move(lists)),
+	                                           Value::LIST(ImageDataType(), std::move(data))});
 }
 
 // Calls `read` with each picture and its options. A NULL picture or option gives NULL.
@@ -424,8 +424,8 @@ static void ReadPictures(const char *function, DataChunk &args, ExpressionState 
 		}
 		string_t bytes = StringValue::Get(image);
 		try {
-			result.SetValue(
-			    row, read(reinterpret_cast<const unsigned char *>(bytes.GetDataUnsafe()), bytes.GetSize(), opt));
+			result.SetValue(row,
+			                read(reinterpret_cast<const unsigned char *>(bytes.GetDataUnsafe()), bytes.GetSize(), opt));
 		} catch (const InvalidInputException &) {
 			throw;
 		} catch (const std::exception &e) {
@@ -468,12 +468,11 @@ static void PdfFamilyImageEmbedding(DataChunk &args, ExpressionState &state, Vec
 }
 
 static void PdfFamilyImageStraighten(DataChunk &args, ExpressionState &state, Vector &result) {
-	ReadPictures("image_straighten", args, state, result,
-	             [](const unsigned char *data, size_t size, const PdfFamilyOptions &) {
-		             const auto page = pdf_ocr::StraightenVisionPage(data, size);
-		             return page.empty() ? Value(LogicalType::BLOB)
-		                                 : Value::BLOB(const_data_ptr_cast(page.data()), page.size());
-	             });
+	ReadPictures(
+	    "image_straighten", args, state, result, [](const unsigned char *data, size_t size, const PdfFamilyOptions &) {
+		    const auto page = pdf_ocr::StraightenVisionPage(data, size);
+		    return page.empty() ? Value(LogicalType::BLOB) : Value::BLOB(const_data_ptr_cast(page.data()), page.size());
+	    });
 }
 
 static PdfOptions TextOptions(const PdfFamilyOptions &opt) {
@@ -686,8 +685,8 @@ static void WriteRevision(ClientContext &context, const string &input, const str
 	const auto &bytes = BorrowAllBytes(context, input, storage);
 	const auto ends = RevisionEnds(bytes);
 	if (revision < 0 || revision >= static_cast<int64_t>(ends.size())) {
-		throw InvalidInputException("pdf_rewrite: '%s' has %d revisions, counted from 0, and none with number %d", input,
-		                            static_cast<int64_t>(ends.size()), revision);
+		throw InvalidInputException("pdf_rewrite: '%s' has %d revisions, counted from 0, and none with number %d",
+		                            input, static_cast<int64_t>(ends.size()), revision);
 	}
 	std::ofstream file(output, std::ios::binary | std::ios::trunc);
 	file.write(bytes.data(), static_cast<std::streamsize>(ends[static_cast<size_t>(revision)]));

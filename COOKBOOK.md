@@ -177,18 +177,43 @@ one that cannot be read, unless you give the `password`. To try a repair, use
 SELECT file, field_name, signer_name, signing_time, verified, covers_whole_file
 FROM pdf_objects('contracts/*.pdf', kind := 'signatures');
 
--- One row per save that was appended to the file, oldest first
-SELECT revision_index, size_bytes, eof_offset, is_incremental
-FROM pdf_objects('contract.pdf', kind := 'revisions')
-ORDER BY revision_index;
+-- What was changed after somebody had signed
+SELECT file, revision_index, change, kind, page, name, old_value, new_value
+FROM pdf_objects('contracts/*.pdf', kind := 'changes')
+WHERE after_signature;
+
+-- The file as it was signed
+SELECT pdf_rewrite(file, 'as_signed.pdf', {mode: 'revision', revision: revision_index})
+FROM pdf_objects('contract.pdf', kind := 'signatures') LIMIT 1;
 ```
 
 `verified` with `covers_whole_file = false` is the case to look at: the signed part is intact, but the file
-grew afterwards. The first `eof_offset` bytes of the file are the file as it was after that save.
+grew afterwards. A further signature does that too, and is no reason to worry.
 
-**Watch out:** `verified` does not say who signed. The certificate is not checked against a list of trusted
-ones, so one that somebody made for themselves passes too. A program can also write a file anew,
-and then the older revisions are gone.
+**Watch out:** `verified` does not say who signed: a certificate that somebody made for themselves passes too. Give the
+certificates that you trust, and ask for `trusted`:
+
+```sql
+SELECT file, certificate_name, issuer, trusted, trust_problem, timestamp_time
+FROM pdf_objects('contracts/*.pdf', kind := 'signatures', trust := 'roots.pem');
+```
+
+A program can also write a file anew, and then the older revisions are gone.
+
+## Keep a log of files
+
+**Goal:** notice when a file in a folder changes, also one that is not signed.
+
+```sql
+CREATE TABLE IF NOT EXISTS file_log (seen TIMESTAMP, file VARCHAR, sha256 VARCHAR);
+INSERT INTO file_log
+SELECT now()::TIMESTAMP, filename, sha256(content) FROM read_blob('contracts/*.pdf') AS f
+WHERE NOT EXISTS (FROM file_log AS l WHERE l.file = f.filename AND l.sha256 = sha256(f.content));
+-- Files with more than one state
+SELECT file, list(seen ORDER BY seen) FROM file_log GROUP BY file HAVING count(*) > 1;
+```
+
+Run the `INSERT` as often as you like: it adds a row only for a new state.
 
 ## Merge, split and stamp
 
