@@ -862,8 +862,8 @@ struct PageReader::State {
 				continue;
 			}
 			Object form = forms.getDict()->getVal(i);
-			if (form.isStream() && form.streamGetDict()->lookup("Subtype").isName("Form")) {
-				Object nested = form.streamGetDict()->lookup("Resources");
+			if (form.isStream() && form.getStream()->getDict()->lookup("Subtype").isName("Form")) {
+				Object nested = form.getStream()->getDict()->lookup("Resources");
 				KeepFonts(nested.isDict() ? nested.getDict() : nullptr, depth + 1);
 			}
 		}
