@@ -581,7 +581,7 @@ std::string SignDetached(const std::string &input, const std::string &output, co
 	const Signer signer(cert_path, key_path, key_password);
 	// The size does not depend on what is signed, but some algorithms vary it by a few bytes.
 	// A time stamp holds the certificates of its authority, whose number is not known before.
-	const size_t capacity = signer.Sign("size", nullptr).size() + (timestamp ? 32768 : 64);
+	const size_t capacity = signer.Sign("size", nullptr).size() + (timestamp ? 16384 : 64);
 
 	const auto original = ReadWholeFile(input);
 	QPDF doc;

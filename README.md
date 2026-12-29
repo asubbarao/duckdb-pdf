@@ -476,7 +476,8 @@ signatures) or `comments` (also comments). Viewers report any other change.
 
 `timestamp_url` is a time stamp authority (RFC 3161), such as `http://timestamp.digicert.com`. It confirms when the
 file was signed, so that the signature still counts after the certificate has expired. The authority gets a digest of
-the signature, not the file. An `https://` address needs the `httpfs` extension.
+the signature, not the file. The request goes through the
+`httpfs` extension, which DuckDB loads by itself when it may.
 
 ```sql
 SELECT * FROM pdf_sign('contract.pdf', 'signed.pdf', 'cert.pem', 'key.pem',

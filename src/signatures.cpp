@@ -6,6 +6,7 @@
 
 #include "duckdb/common/http_util.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_helper.hpp"
 
 #include <algorithm>
 
@@ -212,11 +213,12 @@ struct PdfSignBindData : public TableFunctionData {
 	string timestamp_url;
 };
 
-// Posts a request to a time stamp authority through DuckDB's HTTP client. Plain http works everywhere, and is what
-// most authorities use, since the reply is signed; https needs the httpfs extension.
+// Posts a request to a time stamp authority through DuckDB's HTTP client, which httpfs provides. Most authorities use
+// plain http, since the reply is signed.
 static string AskTimestampAuthority(ClientContext &context, const string &address, const string &request) {
 	// Authorities are often given as a host alone, which DuckDB's client refuses.
 	const string url = address.find('/', address.find("://") + 3) == string::npos ? address + "/" : address;
+	ExtensionHelper::TryAutoLoadExtension(context, "httpfs");
 	auto &db = DatabaseInstance::GetDatabase(context);
 	auto &http = HTTPUtil::Get(db);
 	auto params = http.InitializeParameters(context, url);
@@ -224,7 +226,12 @@ static string AskTimestampAuthority(ClientContext &context, const string &addres
 	headers.Insert("Content-Type", "application/timestamp-query");
 	PostRequestInfo post(url, headers, *params, const_data_ptr_cast(request.data()), request.size());
 	post.try_request = true;
-	auto response = http.Request(post);
+	unique_ptr<HTTPResponse> response;
+	try {
+		response = http.Request(post);
+	} catch (const NotImplementedException &) {
+		throw InvalidInputException("timestamp_url needs the httpfs extension: INSTALL httpfs; LOAD httpfs;");
+	}
 	if (!response || !response->Success()) {
 		throw IOException("could not get a time stamp from '%s': %s", url,
 		                  response ? response->GetError() : string("no response"));

@@ -209,7 +209,12 @@ func document(on page: Page, languages: [String]?) async throws -> [String: Any]
 		guard let known = described(data.match.details) else { return nil }
 		var entry: [String: Any] = ["kind": known.kind, "value": known.value, "box": box(data.boundingRegion)]
 		if let unit = known.unit { entry["unit"] = unit }
-		if let range = data.match.range { entry["text"] = String(found.text.transcript[range]) }
+		// Vision gives no range for what stands at the very end of the page; the line there is it.
+		let area = data.boundingRegion.boundingBox.cgRect
+		let line = found.text.lines.first { $0.boundingBox.cgRect.contains(CGPoint(x: area.midX, y: area.midY)) }
+		if let text = data.match.range.map({ String(found.text.transcript[$0]) }) ?? line?.transcript {
+			entry["text"] = text
+		}
 		return entry
 	}
 	return reply
