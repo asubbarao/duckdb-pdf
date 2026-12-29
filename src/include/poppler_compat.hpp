@@ -1,5 +1,5 @@
 // Poppler's private API changes with most of its releases. What page_reader.cpp and page_drawing.cpp need of it in a
-// form that compiles from Poppler 25.07, which releases are built with, to 26.12, which Homebrew installs. C++20 TU.
+// form that compiles with Poppler 26.01, which releases are built with, and 26.12, which Homebrew installs. C++20 TU.
 #pragma once
 
 #include "Object.h" // brings Array.h and Dict.h, and has to come before them
