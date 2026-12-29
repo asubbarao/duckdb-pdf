@@ -1,0 +1,62 @@
+# name: test/sql/image_document_vision.test
+# description: image_document through Apple Vision; the Makefile sets PDF_VISION_DOCUMENT_TESTS from macOS 26
+# group: [sql]
+
+require pdf
+
+require-env PDF_VISION_DOCUMENT_TESTS
+
+statement ok
+CREATE TABLE invoice AS SELECT image_document(pdf_render('test/data/scan_invoice.pdf', 1, {dpi: 200})) AS d;
+
+query II
+SELECT d.title, len(d.tables) FROM invoice;
+----
+Invoice 2025-0417	1
+
+query I
+SELECT unnest(d.tables[1].cells) FROM invoice;
+----
+[Description, Quantity, Unit price, Amount]
+['Clock oil, 50 ml bottle', 12, $4.25, $51.00]
+[Brass pendulum rod, 2, $38.50, $77.00]
+['Glass dome, hand blown', 1, $145.00, $145.00]
+['Labour, hours', 6.5, $60.00, $390.00]
+
+# Amounts come as numbers, with their currency.
+query II
+SELECT sum(x.value::DECIMAL(9, 2)) FILTER (x.text IN ('$51.00', '$77.00', '$390.00')), any_value(x.unit)
+FROM (SELECT unnest(d.data) AS x FROM invoice) WHERE x.kind = 'money';
+----
+518.00	USD
+
+# On this scan, which leans by 2.5 degrees, Vision by itself gives each person the amount of another.
+query I
+SELECT unnest(image_document(pdf_render('test/data/tilted_table_scan.pdf', 1, {dpi: 200})).tables[1].cells);
+----
+[Claimant, Status, Reported, Incurred]
+[Anderson, Closed, 03/14/2025, '12,500.00']
+[Baker, Open, 04/02/2025, '9,210.55']
+[Coleman, Closed, 04/28/2025, '3,475.20']
+[Dawson, Open, 05/19/2025, '27,300.00']
+[Ellison, Closed, 06/07/2025, '6,842.75']
+[Freeman, Open, 07/23/2025, '15,960.40']
+[Grant, Closed, 08/30/2025, '2,385.90']
+
+# Dates come as dates, and boxes lie on the picture as given.
+query II
+SELECT min(x.value::DATE), bool_and(x.x0 >= 0 AND x.x1 > x.x0 AND x.y1 > x.y0)
+FROM (SELECT unnest(image_document(pdf_render('test/data/tilted_table_scan.pdf', 1, {dpi: 200})).data) AS x)
+WHERE x.kind = 'date';
+----
+2025-03-14	true
+
+statement error
+SELECT image_document(pdf_render('test/data/scan_invoice.pdf', 1), {language: 'klingon'});
+----
+language 'klingon' is not supported by Vision
+
+query I
+SELECT image_document(NULL::BLOB) IS NULL;
+----
+true

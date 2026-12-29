@@ -242,6 +242,7 @@ if(APPLE)
       DEPENDS ${VISION_TOOL_SOURCE}
       COMMENT "Building the program that calls Apple Vision from Swift"
       VERBATIM)
+    set(VISION_TOOL_BUILT ${VISION_TOOL})
   else()
     set(VISION_TOOL -)
   endif()
@@ -249,7 +250,7 @@ if(APPLE)
     OUTPUT ${VISION_TOOL_GEN}
     COMMAND ${Python3_EXECUTABLE} ${VISION_TOOL_SCRIPT} ${VISION_TOOL}
             ${VISION_TOOL_GEN}
-    DEPENDS ${VISION_TOOL_SCRIPT} $<$<BOOL:${VISION_XCODE}>:${VISION_TOOL}>
+    DEPENDS ${VISION_TOOL_SCRIPT} ${VISION_TOOL_BUILT}
     COMMENT "Embedding that program into vision_tool_embed.cpp"
     VERBATIM)
   set_source_files_properties(${VISION_TOOL_GEN} PROPERTIES GENERATED TRUE)

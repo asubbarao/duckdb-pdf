@@ -1,0 +1,80 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /SigFlags 3 >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R 5 0 R 8 0 R] >>
+endobj
+4 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (amount) /V (1,000.00) /F 4 /Rect [50 100 150 120] /P 3 0 R >>
+endobj
+5 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Sig /T (Adjuster) /V 6 0 R /F 132 /Rect [0 0 0 0] /P 3 0 R >>
+endobj
+6 0 obj
+<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 0 0 0] /Contents <00> >>
+endobj
+7 0 obj
+<< /Title (Claim 4711) /Author (A. Adjuster) >>
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Text /Contents (Receipts attached) /Rect [10 10 30 30] /P 3 0 R >>
+endobj
+xref
+0 1
+0000000000 65535 f 
+1 1
+0000000015 00000 n 
+2 1
+0000000114 00000 n 
+3 1
+0000000171 00000 n 
+4 1
+0000000287 00000 n 
+5 1
+0000000409 00000 n 
+6 1
+0000000524 00000 n 
+7 1
+0000000647 00000 n 
+8 1
+0000000710 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R /Info 7 0 R >>
+startxref
+818
+%%EOF
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R 5 0 R 9 0 R] >>
+endobj
+4 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (amount) /V (9,000.00) /F 4 /Rect [50 100 150 120] /P 3 0 R >>
+endobj
+7 0 obj
+<< /Title (Claim 4711) /Author (Someone Else) >>
+endobj
+9 0 obj
+<< /Type /Annot /Subtype /Text /Contents (Approved) /Rect [40 10 60 30] /P 3 0 R >>
+endobj
+xref
+0 1
+0000000000 65535 f 
+3 1
+0000001106 00000 n 
+4 1
+0000001222 00000 n 
+7 1
+0000001344 00000 n 
+8 1
+0000000000 00001 f 
+9 1
+0000001408 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R /Info 7 0 R /Prev 818 >>
+startxref
+1507
+%%EOF

@@ -1,0 +1,70 @@
+# name: test/sql/image_vision.test
+# description: image_objects, image_embedding and image_straighten through Apple Vision (macOS)
+# group: [sql]
+
+require pdf
+
+require-env PDF_VISION_TESTS
+
+# A scanned invoice is a document.
+query I
+SELECT list_contains([o.label FOR o IN image_objects(pdf_render('test/data/scan_invoice.pdf', 1))], 'document');
+----
+true
+
+# Labels are for the whole picture and have no box; rectangles have one and no label.
+query II
+SELECT bool_and(o.x0 IS NULL AND o.confidence BETWEEN 10 AND 100), count(*) > 0
+FROM (SELECT unnest(image_objects(pdf_render('test/data/scan_invoice.pdf', 1))) AS o);
+----
+true	true
+
+query II
+SELECT bool_and(o.label IS NULL AND o.x1 > o.x0 AND o.y1 > o.y0), count(*) > 0
+FROM (SELECT unnest(image_objects(content, {kind: 'rectangles'})) AS o FROM read_blob('test/data/page_photo.jpg'));
+----
+true	true
+
+query III
+SELECT len(image_objects(content, {kind: 'faces'})), len(image_objects(content, {kind: 'people'})),
+       len(image_objects(content, {kind: 'animals'}))
+FROM read_blob('test/data/page_photo.jpg');
+----
+0	0	0
+
+statement error
+SELECT image_objects(content, {kind: 'ghosts'}) FROM read_blob('test/data/page_photo.jpg');
+----
+unknown kind 'ghosts'; it must be one of
+
+statement error
+SELECT image_objects('not a picture'::BLOB);
+----
+image_objects: could not decode image BLOB
+
+query II
+SELECT image_objects(NULL::BLOB) IS NULL, image_embedding(NULL::BLOB) IS NULL;
+----
+true	true
+
+# The same page drawn smaller is nearer than another page.
+query I
+WITH pages AS (
+  SELECT image_embedding(pdf_render('test/data/scan_invoice.pdf', 1, {dpi: 150})) AS page,
+         image_embedding(pdf_render('test/data/scan_invoice.pdf', 1, {dpi: 90})) AS copy,
+         image_embedding(pdf_render('test/data/three_column_scan.pdf', 1, {dpi: 150})) AS other)
+SELECT list_distance(page, copy) < list_distance(page, other) / 2 FROM pages;
+----
+true
+
+# page_photo.jpg shows a page from the side. Cut out, it is upright and fills the picture.
+query I
+SELECT ocr_image(image_straighten(content)) LIKE '%7741932%12,500.00%' FROM read_blob('test/data/page_photo.jpg');
+----
+true
+
+# A picture without a page.
+query I
+SELECT image_straighten(content) IS NULL FROM read_blob('test/data/barcode_qr.png');
+----
+true

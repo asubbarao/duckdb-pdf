@@ -60,6 +60,10 @@ httpfs_into_repository_reldebug:
 # (test/sql/pdf_ocr_vision.test) are gated on this variable instead.
 ifeq ($(shell uname -s),Darwin)
 export PDF_VISION_TESTS = 1
+# image_document needs macOS 26.
+ifeq ($(shell [ "$$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ] && echo yes),yes)
+export PDF_VISION_DOCUMENT_TESTS = 1
+endif
 endif
 
 # What `make test` must be testing: the version of the artifact just built.
