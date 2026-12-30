@@ -586,8 +586,8 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 	}
 	double median_height = Median(heights);
 	const double running_gap = ElemRunningTextGap(lines);
-	const double max_gap = MaxValue(ELEM_BLOCK_GAP_RATIO * median_height,
-	                                running_gap + ELEM_BLOCK_EXTRA_GAP_RATIO * median_height);
+	const double max_gap =
+	    MaxValue(ELEM_BLOCK_GAP_RATIO * median_height, running_gap + ELEM_BLOCK_EXTRA_GAP_RATIO * median_height);
 	// Rule 2d: when the running-text gap alone is wider than the gap-break
 	// threshold, a gap cannot separate paragraphs from lines — the paragraph
 	// gap IS the line gap (a page of one-line paragraphs set double-spaced).
@@ -606,17 +606,15 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 			                               ? max_gap
 			                               : MaxValue(max_gap, ELEM_UNSPACED_BLOCK_GAP_RATIO * median_height);
 			bool gap_break = median_height > 0 && gap > cur_max_gap; // rule 2a
-			bool font_break =
-			    prev.size_signal > 0 && cur.size_signal > 0 &&
-			    std::fabs(cur.size_signal - prev.size_signal) >
-			        ELEM_FONT_CHANGE_RATIO * MinValue(prev.size_signal, cur.size_signal); // rule 2b
-			bool list_break = ElemIsListMarkerLine(cur.text); // rule 2c
+			bool font_break = prev.size_signal > 0 && cur.size_signal > 0 &&
+			                  std::fabs(cur.size_signal - prev.size_signal) >
+			                      ELEM_FONT_CHANGE_RATIO * MinValue(prev.size_signal, cur.size_signal); // rule 2b
+			bool list_break = ElemIsListMarkerLine(cur.text);                                           // rule 2c
 			// A sentence that ends on a line of its own ends the paragraph
 			// with it; gap >= 0 keeps overlapping lines (superscripts, rules)
 			// from splitting on a stray stop.
 			bool sentence_break = wide_spacing && gap >= 0 && ElemEndsSentence(prev.text); // rule 2d
-			start_new = gap_break || font_break || list_break || sentence_break || prev.table >= 0 ||
-			            cur.table >= 0;
+			start_new = gap_break || font_break || list_break || sentence_break || prev.table >= 0 || cur.table >= 0;
 		}
 		if (start_new) {
 			blocks.emplace_back();

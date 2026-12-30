@@ -38,12 +38,14 @@ WHERE page_number = 2 AND text = 'Page Two Heading';
 ----
 heading
 
-# Each filler paragraph stands alone, in reading order
+# Each filler paragraph stands alone, in reading order — except filler 1,
+# which rides inside the '• beta' list item above, so 33 of the 34 fillers
+# are standalone paragraphs
 query I
 SELECT COUNT(*) FROM read_pdf_elements('test/data/wide_spacing_elements.pdf')
 WHERE element_type = 'paragraph' AND starts_with(text, 'Filler paragraph number');
 ----
-34
+33
 
 query I
 SELECT text FROM read_pdf_elements('test/data/wide_spacing_elements.pdf')
