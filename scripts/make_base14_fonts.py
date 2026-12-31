@@ -18,6 +18,8 @@ from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
 from reportlab.pdfbase._fontdata import encodings
 
+from embed_base14_fonts import read_metrics
+
 OFL = "Digitized data copyright (c) 2010 Google Corporation; Copyright (c) 2012 Red Hat, Inc. SIL Open Font License 1.1"
 BSD = "Copyright 2014 Foxit Software Inc. and The PDFium Authors. BSD license"
 TEXT = {"n0190": ("LiberationSans", "PdfSans"), "n0210": ("LiberationSerif", "PdfSerif"), "n0220": ("LiberationMono", "PdfMono")}
@@ -30,11 +32,11 @@ class Type1Pen(BasePen):
 
     def __init__(self, glyphs, scale):
         super().__init__(glyphs)
-        self.scale, self.at, self.out = scale, (0, 0), []
+        self.scale, self.across, self.at, self.out = scale, 1.0, (0, 0), []
 
     def to(self, *points):
         for x, y in points:
-            x, y = round(x * self.scale), round(y * self.scale)
+            x, y = round(x * self.scale * self.across), round(y * self.scale)
             yield from (x - self.at[0], y - self.at[1])
             self.at = (x, y)
 
@@ -51,19 +53,21 @@ class Type1Pen(BasePen):
         self.out.append("closepath")
 
 
-# Where Liberation, which follows Arial, is not as wide as Adobe's Helvetica and Times. The letter is centred in the right width.
-WIDTHS = {"divide": (584, 584, 584, 584, 564, 570, 675, 570), "plusminus": (584, 584, 584, 584, 564, 570, 675, 570), "macron": (333,) * 8,
-          "periodcentered": (278, 278, 278, 278, 250, 250, 250, 250), "mu": (556, 611, 556, 611, 500, 556, 500, 576)}
-
-
-def write(out, name, notice, glyphs, chars, scale, turn, encoding, angle, fixed, widths=None):
+def write(out, name, notice, glyphs, chars, scale, turn, encoding, angle, fixed, widths):
     """`chars`: glyph name in the new font -> glyph name in the old one."""
     box, body = [0, 0, 0, 0], []
     for new, old in chars.items():
         width = round(glyphs[old].width * scale)
-        wanted = (widths or {}).get(new, width)
+        wanted = widths.get(new, width)
         pen, bounds = Type1Pen(glyphs, scale), BoundsPen(glyphs)
-        pen.at = (round((width - wanted) / 2), 0)  # the origin moves, not the outline
+        # Where Liberation, which follows Arial, is not as wide as Adobe's Helvetica and Times: a sign is made narrower or
+        # gets more room on both sides, and a letter keeps its place, with the caron beside it reaching over its end.
+        if new[0] in "dtlL" and new[1:] == "caron":
+            pass
+        elif wanted < width:
+            pen.across = wanted / width
+        else:
+            pen.at = (round((width - wanted) / 2), 0)  # the origin moves, not the outline
         glyphs[old].draw(ReverseContourPen(pen) if turn else pen)
         glyphs[old].draw(bounds)
         if bounds.bounds:
@@ -115,19 +119,27 @@ cleartomark
 
 def main():
     liberation, foxit, out = map(pathlib.Path, sys.argv[1:4])
+    metrics = read_metrics(out / "adobe_metrics.csv")
     names = {value: name for name, value in reversed(list(agl.AGL2UV.items()))} | agl.UV2AGL
-    names |= {0xB9: "onesuperior", 0xB2: "twosuperior", 0xB3: "threesuperior", 0xFB01: "fi", 0xFB02: "fl", 0xB5: "mu", 0x3BC: "uni03BC", 0x2126: "Omega", 0x3A9: "uni03A9", 0x2206: "Delta", 0x394: "uni0394", 0x162: "Tcommaaccent", 0x163: "tcommaaccent"}
+    # Adobe's fonts have these, some under names that its list of glyphs gives to no character or to another one.
+    names |= {ord(letter): name for name, letter in {
+        "onesuperior": "¹", "twosuperior": "²", "threesuperior": "³", "fi": "ﬁ", "fl": "ﬂ", "mu": "µ", "uni03BC": "μ",
+        "Omega": "Ω", "uni03A9": "Ω", "Delta": "∆", "uni0394": "Δ", "Tcommaaccent": "Ţ", "tcommaaccent": "ţ",
+        "Gcommaaccent": "Ģ", "gcommaaccent": "ģ", "Kcommaaccent": "Ķ", "kcommaaccent": "ķ", "Lcommaaccent": "Ļ",
+        "lcommaaccent": "ļ", "Ncommaaccent": "Ņ", "ncommaaccent": "ņ", "Rcommaaccent": "Ŗ", "rcommaaccent": "ŗ",
+        "Scommaaccent": "Ș", "scommaaccent": "ș"}.items()}
     for prefix, (family, new) in TEXT.items():
         for code, style in STYLE.items():
             font = TTFont(liberation / f"{family}-{style}.ttf")
             cmap = font.getBestCmap()
-            widths = {} if new == "PdfMono" else {name: all_[4 * (new == "PdfSerif") + list(STYLE).index(code)] for name, all_ in WIDTHS.items()}
             chars = {".notdef": ".notdef"}
             for first, last in RANGES:
                 for letter in range(first, last + 1):
                     if letter in cmap and letter not in (0xA0, 0xAD):
                         chars[names.get(letter, "uni%04X" % letter)] = cmap[letter]
-            write(out / f"{prefix}{code}l.pfb", f"{new}-{style}", OFL, font.getGlyphSet(), chars, 1000 / font["head"].unitsPerEm, True, None, font["post"].italicAngle, new == "PdfMono", widths)
+            chars["commaaccent"] = cmap[0x326]
+            write(out / f"{prefix}{code}l.pfb", f"{new}-{style}", OFL, font.getGlyphSet(), chars, 1000 / font["head"].unitsPerEm, True, None, font["post"].italicAngle, new == "PdfMono",
+                  metrics[f"{prefix}{code}l.pfb"])
     for source, target, new, codes in (
         ("FoxitSymbol", "s050000l", "PdfSymbol", "SymbolEncoding"),
         ("FoxitDingbats", "d050000l", "PdfDingbats", "ZapfDingbatsEncoding"),
@@ -137,7 +149,7 @@ def main():
         fonts.decompile(io.BytesIO(bytes(int(v, 16) for v in re.findall(r"0x[0-9a-fA-F]+", array))), None)
         font = fonts[0]
         encoding = {i: n for i, n in enumerate(encodings[codes]) if n}  # PDFium keeps the codes in its program, not in the font
-        write(out / f"{target}.pfb", new, BSD, _Glyphs(font), {n: n for n in font.getGlyphOrder()}, 1.0, False, encoding, 0, False)
+        write(out / f"{target}.pfb", new, BSD, _Glyphs(font), {n: n for n in font.getGlyphOrder()}, 1.0, False, encoding, 0, False, metrics[f"{target}.pfb"])
 
 
 class _Glyphs(dict):

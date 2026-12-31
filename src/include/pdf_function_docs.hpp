@@ -189,6 +189,10 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "SELECT * FROM pdf_ocr('document.pdf', 'searchable.pdf');"},
     {"poppler_version", PdfFunctionForm::SCALAR, "", "Return the version of Poppler, the library that reads PDFs.",
      "SELECT poppler_version();"},
+    {"pdf_licenses", PdfFunctionForm::SCALAR, "",
+     "Return the copyright notices and licenses of the fonts, the OCR model and the character maps that are built into "
+     "the extension.",
+     "SELECT pdf_licenses();"},
     {"read_pdf_elements", PdfFunctionForm::TABLE, "files",
      "Deprecated compatibility alias: use read_pdf(files, grain := 'element'), which returns the same rows. "
      "Will be removed no earlier than 1.0.",

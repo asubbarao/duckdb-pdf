@@ -123,6 +123,7 @@ WHERE function_name = 'read_pdf';
 | `image_straighten` | `SELECT` | The page in a photo, cut out and flat. |
 | **Other** | | |
 | `poppler_version` | `SELECT` | The version of the library that reads PDFs. |
+| `pdf_licenses` | `SELECT` | The licenses of the fonts and data built into the extension. |
 
 `read_pdf_elements` and `pdf_to_text` are [old names](#migration).
 
@@ -586,8 +587,9 @@ per page and uses all threads: on 137 pages it took 1,060 ms per page on 1 threa
 on 15. Both read about equally well: Vision found 97% of the words and Tesseract 96%, with 9.5% and
 8.5% wrong characters.
 
-- With `layout := 'auto'` the words are put into lines and columns as those of a text page are, so the row of a table is
-  one line. `'raw'`, `'reading'` and `'physical'` give the lines in Vision's own order, column after column.
+- With `layout := 'auto'` a table comes out row by row when its cells stand level on a page without running text beside
+  them. Other pages, and `'raw'`, `'reading'` and `'physical'`, keep Vision's own order, which gives a table column
+  after column.
 - `ocr_language` takes Tesseract's codes (`eng`, `fra`, `deu`, `chi_sim`) or Vision's own names (`en-US`,
   `fr-FR`). `'auto'` finds the language (macOS 13). An unknown one is an error that lists the
   languages of your system.
@@ -736,4 +738,5 @@ It is built on [Poppler](https://poppler.freedesktop.org/) (reading and drawing)
 [qpdf](https://qpdf.sourceforge.io/) (changing and writing files) and Tesseract (OCR).
 
 GPL-2.0-or-later. Who distributes binaries linked with Poppler has to provide the source.
-See [LICENSE](LICENSE).
+See [LICENSE](LICENSE). The built-in fonts, OCR model and character maps have licenses of their own, which
+`SELECT pdf_licenses()` prints: keep that text with a copy of the binary.

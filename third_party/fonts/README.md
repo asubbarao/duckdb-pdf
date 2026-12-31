@@ -22,7 +22,7 @@ linked.
 - Symbol and ZapfDingbats: `FoxitSymbol` and `FoxitDingbats` of
   [PDFium](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/core/fxge/fontdata/chromefontdata/).
 - Made by `scripts/make_base14_fonts.py`. Every glyph that Adobe's metrics of the 14 fonts name is there, and as wide as
-  Adobe says. The outlines have no hints.
+  Adobe says: `adobe_metrics.csv` has them, and the build stops where a font differs. The outlines have no hints.
 
 ## Mapping (PDF name → file on disk)
 
@@ -45,4 +45,4 @@ linked.
 
 ## License
 
-SIL Open Font License 1.1 and BSD, both in `LICENSE`. The fonts may be put into documents of any license.
+SIL Open Font License 1.1 and BSD, both in `LICENSE`, which `pdf_licenses()` prints. The fonts may be put into documents of any license.

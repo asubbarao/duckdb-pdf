@@ -1,0 +1,21 @@
+# name: test/sql/pdf_licenses.test
+# description: the licenses of built-in fonts and data go with the binary, as they ask for
+# group: [sql]
+
+require pdf
+
+# The notices, and the terms that have to be reproduced: OFL for the text fonts, BSD for the
+# symbol fonts and the character maps, Apache for the OCR model.
+query I
+SELECT list_filter(['Digitized data copyright (c) 2010 Google Corporation', 'Reserved Font Name Liberation',
+                    'SIL OPEN FONT LICENSE Version 1.1', 'THE FONT SOFTWARE IS PROVIDED "AS IS"',
+                    'Copyright 2014 The PDFium Authors', 'Redistributions in binary form must reproduce',
+                    'Copyright 1990-2023 Adobe', 'Apache License', 'TERMS AND CONDITIONS'],
+                   lambda part: NOT contains(pdf_licenses(), part));
+----
+[]
+
+query I
+SELECT count(*) FROM (SELECT pdf_licenses() AS text FROM range(3)) WHERE text IS NOT NULL;
+----
+3

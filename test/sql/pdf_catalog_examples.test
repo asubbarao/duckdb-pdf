@@ -15,7 +15,7 @@ FROM (SELECT DISTINCT unnest(examples) AS example
 query I
 SELECT count(*) FROM examples;
 ----
-27
+28
 
 # An example for each form of a function, with every option the scalar functions take.
 query I
@@ -52,7 +52,7 @@ statement ok
 SELECT count(*) FROM pdf_render('test/data/hello.pdf', output_dir := '{TEST_DIR}/parts', dpi := 10);
 
 # to_pdf needs an Office application and image_barcodes needs macOS: both are only bound.
-loop i 0 27
+loop i 0 28
 
 statement ok
 SET VARIABLE example = (

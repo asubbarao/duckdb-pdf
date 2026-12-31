@@ -24,6 +24,7 @@ Usage:
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -44,6 +45,67 @@ BASE14 = [
     ("Symbol", "s050000l.pfb"),
     ("ZapfDingbats", "d050000l.pfb"),
 ]
+
+
+def read_metrics(path: Path) -> dict[str, dict[str, int]]:
+    """Adobe's widths: file name -> glyph name -> thousandths of the font size."""
+    metrics: dict[str, dict[str, int]] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("#"):
+            filename, glyph, width = line.split(",")
+            metrics.setdefault(filename, {})[glyph] = int(width)
+    return metrics
+
+
+def decrypt(data: bytes, key: int) -> bytes:
+    out = bytearray()
+    for byte in data:
+        out.append(byte ^ key >> 8)
+        key = (byte + key) * 52845 + 22719 & 0xFFFF
+    return bytes(out[4:])
+
+
+def glyph_widths(pfb: bytes) -> dict[str, int]:
+    """The width of each glyph of a Type 1 font, read from its program."""
+    secret, pos = b"", 0
+    while pfb[pos + 1] != 3:
+        length = int.from_bytes(pfb[pos + 2 : pos + 6], "little")
+        if pfb[pos + 1] == 2:
+            secret += pfb[pos + 6 : pos + 6 + length]
+        pos += 6 + length
+    program = decrypt(secret, 55665)
+    widths = {}
+    for found in re.finditer(rb"/([A-Za-z0-9._]+) (\d+) (?:RD|-\|) ", program):
+        code = decrypt(program[found.end() : found.end() + min(int(found[2]), 24)], 4330)
+        numbers, i = [], 0
+        while code[i] >= 32 or code[i] == 12:
+            byte = code[i]
+            if byte == 12:  # div
+                numbers[-2:] = [numbers[-2] / numbers[-1]]
+                i += 2
+            elif byte < 247:
+                numbers.append(byte - 139)
+                i += 1
+            elif byte < 255:
+                high = (byte - 247) * 256 + 108 if byte < 251 else (251 - byte) * 256 - 108
+                numbers.append(high + code[i + 1] if byte < 251 else high - code[i + 1])
+                i += 2
+            else:
+                numbers.append(int.from_bytes(code[i + 1 : i + 5], "big", signed=True))
+                i += 5
+        widths[found[1].decode()] = round(numbers[1])  # hsbw: side bearing, width
+    return widths
+
+
+def differences(font_dir: Path) -> list[str]:
+    """Where the fonts do not have a glyph of Adobe's, or not at its width."""
+    found = []
+    for filename, wanted in read_metrics(font_dir / "adobe_metrics.csv").items():
+        widths = glyph_widths((font_dir / filename).read_bytes())
+        found += [f"{filename}: no {glyph}" for glyph in wanted if glyph not in widths]
+        found += [f"{filename}: {glyph} is {widths[glyph]} wide, not {width}" for glyph, width in wanted.items()
+                  if widths.get(glyph, width) != width]
+    return found
 
 
 def c_ident(filename: str) -> str:
@@ -80,6 +142,11 @@ def main() -> int:
             print(f"missing font file: {path}", file=sys.stderr)
             return 1
         blobs.append((base14_name, filename, path.read_bytes()))
+
+    wrong = differences(font_dir)
+    if wrong:
+        print("fonts that differ from Adobe's metrics:", *wrong[:40], f"{len(wrong)} in all", sep="\n  ", file=sys.stderr)
+        return 1
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open("w", encoding="utf-8") as out:

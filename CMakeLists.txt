@@ -73,6 +73,7 @@ add_custom_command(
   COMMAND ${Python3_EXECUTABLE} ${BASE14_FONT_SCRIPT} ${BASE14_FONT_DIR}
           ${BASE14_FONT_GEN}
   DEPENDS ${BASE14_FONT_SCRIPT} ${BASE14_FONT_FILES}
+          ${BASE14_FONT_DIR}/adobe_metrics.csv
   COMMENT "Embedding base-14 substitute fonts into base14_font_data.cpp"
   VERBATIM)
 add_custom_command(
@@ -87,6 +88,24 @@ add_custom_command(
   COMMAND ${Python3_EXECUTABLE} ${CMAPS_SCRIPT} ${CMAPS_DATA} ${CMAPS_GEN}
   DEPENDS ${CMAPS_SCRIPT} ${CMAPS_DATA}
   COMMENT "Embedding the CJK encodings into cmaps_embed.cpp"
+  VERBATIM)
+# licenses_embed.cpp — generated: what pdf_licenses() returns. The licenses of these
+# fonts and data ask for their text to go with a binary.
+set(LICENSES_GEN ${CMAKE_CURRENT_BINARY_DIR}/licenses_embed.cpp)
+set(LICENSES_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_licenses.py)
+set(LICENSES_FONTS ${BASE14_FONT_DIR}/LICENSE)
+set(LICENSES_TESSDATA ${TESSDATA_DIR}/LICENSE.tessdata_fast)
+set(LICENSES_CMAPS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cmaps/LICENSE.md)
+add_custom_command(
+  OUTPUT ${LICENSES_GEN}
+  COMMAND
+    ${Python3_EXECUTABLE} ${LICENSES_SCRIPT} ${LICENSES_GEN}
+    "Fonts=${LICENSES_FONTS}"
+    "Tesseract model for English (tessdata_fast)=${LICENSES_TESSDATA}"
+    "Chinese, Japanese and Korean character maps (cmap-resources)=${LICENSES_CMAPS}"
+  DEPENDS ${LICENSES_SCRIPT} ${LICENSES_FONTS} ${LICENSES_TESSDATA}
+          ${LICENSES_CMAPS}
+  COMMENT "Embedding the licenses of fonts and data into licenses_embed.cpp"
   VERBATIM)
 set(EXTENSION_SOURCES
     src/pdf_extension.cpp
@@ -181,7 +200,8 @@ set(EXTENSION_SOURCES
     src/page_scan.cpp
     ${BASE14_FONT_GEN}
     ${TESSDATA_GEN}
-    ${CMAPS_GEN})
+    ${CMAPS_GEN}
+    ${LICENSES_GEN})
 
 # vision_ocr.mm — Apple Vision only (Objective-C++, ARC). Other platforms get a
 # stub that reports the backend as unavailable.
@@ -307,6 +327,7 @@ endif()
 set_source_files_properties(${BASE14_FONT_GEN} PROPERTIES GENERATED TRUE)
 set_source_files_properties(${TESSDATA_GEN} PROPERTIES GENERATED TRUE)
 set_source_files_properties(${CMAPS_GEN} PROPERTIES GENERATED TRUE)
+set_source_files_properties(${LICENSES_GEN} PROPERTIES GENERATED TRUE)
 
 # C++ isolation (NOT on the DuckDB-facing sources — ODR with C++11
 # libduckdb_static): qpdf_*.cpp + content_redactor.cpp — qpdf headers need C++17
