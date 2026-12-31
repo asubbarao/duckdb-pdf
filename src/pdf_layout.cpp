@@ -732,7 +732,7 @@ static bool LayoutPartsRows(const std::vector<LayoutWord> &words, const std::pai
 			lines[1].push_back(static_cast<double>(row.second.right));
 		}
 	}
-	const size_t shorter_side = MinValue(lines[0].size(), lines[1].size());
+	const size_t shorter_side = MinValue(lines[0].size(), lines[1].size()), lines_on_right = lines[1].size();
 	bool is_prose = true, has_values = false;
 	for (const int side : {0, 1}) {
 		has_values = has_values || static_cast<double>(alphabetic[side]) <
@@ -745,7 +745,10 @@ static bool LayoutPartsRows(const std::vector<LayoutWord> &words, const std::pai
 		return false;
 	}
 	if (!order_known) {
-		return full_rows >= 3 && 10 * full_rows >= 8 * shorter_side && has_values && !is_prose;
+		// Amounts alone on the right are no column to read, so fewer rows have to be full: an
+		// invoice also has a title, an address or references that stand beside nothing.
+		const bool only_amounts = 2 * values > lines_on_right && 2 * alphabetic[1] < total[1];
+		return full_rows >= 3 && 10 * full_rows >= (only_amounts ? 5 : 8) * shorter_side && has_values && !is_prose;
 	}
 	return full_rows >= 3 && changes + 1 >= 2 * full_rows && !is_prose;
 }

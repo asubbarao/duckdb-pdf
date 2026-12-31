@@ -376,9 +376,10 @@ static bool RetryAtDoubleDpi(const PdfOptions &po, const pdf_ocr::Options &opt, 
 	return po.ocr_retry && opt.backend == pdf_ocr::Backend::Tesseract && confidence < 55 && po.ocr_dpi < 400;
 }
 
-// The words Tesseract read, put into lines and columns the way the words of a text page
-// are. Its own text follows the blocks it cut the page into, which splits a table without
-// rules into columns: every description of an invoice first, and the amounts at the end.
+// The words of a scan, put into lines and columns the way the words of a text page are.
+// Tesseract's and Vision's own text follows the blocks they cut the page into, which splits
+// a table without rules into columns: every description of an invoice first, and the
+// amounts at the end.
 static pdf_ocr::TextResult OcrPageLaidOut(poppler::page *page, const PdfOptions &po, bool best_effort,
                                           int32_t *dpi_used) {
 	const auto read = OcrPageWords(page, po, best_effort, dpi_used);
@@ -400,9 +401,13 @@ static pdf_ocr::TextResult OcrPageLaidOut(poppler::page *page, const PdfOptions 
 
 pdf_ocr::TextResult OcrPageResult(poppler::page *page, const PdfOptions &po, bool best_effort, int32_t *dpi_used) {
 	auto opt = MakeOcrOptions(po, best_effort);
-	// Chinese and Japanese have no spaces to tell the columns of a page from its text by.
-	const bool has_spaces = opt.language.rfind("chi", 0) != 0 && opt.language.rfind("jpn", 0) != 0;
-	if (opt.backend == pdf_ocr::Backend::Tesseract && LayoutIsAuto(po.layout) && has_spaces) {
+	// Chinese and Japanese have no spaces to tell the columns of a page from its text by. The
+	// second pair of names is Vision's.
+	bool has_spaces = true;
+	for (const char *without : {"chi", "jpn", "zh", "ja"}) {
+		has_spaces = has_spaces && opt.language.rfind(without, 0) != 0;
+	}
+	if (opt.backend != pdf_ocr::Backend::External && LayoutIsAuto(po.layout) && has_spaces) {
 		return OcrPageLaidOut(page, po, best_effort, dpi_used);
 	}
 	auto [first, dpi] = OcrAtCandidateDpis<pdf_ocr::TextResult>(po, [&](int32_t candidate_dpi) {

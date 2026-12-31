@@ -16,3 +16,16 @@ Clock oil, 50 ml bottle 12 $4.25 $51.00
 Brass pendulum rod 2 $38.50 $77.00
 Glass dome, hand blown 1 $145.00 $145.00
 Labour, hours 6.5 $60.00 $390.00
+
+# scan_invoice_references.pdf is made by test/data/gen_scan_invoice_references.py. Its title
+# and references stand beside no amount, and the names are no column of their own for that.
+query I
+SELECT line
+FROM (SELECT unnest(string_split(text, chr(10))) AS line FROM read_pdf('test/data/scan_invoice_references.pdf'))
+WHERE regexp_matches(line, '^(Wire|Gasket|Bronze|Ledger|Service)');
+----
+Wire rope sling 14 54.05 756.70
+Gasket kit 2 302.29 604.58
+Bronze check valve 9 202.03 1,818.27
+Ledger stock 10 422.40 4,224.00
+Service call 10 136.04 1,360.40
