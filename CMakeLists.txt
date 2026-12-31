@@ -26,7 +26,7 @@ include_directories(src/include)
 # the other sources — DuckDB + poppler-cpp (no tesseract/leptonica/qpdf
 # headers). ocr_ops.cpp       — tesseract + leptonica only (no
 # duckdb/poppler/qpdf). qpdf_ops.cpp      — qpdf only, forced C++17 (see below).
-# base14_font_data.cpp — generated: embedded URW base-14 OTFs for poppler.
+# base14_font_data.cpp — generated: embedded base-14 substitutes for poppler.
 # tessdata_embed.cpp  — generated: eng.traineddata (tessdata_fast) for zero-host
 # OCR.
 #
@@ -73,7 +73,7 @@ add_custom_command(
   COMMAND ${Python3_EXECUTABLE} ${BASE14_FONT_SCRIPT} ${BASE14_FONT_DIR}
           ${BASE14_FONT_GEN}
   DEPENDS ${BASE14_FONT_SCRIPT} ${BASE14_FONT_FILES}
-  COMMENT "Embedding URW base-14 substitute fonts into base14_font_data.cpp"
+  COMMENT "Embedding base-14 substitute fonts into base14_font_data.cpp"
   VERBATIM)
 add_custom_command(
   OUTPUT ${TESSDATA_GEN}
