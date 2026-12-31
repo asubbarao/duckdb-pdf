@@ -741,13 +741,16 @@ static bool LayoutPartsRows(const std::vector<LayoutWord> &words, const std::pai
 		           static_cast<double>(alphabetic[side]) >=
 		               LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO * static_cast<double>(total[side]);
 	}
-	if (only_values && 2 * values <= full_rows) {
+	// On a scan it is enough that values make up most of the right side, behind a word such as
+	// "Paid" at the start of each line.
+	const bool right_is_values = !order_known && 2 * alphabetic[1] < total[1];
+	if (only_values && 2 * values <= full_rows && !right_is_values) {
 		return false;
 	}
 	if (!order_known) {
 		// Amounts alone on the right are no column to read, so fewer rows have to be full: an
 		// invoice also has a title, an address or references that stand beside nothing.
-		const bool only_amounts = 2 * values > lines_on_right && 2 * alphabetic[1] < total[1];
+		const bool only_amounts = right_is_values && 2 * values > lines_on_right;
 		return full_rows >= 3 && 10 * full_rows >= (only_amounts ? 5 : 8) * shorter_side && has_values && !is_prose;
 	}
 	return full_rows >= 3 && changes + 1 >= 2 * full_rows && !is_prose;

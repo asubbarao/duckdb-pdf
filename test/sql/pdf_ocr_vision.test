@@ -89,6 +89,25 @@ Dawson Open 05/19/2025 27,300.00
 
 endloop
 
+# Words such as "Paid" at the start of the right half do not make it a column of its own.
+query I
+SELECT text FROM read_pdf('test/data/scan_results_table.pdf', ocr_backend := 'vision', grain := 'line')
+WHERE regexp_matches(text, '^(Millhaven|Cinderfield|Ashgrove)');
+----
+Cinderfield 22 Yolanda Lindqvist Fail 48 305.63
+Millhaven 19 Priya Delacourt Pass 82 118.40
+Ashgrove 3 Ingrid Delacourt Recheck 61 95.17
+
+# Handwriting climbs and falls along a line. Each line keeps its words.
+query I
+SELECT text FROM read_pdf('test/data/scan_wavy_lines.pdf', ocr_backend := 'vision', grain := 'line');
+----
+The meeting began at nine and
+nobody had brought the maps that
+we needed for the northern road
+so the plan was put off again
+until the first week of October
+
 # Rotated, cropped pages share the frame Tesseract uses. The two engines read
 # the digits differently (Tesseract: SECRET90/65), so match on the word's prefix.
 query I
