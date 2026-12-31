@@ -377,9 +377,10 @@ static bool RetryAtDoubleDpi(const PdfOptions &po, const pdf_ocr::Options &opt, 
 }
 
 // The words of a scan, put into lines and columns the way the words of a text page are.
-// Tesseract's and Vision's own text follows the blocks they cut the page into, which splits
-// a table without rules into columns: every description of an invoice first, and the
-// amounts at the end.
+// Tesseract's own text follows the blocks it cut the page into, which splits a table without
+// rules into columns: every description of an invoice first, and the amounts at the end.
+// Vision's does the same, but it tells columns of text apart better than their boxes do. So it
+// stays, unless its lines are the cells of rows.
 static pdf_ocr::TextResult OcrPageLaidOut(poppler::page *page, const PdfOptions &po, bool best_effort,
                                           int32_t *dpi_used) {
 	const auto read = OcrPageWords(page, po, best_effort, dpi_used);
@@ -387,6 +388,22 @@ static pdf_ocr::TextResult OcrPageLaidOut(poppler::page *page, const PdfOptions 
 	words.reserve(read.words.size());
 	for (auto &word : read.words) {
 		words.push_back(LayoutWordFromOcr(word));
+	}
+	std::vector<int> line_of;
+	for (auto &word : read.words) {
+		if (word.line >= 0) {
+			line_of.push_back(word.line);
+		}
+	}
+	if (!words.empty() && line_of.size() == words.size() && !LayoutScanHasRows(words, line_of)) {
+		pdf_ocr::TextResult out;
+		for (size_t i = 0; i < words.size(); i++) {
+			out.text += (i == 0 ? "" : line_of[i] == line_of[i - 1] ? " " : "\n") + words[i].text;
+		}
+		out.text += "\n";
+		out.confidence = read.confidence;
+		out.backend_used = read.backend_used;
+		return out;
 	}
 	auto size = PageDisplayDimensions(*page);
 	if (read.rotation % 180 != 0) {

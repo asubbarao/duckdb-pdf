@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Generate two image-only scans for the layout of words that Apple Vision reads.
+"""Generate three image-only scans for the layout of words that Apple Vision reads.
 
 ``scan_results_table.pdf`` leans by 3 degrees and has a table without lines whose right half
 starts with a word on every row, before the numbers. ``scan_wavy_lines.pdf`` has lines of text
 that climb and fall by more than the space between them, as handwriting and curled paper do.
+``scan_prose_and_figures.pdf`` has running text beside a column of figures that is set by itself,
+at another line spacing.
 
 Regenerate with (Pillow is the only dependency):
 
@@ -26,6 +28,16 @@ WAVES = [
     "so the plan was put off again",
     "until the first week of October",
 ]
+
+
+PROSE = """The committee noted that rainfall over the northern basin was smaller than expected and that
+rivers ran low through the spring while farmers waited for relief from their council which met again before the
+harvest to discuss wells pumps canals and older dams along every valley of the district and the towns below them
+where the water had been rationed since the first warm days of the year and where nobody believed that a new
+reservoir would be ready before another dry summer had passed over the fields and orchards of the whole region
+although the engineers had promised it more than once and had shown their drawings to anyone who asked for them
+in the hall beside the station every second evening until the last train left and the lamps were put out again"""
+FIGURE_SPACING = 50
 
 
 def font(size):
@@ -67,6 +79,22 @@ def main():
             draw.text((x, 200 + i * 76 + 85 * math.sin((x - 160) / 1100 * math.pi + i * 0.2)), letter, fill=0, font=letters)
             x += draw.textlength(letter, font=letters)
     save(page, "scan_wavy_lines.pdf")
+
+    page = Image.new("L", (1700, 2200), 255)
+    draw = ImageDraw.Draw(page)
+    letters = font(27)
+    y, line = 220, ""
+    for word in (PROSE + " " + PROSE).split():
+        if draw.textlength(f"{line} {word}", font=letters) > 700:
+            draw.text((160, y), line, fill=0, font=letters)
+            y, line = y + 33, word
+        else:
+            line = f"{line} {word}".strip()
+    draw.text((160, y), line, fill=0, font=letters)
+    for i in range(20):
+        for x, text in ((1220, f"{1204 + i * i * 17 + i * 91:,}"), (1450, str(1990 + i))):
+            draw.text((x - draw.textlength(text, font=letters), 220 + i * FIGURE_SPACING), text, fill=0, font=letters)
+    save(page, "scan_prose_and_figures.pdf")
 
 
 if __name__ == "__main__":

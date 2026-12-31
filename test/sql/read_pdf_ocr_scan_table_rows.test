@@ -29,3 +29,12 @@ Gasket kit 2 302.29 604.58
 Bronze check valve 9 202.03 1,818.27
 Ledger stock 10 422.40 4,224.00
 Service call 10 136.04 1,360.40
+
+# Running text beside figures that are set by themselves, at another line spacing: some lines
+# are level by chance, but they are no rows (test/data/gen_scan_rows_and_waves.py).
+query II
+SELECT count(*) FILTER (regexp_matches(text, '[a-z]{4}') AND regexp_matches(text, '\d')),
+       count(*) FILTER (regexp_full_match(text, '[\d,. ]+')) >= 18
+FROM read_pdf('test/data/scan_prose_and_figures.pdf', grain := 'line');
+----
+0	true

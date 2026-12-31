@@ -98,9 +98,18 @@ Cinderfield 22 Yolanda Lindqvist Fail 48 305.63
 Millhaven 19 Priya Delacourt Pass 82 118.40
 Ashgrove 3 Ingrid Delacourt Recheck 61 95.17
 
+# Running text beside figures that are set by themselves, at another line spacing, stays apart
+# from them.
+query I
+SELECT count(*) FROM read_pdf('test/data/scan_prose_and_figures.pdf', ocr_backend := 'vision', grain := 'line')
+WHERE regexp_matches(text, '[a-z]{4}') AND regexp_matches(text, '\d');
+----
+0
+
 # Handwriting climbs and falls along a line. Each line keeps its words.
 query I
-SELECT text FROM read_pdf('test/data/scan_wavy_lines.pdf', ocr_backend := 'vision', grain := 'line');
+SELECT string_agg(word, ' ' ORDER BY x0) FROM read_pdf_words('test/data/scan_wavy_lines.pdf', ocr_backend := 'vision')
+GROUP BY line ORDER BY line;
 ----
 The meeting began at nine and
 nobody had brought the maps that
