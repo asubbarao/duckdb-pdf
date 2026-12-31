@@ -587,9 +587,10 @@ per page and uses all threads: on 137 pages it took 1,060 ms per page on 1 threa
 on 15. Both read about equally well: Vision found 97% of the words and Tesseract 96%, with 9.5% and
 8.5% wrong characters.
 
-- With `layout := 'auto'` a table comes out row by row when its cells stand level on a page without running text beside
-  them. Other pages, and `'raw'`, `'reading'` and `'physical'`, keep Vision's own order, which gives a table column
-  after column.
+- With `layout := 'auto'` some tables come out row by row: those whose cells stand level on a page without running text
+  beside them, mostly tables of short cells and numbers. Forms with labels beside values, and tables with long, wrapped
+  or wordy cells, often still come out column after column. So do other pages, and `'raw'`, `'reading'` and
+  `'physical'`, which keep Vision's own order.
 - `ocr_language` takes Tesseract's codes (`eng`, `fra`, `deu`, `chi_sim`) or Vision's own names (`en-US`,
   `fr-FR`). `'auto'` finds the language (macOS 13). An unknown one is an error that lists the
   languages of your system.
