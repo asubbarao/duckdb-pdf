@@ -233,3 +233,69 @@ statement error
 SELECT * FROM pdf_ocr('test/data/scanned.pdf', '{TEST_DIR}/vision.pdf', ocr_backend := 'vision');
 ----
 requires ocr_backend := 'tesseract'
+
+# scan_last_words.pdf: pages 2 and 3 of NASA's MSC-07684 (1973, a work of the US government), from
+# https://archive.org/details/nasa_techdoc_19730011545. At 300 dpi Vision of macOS 27 left out last
+# lines of one word without a sign, and closed the number with a Polish letter (issue 47).
+query II
+SELECT regexp_matches(text, 'into a current\s+source'), regexp_matches(text, 'passed through the\s+device\.')
+FROM read_pdf('test/data/scan_last_words.pdf', ocr := true, ocr_backend := 'vision') WHERE page = 2;
+----
+true	true
+
+query I
+SELECT regexp_extract(text, 'MSC-\S+')
+FROM read_pdf('test/data/scan_last_words.pdf', ocr := true, ocr_backend := 'vision') WHERE page = 1;
+----
+MSC-07684
+
+# The words have their boxes too: 'device.' stands below the line it belongs to, at the left.
+query II
+SELECT count(*), bool_and(x0 < 150 AND y1 > y0)
+FROM read_pdf_words('test/data/scan_last_words.pdf', ocr := true, ocr_backend := 'vision')
+WHERE page = 2 AND word = 'device.';
+----
+1	true
+
+query I
+SELECT regexp_extract(ocr_image(pdf_render('test/data/scan_last_words.pdf', 1, {dpi: 200}), {backend: 'vision'}), 'MSC-\S+');
+----
+MSC-07684
+
+# A table drawn with lines comes row by row, in lines and as a table.
+query I
+SELECT replace(text, '×', 'x') FROM read_pdf('test/data/scan_invoice_ruled.pdf', grain := 'line', ocr_backend := 'vision')
+WHERE text LIKE 'HX-2040%';
+----
+HX-2040 Hex bolt M8 x 40, zinc 250 0.18 45.00
+
+query I
+SELECT cells FROM read_pdf('test/data/scan_invoice_ruled.pdf', grain := 'table', ocr_backend := 'vision')
+WHERE cells[1] = 'GL-NTR9';
+----
+[GL-NTR9, 'Nitrile gloves, size 9', 12, 11.95, 143.40]
+
+# Vision of macOS 15 does not read the single 1 of this row, and an empty cell has to say so.
+query II
+SELECT cells[3] IN ('1', ''), cells[4:5] FROM read_pdf('test/data/scan_invoice_ruled.pdf', grain := 'table', ocr_backend := 'vision')
+WHERE cells[1] = 'FR-GRND';
+----
+true	[64.20, 64.20]
+
+# scan_stray_letters.pdf: page 11 of https://archive.org/details/nasa_techdoc_19740006719 and page 237 of
+# https://archive.org/details/NASA_NTRS_Archive_19740011377, works of the US government. In the table of the first page
+# Vision of macOS 27 read "0.8" as "0,šîŚ" and a plus sign as a Cyrillic letter. Of some 170 cells one is not settled.
+query I
+SELECT count(*) <= 2 FROM read_pdf_words('test/data/scan_stray_letters.pdf', ocr := true, ocr_backend := 'vision')
+WHERE page = 1 AND regexp_matches(word, '[\x{100}-\x{17F}\x{218}-\x{21B}\x{400}-\x{4FF}]');
+----
+true
+
+# On the second it read four lines once more as a single slanted one, "She Canter for proper function e, but", which put
+# the words of all of them under one line number.
+query II
+SELECT count(*) FILTER (line_text LIKE '%Canter%'), count(*) FILTER (line_text LIKE '%for proper functioning%')
+FROM (SELECT line, string_agg(word, ' ' ORDER BY x0) AS line_text
+      FROM read_pdf_words('test/data/scan_stray_letters.pdf', ocr := true, ocr_backend := 'vision') WHERE page = 2 GROUP BY line);
+----
+0	1

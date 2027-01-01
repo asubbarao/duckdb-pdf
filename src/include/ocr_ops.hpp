@@ -36,9 +36,8 @@
 //        shared library and call the C ABI below (pdf_ocr_plugin_recognize).
 //        This is how a Paddle/Surya/custom vision model plugs in without
 //        recompiling read_pdf.
-//     2. Otherwise return an empty result (best_effort) or throw with a
-//        message pointing at table/scalar pdf_render + the DuckDB llm/ai
-//        extension as the SQL pipeline for vision-LLM OCR.
+//     2. Otherwise Options::read_png, which asks a model behind ocr_endpoint.
+//     3. Otherwise return an empty result (best_effort) or throw.
 //
 // External plugin C ABI (stable, C linkage):
 //   extern "C" int pdf_ocr_plugin_recognize(
@@ -57,6 +56,7 @@
 //===--------------------------------------------------------------------===//
 #pragma once
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -91,11 +91,9 @@ struct Options {
 	// Absolute/relative path to a shared library implementing the C ABI above.
 	// Only consulted when backend == External.
 	std::string external_plugin;
-	// Reserved for a future in-process HTTP client. Currently never contacted
-	// from this TU (no shell, no network). Callers that set it get a clearer
-	// error message pointing at the SQL pdf_render → llm pipeline instead
-	// of a silent empty OCR result when no plugin is loaded.
-	std::string external_endpoint;
+	// Reads a page, given as a PNG, through a model behind an HTTP endpoint (ocr_endpoint.cpp).
+	// Consulted when backend == External and there is no plugin.
+	std::function<std::string(const std::string &png)> read_png;
 	// Tess SetVariable key/value pairs applied after Init (and after config).
 	// Same surface as the Tesseract CLI `-c name=value` / config-file params
 	// (e.g. tessedit_char_whitelist, classify_bln_numeric_mode).
@@ -159,6 +157,9 @@ struct WordsResult {
 	// upright, as the engine read it. Word boxes are mapped back to the image as
 	// given, so they stay in the page's frame; their `upright` boxes do not.
 	int rotation = 0;
+	// The lines drawn on the page, such as those of a table or a form, in the frame of the
+	// `upright` boxes, with no width or no height. External plugins do not give any.
+	std::vector<Box> rules;
 };
 
 struct PdfResult {
@@ -193,6 +194,22 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 // Clockwise degrees that straighten the page in an encoded image, or 0 when it is straight,
 // does not decode, or no lines of text show which way it leans.
 double ImageTilt(const unsigned char *data, size_t size);
+
+// The page in a photo, cut out and seen from straight above, as a PNG; empty without one. Finds
+// bright paper on something darker. Throws std::runtime_error when the picture does not decode.
+std::string StraightenPhoto(const unsigned char *data, size_t size);
+
+// Whether a picture of a page can be read, before the time is spent on it.
+struct ImageQuality {
+	int width = 0, height = 0;
+	// 0 to 1: the part of the steps between neighbouring pixels that goes away when the picture is
+	// blurred (Crete and others, 2007). Blurred on purpose, 21 test pages lost most of their words
+	// below 0.45, whether they were invoices, forms, faxes or photos. -1 when it is too small.
+	double sharpness = -1;
+	double tilt = 0; // as ImageTilt
+};
+// Throws std::runtime_error when the picture does not decode.
+ImageQuality MeasureImage(const unsigned char *data, size_t size);
 
 // Bundled tessdata (eng from tessdata_fast): extract to a process temp dir.
 // Implemented in generated tessdata_embed.cpp. Empty string if language is not

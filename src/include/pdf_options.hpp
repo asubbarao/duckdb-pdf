@@ -42,8 +42,9 @@ struct PdfOptions {
 	// OCR backend: "tesseract" (linked default) or "external" (plugin C ABI or
 	// SQL pdf_render → llm pipeline). See ocr_ops.hpp.
 	string ocr_backend = "tesseract";
-	string ocr_plugin;   // path to shared lib for external backend
-	string ocr_endpoint; // reserved; documented handoff only (no shell/HTTP here)
+	string ocr_plugin;                                           // path to shared lib for external backend
+	string ocr_endpoint;                                         // a server with a vision model, see ocr_endpoint.hpp
+	std::function<std::string(const std::string &png)> read_png; // asks it
 };
 
 // pdf_ocr::Options::vars uses std::string pairs (isolation TU); duckdb::string
@@ -51,7 +52,8 @@ struct PdfOptions {
 void ParseStringMapValueStd(const Value &v, std::vector<std::pair<std::string, std::string>> &out,
                             const char *param_name);
 
-void PdfCheckOcrPaths(ClientContext &context, const PdfOptions &opt);
+// Checks the files that OCR needs, and connects ocr_endpoint.
+void PdfCheckOcrPaths(ClientContext &context, PdfOptions &opt);
 
 void ValidatePageRange(const PdfOptions &o);
 

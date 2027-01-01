@@ -8,6 +8,7 @@
 #include "ocr_ops.hpp"
 #include "ocr_renderer.hpp"
 #include "pdf_interrupt.hpp"
+#include "png_writer.hpp"
 #include "vision_ocr.hpp"
 
 #include <tesseract/baseapi.h>
@@ -151,23 +152,21 @@ TextResult RecognizeExternal(const unsigned char *data, int width, int height, i
 	if (!data || width <= 0 || height <= 0) {
 		return out;
 	}
+	if (opt.external_plugin.empty() && opt.read_png) {
+		pdf_interrupt::Check();
+		out.text = opt.read_png(
+		    pdf_png::Encode({reinterpret_cast<const char *>(data), width, height, static_cast<size_t>(bytes_per_row),
+		                     format == ImageFormat::RGB24 ? pdf_png::Format::RGB : pdf_png::Format::BGRX, opt.dpi}));
+		return out;
+	}
 	if (opt.external_plugin.empty()) {
-		// No plugin, no shell: the SQL pipeline is the supported path.
-		// Message is actionable — points at pdf_render + llm.
 		if (opt.best_effort) {
 			return out;
 		}
-		std::string msg = "external OCR: no plugin loaded. Either (a) pass "
-		                  "ocr_plugin := '/path/to/libyour_ocr.so' implementing the "
-		                  "pdf_ocr_plugin_recognize C ABI (see ocr_ops.hpp), or (b) render "
-		                  "pages with pdf_render and send the PNG BLOB to a "
-		                  "vision-LLM via the DuckDB llm/ai extension (SOTA path without "
-		                  "recompiling the extension).";
-		if (!opt.external_endpoint.empty()) {
-			msg += " Note: ocr_endpoint was set but in-process HTTP is not wired "
-			       "(no shell-out); use the SQL image pipeline instead.";
-		}
-		throw std::runtime_error(msg);
+		throw std::runtime_error(
+		    "external OCR: give ocr_endpoint := 'http://127.0.0.1:8080/v1/chat/completions', the "
+		    "address of a server with a vision model, or ocr_plugin := '/path/to/libyour_ocr.so', a "
+		    "library with the C interface of ocr_ops.hpp");
 	}
 	std::lock_guard<std::mutex> guard(PluginMutex());
 	PluginHandle plugin = LoadPlugin(opt.external_plugin);
@@ -1077,6 +1076,249 @@ int TurnOfWords(tesseract::ResultIterator &words) {
 	return 90 * static_cast<int>(std::max_element(upright_after, upright_after + 4) - upright_after);
 }
 
+// A page in a photo, seen from straight above. `corners` say where its corners lie in the photo,
+// in pixels from the top left: first the top left one, then clockwise.
+struct FlatPage {
+	Pix *pix = nullptr;
+	double corners[4][2] = {};
+
+	FlatPage() = default;
+	FlatPage(const FlatPage &) = delete;
+	FlatPage &operator=(const FlatPage &) = delete;
+	~FlatPage() {
+		pixDestroy(&pix);
+	}
+
+	// Where a point of the flat page lies in the photo: the projection that maps the unit square
+	// to the four corners (Heckbert, 1989).
+	void InPhoto(double &x, double &y) const {
+		const double u = x / pixGetWidth(pix), v = y / pixGetHeight(pix);
+		const auto &p00 = corners[0], &p10 = corners[1], &p11 = corners[2], &p01 = corners[3];
+		const double dx1 = p10[0] - p11[0], dx2 = p01[0] - p11[0], sx = p00[0] - p10[0] + p11[0] - p01[0];
+		const double dy1 = p10[1] - p11[1], dy2 = p01[1] - p11[1], sy = p00[1] - p10[1] + p11[1] - p01[1];
+		const double area = dx1 * dy2 - dx2 * dy1;
+		const double g = (sx * dy2 - dx2 * sy) / area, h = (dx1 * sy - sx * dy1) / area;
+		const double depth = g * u + h * v + 1;
+		x = ((p10[0] - p00[0] + g * p10[0]) * u + (p01[0] - p00[0] + h * p01[0]) * v + p00[0]) / depth;
+		y = ((p10[1] - p00[1] + g * p10[1]) * u + (p01[1] - p00[1] + h * p01[1]) * v + p00[1]) / depth;
+	}
+
+	// The box around a box of the flat page, in the photo.
+	Box InPhoto(const Box &box) const {
+		Box out {1e9, 1e9, -1e9, -1e9};
+		for (const double x : {box.x0, box.x1}) {
+			for (const double y : {box.y0, box.y1}) {
+				double photo_x = x, photo_y = y;
+				InPhoto(photo_x, photo_y);
+				out.x0 = std::min(out.x0, photo_x);
+				out.y0 = std::min(out.y0, photo_y);
+				out.x1 = std::max(out.x1, photo_x);
+				out.y1 = std::max(out.y1, photo_y);
+			}
+		}
+		return out;
+	}
+};
+
+// A letterhead on a dark band is not part of the bright area. Moves each side of the page outwards
+// while what lies just beyond it is not what surrounds the page at the edge of the picture.
+void TakeInDarkBands(Pix *grey, double corners[4][2]) {
+	constexpr double STEP = 0.01, FURTHEST = 0.3, SAME_SHADE = 20;
+	constexpr int SAMPLES = 60;
+	const int width = pixGetWidth(grey), height = pixGetHeight(grey), words = pixGetWpl(grey);
+	const l_uint32 *data = pixGetData(grey);
+	const auto shade = [&](double x, double y) {
+		const int column = std::min(width - 1, std::max(0, static_cast<int>(x)));
+		const int row = std::min(height - 1, std::max(0, static_cast<int>(y)));
+		return static_cast<double>(GET_DATA_BYTE(data + static_cast<size_t>(row) * words, column));
+	};
+	const auto along = [&](const double *from, const double *to) {
+		std::vector<double> shades;
+		for (int i = 0; i < SAMPLES; i++) {
+			const double t = (i + 0.5) / SAMPLES;
+			shades.push_back(shade(from[0] + t * (to[0] - from[0]), from[1] + t * (to[1] - from[1])));
+		}
+		std::nth_element(shades.begin(), shades.begin() + SAMPLES / 2, shades.end());
+		return shades[SAMPLES / 2];
+	};
+	const double frame[4][2] = {{2, 2}, {width - 3.0, 2}, {width - 3.0, height - 3.0}, {2, height - 3.0}};
+	for (int side = 0; side < 4; side++) {
+		// The sides beside this one go on beyond its ends.
+		double *ends[2] = {corners[side], corners[(side + 1) % 4]};
+		const double *behind[2] = {corners[(side + 3) % 4], corners[(side + 2) % 4]};
+		const double around = along(frame[side], frame[(side + 1) % 4]);
+		double best = 0;
+		const auto moved = [&](int end, double by, double *out) {
+			for (int axis = 0; axis < 2; axis++) {
+				out[axis] = ends[end][axis] + by * (ends[end][axis] - behind[end][axis]);
+			}
+		};
+		for (double by = 2 * STEP; by <= FURTHEST; by += STEP) {
+			double first[2], last[2];
+			moved(0, by, first);
+			moved(1, by, last);
+			if (std::min(first[0], last[0]) < 1 || std::min(first[1], last[1]) < 1 ||
+			    std::max(first[0], last[0]) > width - 2 || std::max(first[1], last[1]) > height - 2 ||
+			    std::fabs(along(first, last) - around) <= SAME_SHADE) {
+				break;
+			}
+			best = by;
+		}
+		if (best > 0) {
+			double first[2], last[2];
+			moved(0, best, first);
+			moved(1, best, last);
+			std::copy(first, first + 2, ends[0]);
+			std::copy(last, last + 2, ends[1]);
+		}
+	}
+}
+
+// Finds a page that lies on something darker, photographed at an angle: a large bright area with
+// four straight sides that does not touch the edge of the picture. A scan is never one, since its
+// paper reaches the edge or stands square in it. False when there is none.
+bool FindFlatPage(Pix *photo, FlatPage &flat) {
+	constexpr int LOOK_AT = 600; // pixels of the longer side are enough to find the corners
+	constexpr double SMALLEST_SHARE = 0.25, FULLEST = 0.97, SKEWED = 0.01;
+	const int width = pixGetWidth(photo), height = pixGetHeight(photo);
+	if (std::min(width, height) < LOOK_AT) {
+		return false;
+	}
+	const float scale = static_cast<float>(LOOK_AT) / static_cast<float>(std::max(width, height));
+	Pix *grey = pixConvertTo8(photo, 0);
+	Pix *reduced = grey ? pixScaleAreaMap(grey, scale, scale) : nullptr;
+	Pix *dark = nullptr;
+	pixDestroy(&grey);
+	if (!reduced || pixOtsuAdaptiveThreshold(reduced, pixGetWidth(reduced), pixGetHeight(reduced), 0, 0, 0.1f, nullptr,
+	                                         &dark) != 0) {
+		pixDestroy(&reduced);
+		return false;
+	}
+	const double small_width = pixGetWidth(reduced), small_height = pixGetHeight(reduced);
+	// Close the letters and lines on the page, so that it is one piece.
+	pixInvert(dark, dark);
+	Pix *bright = pixCloseSafeBrick(nullptr, dark, 9, 9);
+	pixDestroy(&dark);
+	Pixa *pieces = nullptr;
+	Boxa *boxes = bright ? pixConnComp(bright, &pieces, 4) : nullptr;
+	pixDestroy(&bright);
+	int page = -1, page_size = 0;
+	for (int i = 0; boxes && i < boxaGetCount(boxes); i++) {
+		l_int32 x = 0, y = 0, w = 0, h = 0;
+		boxaGetBoxGeometry(boxes, i, &x, &y, &w, &h);
+		if (w * h > page_size) {
+			page = i;
+			page_size = w * h;
+		}
+	}
+	bool found = false;
+	if (page >= 0) {
+		l_int32 left = 0, top = 0, w = 0, h = 0;
+		boxaGetBoxGeometry(boxes, page, &left, &top, &w, &h);
+		Pix *piece = pixaGetPix(pieces, page, L_CLONE);
+		const l_uint32 *data = pixGetData(piece);
+		const int words = pixGetWpl(piece);
+		// The corners are the points furthest out along the two diagonals.
+		double best[4] = {1e9, 1e9, 1e9, 1e9}, area = 0;
+		double corners[4][2] = {};
+		for (int y = 0; y < h; y++) {
+			int first = -1, last = -1;
+			for (int x = 0; x < w; x++) {
+				if (GET_DATA_BIT(data + static_cast<size_t>(y) * words, x)) {
+					first = first < 0 ? x : first;
+					last = x;
+				}
+			}
+			if (first < 0) {
+				continue;
+			}
+			area += last - first + 1;
+			const double reach[4] = {double(first + y), double(y - last), double(-last - y), double(first - y)};
+			for (int c = 0; c < 4; c++) {
+				if (reach[c] < best[c]) {
+					best[c] = reach[c];
+					corners[c][0] = left + (c == 1 || c == 2 ? last + 1 : first);
+					corners[c][1] = top + (c >= 2 ? y + 1 : y);
+				}
+			}
+		}
+		pixDestroy(&piece);
+		double quad = 0, skew = 0;
+		for (int c = 0; c < 4; c++) {
+			const auto &from = corners[c], &to = corners[(c + 1) % 4];
+			quad += 0.5 * (from[0] * to[1] - to[0] * from[1]);
+			const double along = std::fabs(to[c % 2] - from[c % 2]),
+			             across = std::fabs(to[1 - c % 2] - from[1 - c % 2]);
+			skew = std::max(skew, across / std::max(along, 1.0));
+		}
+		found = left > 1 && top > 1 && left + w < small_width - 1 && top + h < small_height - 1 &&
+		        quad > SMALLEST_SHARE * small_width * small_height && area > FULLEST * quad && quad > FULLEST * area &&
+		        skew > SKEWED;
+		if (found) {
+			TakeInDarkBands(reduced, corners);
+		}
+		for (int c = 0; c < 4; c++) {
+			flat.corners[c][0] = corners[c][0] / scale;
+			flat.corners[c][1] = corners[c][1] / scale;
+		}
+	}
+	boxaDestroy(&boxes);
+	pixaDestroy(&pieces);
+	pixDestroy(&reduced);
+	if (!found) {
+		return false;
+	}
+	const auto side = [&](int a, int b) {
+		return std::hypot(flat.corners[a][0] - flat.corners[b][0], flat.corners[a][1] - flat.corners[b][1]);
+	};
+	const int page_width = static_cast<int>(std::min<double>(width, std::max(side(0, 1), side(3, 2))));
+	const int page_height = static_cast<int>(std::min<double>(height, std::max(side(0, 3), side(1, 2))));
+	Pta *from = ptaCreate(4), *to = ptaCreate(4);
+	for (int c = 0; c < 4; c++) {
+		ptaAddPt(from, static_cast<l_float32>(flat.corners[c][0]), static_cast<l_float32>(flat.corners[c][1]));
+		ptaAddPt(to, static_cast<l_float32>(c == 1 || c == 2 ? page_width : 0),
+		         static_cast<l_float32>(c >= 2 ? page_height : 0));
+	}
+	Pix *projected = pixProjectivePta(photo, to, from, L_BRING_IN_WHITE);
+	ptaDestroy(&from);
+	ptaDestroy(&to);
+	::Box *whole = boxCreate(0, 0, page_width, page_height);
+	flat.pix = projected ? pixClipRectangle(projected, whole, nullptr) : nullptr;
+	boxDestroy(&whole);
+	pixDestroy(&projected);
+	return flat.pix != nullptr;
+}
+
+// A 32-bit picture as the other functions take one.
+std::vector<unsigned char> RgbBytes(Pix *pix) {
+	const int width = pixGetWidth(pix), height = pixGetHeight(pix), words = pixGetWpl(pix);
+	std::vector<unsigned char> bytes(static_cast<size_t>(width) * height * 3);
+	for (int y = 0; y < height; y++) {
+		const l_uint32 *line = pixGetData(pix) + static_cast<size_t>(y) * words;
+		for (int x = 0; x < width; x++) {
+			l_int32 r = 0, g = 0, b = 0;
+			extractRGBValues(line[x], &r, &g, &b);
+			unsigned char *pixel = &bytes[(static_cast<size_t>(y) * width + x) * 3];
+			pixel[0] = static_cast<unsigned char>(r);
+			pixel[1] = static_cast<unsigned char>(g);
+			pixel[2] = static_cast<unsigned char>(b);
+		}
+	}
+	return bytes;
+}
+
+// The page in a rendered photo; false when there is none or the caller wants no such help.
+bool FindFlatPage(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
+                  const Options &opt, FlatPage &flat) {
+	if (!opt.preprocess || opt.backend == Backend::External) {
+		return false;
+	}
+	Pix *photo = BufferToPix(data, width, height, bytes_per_row, format);
+	const bool found = photo && FindFlatPage(photo, flat);
+	pixDestroy(&photo);
+	return found;
+}
+
 // How the image Tesseract read was made from the page: straightened by `tilt`
 // degrees on a larger canvas, then turned by `turn`. The words in it stand upright
 // after another turn by `lean`.
@@ -1126,13 +1368,64 @@ struct ReadFrame {
 	}
 };
 
+// The straight lines drawn on a page with clean paper, in pixels from its top left corner. A
+// line is long, thin and unbroken, which letters are not. One that is a little askew is a stair
+// of shorter pieces.
+std::vector<Box> FindRules(Pix *grey, int dpi) {
+	std::vector<Box> rules;
+	Pix *ink = nullptr;
+	if (pixOtsuAdaptiveThreshold(grey, pixGetWidth(grey), pixGetHeight(grey), 0, 0, 0.1f, nullptr, &ink) != 0) {
+		return rules;
+	}
+	const int length = std::max(8, dpi * 3 / 10), gap = std::max(1, dpi / 50), thick = std::max(3, dpi / 18);
+	for (const bool across : {true, false}) {
+		// Close the gaps of a worn line, and keep what runs on for a third of an inch.
+		Pix *closed = across ? pixCloseSafeBrick(nullptr, ink, gap, 1) : pixCloseSafeBrick(nullptr, ink, 1, gap);
+		Pix *runs = closed ? pixOpenBrick(nullptr, closed, across ? length : 1, across ? 1 : length) : nullptr;
+		Pix *joined = runs ? pixDilateBrick(nullptr, runs, across ? gap : 3, across ? 3 : gap) : nullptr;
+		Boxa *boxes = joined ? pixConnCompBB(joined, 8) : nullptr;
+		for (int i = 0; boxes && i < boxaGetCount(boxes); i++) {
+			l_int32 x = 0, y = 0, w = 0, h = 0;
+			boxaGetBoxGeometry(boxes, i, &x, &y, &w, &h);
+			if ((across ? h : w) > thick || (across ? w : h) < 4 * (across ? h : w)) {
+				continue; // a bar, a picture or a stamp
+			}
+			const double right = x + w, bottom = y + h, middle_x = x + 0.5 * w, middle_y = y + 0.5 * h;
+			rules.push_back(across ? Box {double(x), middle_y, right, middle_y}
+			                       : Box {middle_x, double(y), middle_x, bottom});
+		}
+		boxaDestroy(&boxes);
+		pixDestroy(&joined);
+		pixDestroy(&runs);
+		pixDestroy(&closed);
+	}
+	pixDestroy(&ink);
+	return rules;
+}
+
 // Vision reads a tilted page as it is. Turn the middle of each word's box about the
-// middle of the page, and take off what the tilt added to its width and height.
-void StraightenWords(std::vector<Word> &words, const unsigned char *data, int width, int height, int bytes_per_row,
+// middle of the page, and take off what the tilt added to its width and height. The lines
+// drawn on the page are found on the straight picture.
+void StraightenWords(WordsResult &read, const unsigned char *data, int width, int height, int bytes_per_row,
                      ImageFormat format, int dpi) {
 	Pix *page = BufferToPix(data, width, height, bytes_per_row, format);
 	Pix *grey = page ? pixConvertRGBToGray(page, 0.0f, 0.0f, 0.0f) : nullptr;
 	const double tilt = grey ? FindTilt(grey) : 0.0;
+	if (grey && tilt != 0.0) {
+		if (Pix *straight =
+		        pixRotate(grey, static_cast<l_float32>(tilt * RADIANS), L_ROTATE_AREA_MAP, L_BRING_IN_WHITE, 0, 0)) {
+			pixDestroy(&grey);
+			grey = straight;
+		}
+	}
+	if (grey) {
+		grey = EvenPaper(grey);
+		const double points = 72.0 / dpi, page_height = height * points;
+		for (const Box &rule : FindRules(grey, dpi)) {
+			read.rules.push_back(
+			    {rule.x0 * points, page_height - rule.y1 * points, rule.x1 * points, page_height - rule.y0 * points});
+		}
+	}
 	pixDestroy(&grey);
 	pixDestroy(&page);
 	if (tilt == 0.0) {
@@ -1140,7 +1433,7 @@ void StraightenWords(std::vector<Word> &words, const unsigned char *data, int wi
 	}
 	const double c = std::cos(tilt * RADIANS), s = std::sin(tilt * RADIANS);
 	const double middle_x = width * 36.0 / dpi, middle_y = height * 36.0 / dpi;
-	for (auto &word : words) {
+	for (auto &word : read.words) {
 		const double w = word.x1 - word.x0, h = word.y1 - word.y0;
 		const double narrow = c * c - s * s;
 		const double straight_w = std::max(0.5 * w, (w * c - h * std::fabs(s)) / narrow);
@@ -1152,24 +1445,18 @@ void StraightenWords(std::vector<Word> &words, const unsigned char *data, int wi
 	}
 }
 
-// Puts the upright boxes of words read on a sideways or upside-down page the way a turn
-// by `turn` clockwise degrees leaves them. The page size is in points.
-void TurnWords(std::vector<Word> &words, int turn, double width, double height) {
-	for (auto &word : words) {
-		const Box box = word.upright;
-		const double top = height - box.y1, bottom = height - box.y0; // y goes down from here
-		if (turn == 90) {
-			word.upright = Box {height - bottom, box.x0, height - top, box.x1};
-		} else if (turn == 180) {
-			word.upright = Box {width - box.x1, height - bottom, width - box.x0, height - top};
-		} else if (turn == 270) {
-			word.upright = Box {top, width - box.x1, bottom, width - box.x0};
-		} else {
-			return;
-		}
-		const double turned_top = word.upright.y0;
-		word.upright.y0 = height - word.upright.y1;
-		word.upright.y1 = height - turned_top;
+// Puts the upright box of a word or a line on a sideways or upside-down page the way a turn
+// by `turn` clockwise degrees leaves it. The page size is in points.
+Box TurnBox(const Box &box, int turn, double width, double height) {
+	switch (turn) { // y goes up from `height` below the top, before and after
+	case 90:
+		return Box {box.y0, height - box.x1, box.y1, height - box.x0};
+	case 180:
+		return Box {width - box.x1, height - box.y1, width - box.x0, height - box.y0};
+	case 270:
+		return Box {height - box.y1, height - width + box.x0, height - box.y0, height - width + box.x1};
+	default:
+		return box;
 	}
 }
 
@@ -1615,6 +1902,17 @@ bool ReadWordsFromApi(tesseract::TessBaseAPI &api, ReadFrame &frame, int page_dp
 	return true;
 }
 
+// The lines drawn on the image that Tesseract read, where its words have their upright boxes.
+void AddRules(Pix *processed, const ReadFrame &frame, int page_dpi, WordsResult &read) {
+	const double points = 72.0 / (page_dpi > 0 ? page_dpi : 300);
+	for (const Box &rule : FindRules(processed, static_cast<int>((page_dpi > 0 ? page_dpi : 300) * frame.scale))) {
+		const Box box = frame.Upright(static_cast<int>(rule.x0), static_cast<int>(rule.y0), static_cast<int>(rule.x1),
+		                              static_cast<int>(rule.y1));
+		read.rules.push_back(
+		    {box.x0 * points, (frame.height - box.y1) * points, box.x1 * points, (frame.height - box.y0) * points});
+	}
+}
+
 WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int height, int bytes_per_row,
                                     ImageFormat format, const Options &opt) {
 	WordsResult out;
@@ -1662,6 +1960,9 @@ WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int he
 				out = std::move(turned);
 			}
 		}
+	}
+	if (processed && !out.words.empty()) {
+		AddRules(processed, frame, opt.dpi, out);
 	}
 	api.Clear();
 	DestroyPixPair(processed, base);
@@ -1721,8 +2022,39 @@ const char *BackendName(Backend b) {
 	}
 }
 
+// Reads the page in a photo from its flat picture, and puts the words back where they stand in
+// the photo. Their upright boxes stay those of the flat page, at the top left of the photo.
+static WordsResult ReadFlatPage(const FlatPage &flat, int height, const Options &opt) {
+	const int flat_width = pixGetWidth(flat.pix), flat_height = pixGetHeight(flat.pix);
+	const auto pixels = RgbBytes(flat.pix);
+	auto read = RecognizeWords(pixels.data(), flat_width, flat_height, flat_width * 3, ImageFormat::RGB24, opt);
+	const double points = 72.0 / (opt.dpi > 0 ? opt.dpi : 300), lower = (height - flat_height) * points;
+	for (auto &word : read.words) {
+		const Box box = flat.InPhoto(
+		    {word.x0 / points, flat_height - word.y1 / points, word.x1 / points, flat_height - word.y0 / points});
+		word.x0 = box.x0 * points;
+		word.x1 = box.x1 * points;
+		word.y0 = (height - box.y1) * points;
+		word.y1 = (height - box.y0) * points;
+		word.upright.y0 += lower;
+		word.upright.y1 += lower;
+	}
+	for (auto &rule : read.rules) {
+		rule.y0 += lower;
+		rule.y1 += lower;
+	}
+	return read;
+}
+
 TextResult RecognizeText(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
                          const Options &opt) {
+	FlatPage flat;
+	if (FindFlatPage(data, width, height, bytes_per_row, format, opt, flat)) {
+		const auto pixels = RgbBytes(flat.pix);
+		const int flat_width = pixGetWidth(flat.pix);
+		return RecognizeText(pixels.data(), flat_width, pixGetHeight(flat.pix), flat_width * 3, ImageFormat::RGB24,
+		                     opt);
+	}
 	if (opt.backend == Backend::External) {
 		return RecognizeExternal(data, width, height, bytes_per_row, format, opt);
 	}
@@ -1756,6 +2088,10 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 		}
 		return wr;
 	}
+	FlatPage flat;
+	if (FindFlatPage(data, width, height, bytes_per_row, format, opt, flat)) {
+		return ReadFlatPage(flat, height, opt);
+	}
 	if (opt.backend == Backend::Vision) {
 		auto read = RecognizeVisionWords(data, width, height, bytes_per_row, format, opt);
 		for (auto &word : read.words) {
@@ -1763,9 +2099,14 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 		}
 		const int dpi = opt.dpi > 0 ? opt.dpi : 300;
 		if (opt.preprocess && !read.words.empty()) {
-			StraightenWords(read.words, data, width, height, bytes_per_row, format, dpi);
+			StraightenWords(read, data, width, height, bytes_per_row, format, dpi);
 		}
-		TurnWords(read.words, read.rotation, width * 72.0 / dpi, height * 72.0 / dpi);
+		for (auto &word : read.words) {
+			word.upright = TurnBox(word.upright, read.rotation, width * 72.0 / dpi, height * 72.0 / dpi);
+		}
+		for (auto &rule : read.rules) {
+			rule = TurnBox(rule, read.rotation, width * 72.0 / dpi, height * 72.0 / dpi);
+		}
 		LevelLines(read.words);
 		return read;
 	}
@@ -1905,6 +2246,11 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 	// The boxes in hocr and tsv belong to the picture as it was given, so it is not turned
 	// and keeps its size.
 	const bool only_text = fmt == "text";
+	FlatPage flat;
+	if (only_text && opt.preprocess && FindFlatPage(pix, flat)) {
+		std::swap(pix, flat.pix);
+		pixSetResolution(pix, dpi, dpi);
+	}
 	Pix *processed = nullptr;
 	Standing standing;
 	if (opt.preprocess) {
@@ -1925,7 +2271,30 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 	return out;
 }
 
-double ImageTilt(const unsigned char *data, size_t size) {
+std::string StraightenPhoto(const unsigned char *data, size_t size) {
+	Pix *photo = nullptr;
+	{
+		StderrSilence silence;
+		photo = pixReadMem(data, size);
+	}
+	if (!photo) {
+		throw std::runtime_error("could not decode image BLOB (expected e.g. PNG, JPEG or TIFF)");
+	}
+	FlatPage flat;
+	std::string png;
+	const bool found = FindFlatPage(photo, flat);
+	pixDestroy(&photo);
+	l_uint8 *bytes = nullptr;
+	size_t length = 0;
+	if (found && pixWriteMemPng(&bytes, &length, flat.pix, 0.0f) == 0) {
+		png.assign(reinterpret_cast<const char *>(bytes), length);
+	}
+	lept_free(bytes);
+	return png;
+}
+
+// An encoded picture in grey, or null when it does not decode.
+static Pix *ReadGrey(const unsigned char *data, size_t size) {
 	Pix *picture = nullptr;
 	{
 		StderrSilence silence;
@@ -1933,6 +2302,51 @@ double ImageTilt(const unsigned char *data, size_t size) {
 	}
 	Pix *grey = picture ? pixConvertTo8(picture, 0) : nullptr;
 	pixDestroy(&picture);
+	return grey;
+}
+
+// The share of the steps along one direction that a blur over nine pixels takes away.
+static double Sharpness(Pix *grey, bool across) {
+	const int reach = 4, span = 2 * reach + 1;
+	const int lines = across ? pixGetHeight(grey) : pixGetWidth(grey);
+	const int length = across ? pixGetWidth(grey) : pixGetHeight(grey);
+	const l_uint32 *pixels = pixGetData(grey);
+	const int words = pixGetWpl(grey);
+	std::vector<int> line(static_cast<size_t>(length));
+	double steps = 0, lost = 0;
+	for (int i = 0; i < lines; i++) {
+		for (int j = 0; j < length; j++) {
+			line[j] = GET_DATA_BYTE(pixels + static_cast<size_t>(across ? i : j) * words, across ? j : i);
+		}
+		for (int j = reach; j + reach + 1 < length; j++) {
+			// The step between two sums of nine pixels is that between the two they do not share.
+			const double step = std::abs(line[j + 1] - line[j]);
+			const double blurred = std::abs(line[j + reach + 1] - line[j - reach]) / static_cast<double>(span);
+			steps += step;
+			lost += std::max(0.0, step - blurred);
+		}
+	}
+	return steps > 0 ? lost / steps : 0;
+}
+
+ImageQuality MeasureImage(const unsigned char *data, size_t size) {
+	Pix *grey = ReadGrey(data, size);
+	if (!grey) {
+		throw std::runtime_error("could not decode image BLOB (expected e.g. PNG, JPEG or TIFF)");
+	}
+	ImageQuality quality;
+	quality.width = pixGetWidth(grey);
+	quality.height = pixGetHeight(grey);
+	if (quality.width >= 16 && quality.height >= 16) {
+		quality.sharpness = std::min(Sharpness(grey, true), Sharpness(grey, false));
+	}
+	pixDestroy(&grey);
+	quality.tilt = ImageTilt(data, size);
+	return quality;
+}
+
+double ImageTilt(const unsigned char *data, size_t size) {
+	Pix *grey = ReadGrey(data, size);
 	if (!grey || pixGetWidth(grey) < 16 || pixGetHeight(grey) < 16) {
 		pixDestroy(&grey);
 		return 0.0;

@@ -60,3 +60,17 @@ query I
 SELECT image_document(NULL::BLOB) IS NULL;
 ----
 true
+
+# custom_words takes a list separated by commas, as ocr_vars does.
+query I
+SELECT image_document(pdf_render('test/data/scan_invoice.pdf', 1, {dpi: 200}), {custom_words: 'pendulum, Labour'}).title;
+----
+Invoice 2025-0417
+
+# An invoice in a photo taken at an angle: its table is found on the page cut out of it, and the boxes lie on the photo.
+# scan_invoice_ruled.pdf has a quantity of one digit, which Vision reads and leaves out of its cell.
+query I
+SELECT t.cells[7] FROM (SELECT unnest(image_document(pdf_render('test/data/scan_invoice_ruled.pdf', 1, {dpi: 200})).tables) AS t)
+WHERE len(t.cells) >= 7;
+----
+[FR-GRND, 'Freight, ground', 1, 64.20, 64.20]

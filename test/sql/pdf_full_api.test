@@ -164,6 +164,16 @@ SELECT ends_with(pdf_rewrite('__TEST_DIR__/full_multi.pdf', '__TEST_DIR__/full_r
 ----
 true
 
+# A file without a table of objects and without /Size, which every trailer needs: the repaired one has both.
+statement ok
+SELECT pdf_rewrite('test/data/no_size.pdf', '__TEST_DIR__/full_sized.pdf', {mode: 'repair'});
+
+query II
+SELECT contains(hex(content), hex('/Size'::BLOB)), contains(hex(content), hex('xref'::BLOB))
+FROM read_blob('__TEST_DIR__/full_sized.pdf');
+----
+true	true
+
 query I
 SELECT page_count FROM pdf_info('__TEST_DIR__/full_repaired.pdf', detail := 'qpdf');
 ----
@@ -201,6 +211,18 @@ statement error
 SELECT * FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_backend := 'external');
 ----
 external
+
+# A server that is not there is an error, also where OCR is only a fallback: a page without its text
+# would look like an empty one.
+statement error
+SELECT * FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'external', ocr_endpoint := 'http://127.0.0.1:9/v1/chat/completions');
+----
+ocr_endpoint
+
+statement error
+SELECT * FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'external', ocr_endpoint := 'http://127.0.0.1:9/v1', ocr_vars := MAP {'temperature': '1'});
+----
+unknown ocr_vars key 'temperature'
 
 # external + auto_ocr on image-only is best-effort empty (no plugin, no crash)
 query I

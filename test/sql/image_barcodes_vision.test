@@ -99,3 +99,29 @@ statement error
 SELECT image_barcodes(content, {symbologies: 13}) FROM read_blob('test/data/barcode_qr.png');
 ----
 option 'symbologies' must be VARCHAR
+
+# What the code says. Made with zint 2.16 (Symbol.symbology DATAMATRIX in GS1 mode, and QRCODE).
+query IIIIII
+SELECT b.symbology, b.is_gs1, b.kind, b.fields['gtin'], b.fields['expiry']::DATE, b.fields['serial']
+FROM read_blob('test/data/code_device_label.png') CROSS JOIN UNNEST(image_barcodes(content)) AS t(b);
+----
+DataMatrix	true	product	09506000134352	2027-12-31	SN-0099
+
+query III
+SELECT b.kind, b.fields['amount']::DECIMAL(9, 2), b.fields['message']
+FROM read_blob('test/data/code_payment.png') CROSS JOIN UNNEST(image_barcodes(content)) AS t(b);
+----
+payment	12.50	Invoice 2026-117
+
+query III
+SELECT b.kind, b.fields['name'], b.fields['phone']
+FROM read_blob('test/data/code_contact.png') CROSS JOIN UNNEST(image_barcodes(content)) AS t(b);
+----
+contact	Ann Example	+1 555 0100
+
+query III
+SELECT parse_filename(filename), b.kind, b.fields
+FROM read_blob('test/data/barcode_*.png') CROSS JOIN UNNEST(image_barcodes(content)) AS t(b) ORDER BY filename;
+----
+barcode_ean13.png	product	{gtin=4006381333931}
+barcode_qr.png	link	{url='https://github.com/asubbarao/duckdb-pdf'}

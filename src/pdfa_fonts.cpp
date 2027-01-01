@@ -33,16 +33,22 @@ static const Rule NO_NOTDEF = {nullptr, "6.2.11.8", "The text does not use the .
 static const Rule HAS_UNICODE = {nullptr, "6.2.11.7.2", "Every character has a Unicode value"};
 static const Rule UNICODE_VALUE = {nullptr, "6.2.11.7.2", "The Unicode values are not 0, FEFF or FFFE"};
 
-static FT_Library Library() {
-	// Used under the qpdf lock, and kept for the life of the process.
-	static FT_Library library = nullptr;
-	if (!library) {
-		FT_Init_FreeType(&library);
-	}
-	return library;
-}
+struct FontChecker::FreeType {
+	FT_Library library = nullptr;
 
-FontChecker::FontChecker(Checker &checker) : checker(checker) {
+	FreeType() {
+		if (FT_Init_FreeType(&library) != 0) {
+			throw std::runtime_error("FreeType could not be started");
+		}
+	}
+	FreeType(const FreeType &) = delete;
+	FreeType &operator=(const FreeType &) = delete;
+	~FreeType() {
+		FT_Done_FreeType(library);
+	}
+};
+
+FontChecker::FontChecker(Checker &checker) : checker(checker), freetype(new FreeType()) {
 }
 
 FontChecker::~FontChecker() = default;
@@ -435,7 +441,7 @@ bool FontChecker::Show(QPDFObjectHandle dictionary, const std::string &text, boo
 	}
 	auto &slot = fonts[dictionary.getObjGen()];
 	if (!slot || !dictionary.isIndirect()) {
-		slot.reset(new Font(checker, Library(), dictionary));
+		slot.reset(new Font(checker, freetype->library, dictionary));
 	}
 	Font &font = *slot;
 	const bool first_use = !font.checked;

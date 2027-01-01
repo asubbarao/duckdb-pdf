@@ -4,7 +4,7 @@
 // headers here.
 //
 // Nothing throws inside an @autoreleasepool or while a CGImage is held:
-// RecognizeLines and DetectBarcodes report failure as a message and the
+// ReadOnce and DetectBarcodes report failure as a message and the
 // public functions throw after releasing everything.
 //===--------------------------------------------------------------------===//
 #include "vision_ocr.hpp"
@@ -16,6 +16,8 @@
 #import <Vision/Vision.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <map>
@@ -54,6 +56,7 @@ struct Line {
 	std::string text;
 	double confidence = 0;            // 0..1
 	double along_x = 1, along_y = 0; // the way it runs, normalized like the boxes
+	CGRect box = CGRectNull;
 	std::vector<Token> tokens;
 };
 
@@ -221,15 +224,44 @@ std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation 
 		for (NSArray *token in entry[@"tokens"]) {
 			line.tokens.push_back({FromNSString(token[0]), CGRectMake([token[1] doubleValue], [token[2] doubleValue],
 			                                                          [token[3] doubleValue], [token[4] doubleValue])});
+			line.box = CGRectUnion(line.box, line.tokens.back().box);
 		}
 		lines.push_back(std::move(line));
 	}
 	return std::string();
 }
 
+// Vision can wait without an end for a part of macOS that is busy or has died, and then keeps the
+// thread that asked. So it is asked on a thread of its own, and given up after this time; the
+// helper process, which can be stopped, reads the page instead, and all later ones.
+constexpr int64_t LONGEST_WAIT_SECONDS = 60;
+std::atomic<bool> vision_is_stuck {false};
+
+// Performs the request. False when it failed or did not end in time. Vision reads one page at a time
+// anyway, and hung with many waiting, so that only two are handed to it at once.
+bool PerformInTime(VNImageRequestHandler *handler, VNRequest *request) {
+	static dispatch_semaphore_t places = dispatch_semaphore_create(2);
+	dispatch_semaphore_wait(places, DISPATCH_TIME_FOREVER);
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	__block BOOL performed = NO;
+	// The block holds on to the picture, which has its own copy of the pixels.
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+	  performed = [handler performRequests:@[ request ] error:nil];
+	  dispatch_semaphore_signal(done);
+	});
+	const bool has_ended =
+	    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, LONGEST_WAIT_SECONDS * NSEC_PER_SEC)) == 0;
+	if (!has_ended) {
+		vision_is_stuck = true;
+		[request cancel];
+	}
+	dispatch_semaphore_signal(places);
+	return has_ended && performed;
+}
+
 // One recognition pass with the request configured from `opt`. Returns an
 // error message, or an empty string on success.
-std::string RecognizeLines(CGImageRef image, CGImagePropertyOrientation orientation, const Options &opt,
+std::string ReadOnce(CGImageRef image, CGImagePropertyOrientation orientation, const Options &opt,
                            bool want_tokens, std::vector<Line> &lines) {
 	if (@available(macOS 10.15, *)) {
 		Settings settings;
@@ -269,14 +301,14 @@ std::string RecognizeLines(CGImageRef image, CGImagePropertyOrientation orientat
 			if (@available(macOS 27.0, *)) {
 				in_helper = !settings.fast && VisionModelsMissing();
 			}
+			in_helper = in_helper || (!settings.fast && vision_is_stuck);
 			if (!in_helper) {
 				VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image
 				                                                                    orientation:orientation
 				                                                                        options:@{}];
-				NSError *failure = nil;
-				if (![handler performRequests:@[ request ] error:&failure]) {
+				if (!PerformInTime(handler, request)) {
 					if (settings.fast) {
-						return "recognition failed: " + FromNSString(failure.localizedDescription);
+						return std::string("recognition failed");
 					}
 					in_helper = true;
 				}
@@ -293,6 +325,7 @@ std::string RecognizeLines(CGImageRef image, CGImagePropertyOrientation orientat
 				Line line;
 				line.text = FromNSString(top.string);
 				line.confidence = top.confidence;
+				line.box = observation.boundingBox;
 				line.along_x = observation.topRight.x - observation.topLeft.x;
 				line.along_y = observation.topRight.y - observation.topLeft.y;
 				if (want_tokens) {
@@ -324,10 +357,390 @@ std::string RecognizeLines(CGImageRef image, CGImagePropertyOrientation orientat
 	return "requires macOS 10.15 or later";
 }
 
+//===--------------------------------------------------------------------===//
+// What the accurate level gets wrong on macOS 26 and 27, mended by reading a part of the
+// page again. A last line of one word can be missing without a sign, and the last word of a
+// line can lose its end to Polish, Romanian or Cyrillic letters that are not there: "$130,081.42" as
+// "$130,081.4ąśą" (https://github.com/asubbarao/duckdb-pdf/issues/47). Neither language, language
+// correction nor an older revision prevents it, but a cut-out at another size reads well.
+//===--------------------------------------------------------------------===//
+
+// The letters that Vision puts where they do not belong: those of Latin Extended-A, as in Polish and
+// Czech, some of Romanian and Cyrillic ones. In UTF-8 each has two bytes.
+bool IsStrayLetter(unsigned char first, unsigned char second) {
+	const unsigned letter = (first & 0x1F) << 6 | (second & 0x3F);
+	return (first & 0xE0) == 0xC0 && (second & 0xC0) == 0x80 &&
+	       ((letter >= 0x100 && letter < 0x180) || (letter >= 0x218 && letter < 0x21C) ||
+	        (letter >= 0x400 && letter < 0x500) || letter == 0xC2 || letter == 0xCE || letter == 0xE2 || letter == 0xEE);
+}
+
+// How many bytes at the end of `text` are such letters.
+size_t StrayEnding(const std::string &text) {
+	size_t ending = 0;
+	while (ending + 2 <= text.size() && IsStrayLetter(static_cast<unsigned char>(text[text.size() - ending - 2]),
+	                                                  static_cast<unsigned char>(text[text.size() - ending - 1]))) {
+		ending += 2;
+	}
+	return ending;
+}
+
+// Whether the page may be in a language with Cyrillic letters.
+bool ExpectsCyrillic(const std::string &language) {
+	for (const char *name : {"auto", "rus", "ukr", "ru-", "uk-"}) {
+		if (language.find(name) != std::string::npos) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Such letters after a number, or after its comma.
+bool EndsInDigitAndStray(const std::string &word) {
+	const size_t ending = StrayEnding(word);
+	size_t end = word.size() - ending;
+	end -= end >= 2 && (word[end - 1] == ',' || word[end - 1] == '.');
+	return ending > 0 && end > 0 && std::isdigit(static_cast<unsigned char>(word[end - 1]));
+}
+
+std::string LastWord(const std::string &text) {
+	return text.substr(text.find_last_of(' ') + 1);
+}
+
+// A part of the picture with some paper around it, `scale` times as large. `part` is in
+// normalized units and becomes the part that was cut out. Null when there is nothing to cut.
+CGImageRef CreateCutout(CGImageRef image, CGRect &part, double margin, double scale) {
+	const double width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+	const double paper = margin * std::min(part.size.width * width, part.size.height * height);
+	CGRect pixels = CGRectMake(part.origin.x * width, (1.0 - CGRectGetMaxY(part)) * height, part.size.width * width,
+	                           part.size.height * height);
+	pixels = CGRectIntersection(CGRectIntegral(CGRectInset(pixels, -paper, -paper / 2)), CGRectMake(0, 0, width, height));
+	CGImageRef cut = CGRectIsEmpty(pixels) ? nullptr : CGImageCreateWithImageInRect(image, pixels);
+	if (!cut) {
+		return nullptr;
+	}
+	part = CGRectMake(pixels.origin.x / width, 1.0 - CGRectGetMaxY(pixels) / height, pixels.size.width / width,
+	                  pixels.size.height / height);
+	if (scale == 1.0) {
+		return cut;
+	}
+	const size_t wide = std::max<size_t>(1, std::lround(pixels.size.width * scale));
+	const size_t high = std::max<size_t>(1, std::lround(pixels.size.height * scale));
+	CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	CGContextRef canvas =
+	    CGBitmapContextCreate(nullptr, wide, high, 8, 0, space, static_cast<uint32_t>(kCGImageAlphaNoneSkipLast));
+	CGColorSpaceRelease(space);
+	CGImageRef scaled = nullptr;
+	if (canvas) {
+		CGContextSetInterpolationQuality(canvas, kCGInterpolationHigh);
+		CGContextDrawImage(canvas, CGRectMake(0, 0, wide, high), cut);
+		scaled = CGBitmapContextCreateImage(canvas);
+		CGContextRelease(canvas);
+	}
+	CGImageRelease(cut);
+	return scaled;
+}
+
+// Reads the part of the picture in `part` again. Boxes come back in units of the whole picture.
+std::vector<Line> ReadPart(CGImageRef image, CGRect part, double margin, double scale, const Options &opt) {
+	std::vector<Line> lines;
+	CGImageRef cut = CreateCutout(image, part, margin, scale);
+	if (!cut) {
+		return lines;
+	}
+	const std::string error = ReadOnce(cut, kCGImagePropertyOrientationUp, opt, true, lines);
+	CGImageRelease(cut);
+	if (!error.empty()) {
+		lines.clear();
+	}
+	auto whole = [&](CGRect &box) {
+		box = CGRectMake(part.origin.x + box.origin.x * part.size.width, part.origin.y + box.origin.y * part.size.height,
+		                 box.size.width * part.size.width, box.size.height * part.size.height);
+	};
+	for (auto &line : lines) {
+		whole(line.box);
+		for (auto &token : line.tokens) {
+			whole(token.box);
+		}
+	}
+	return lines;
+}
+
+std::string WithoutSpaces(std::string text) {
+	text.erase(std::remove(text.begin(), text.end(), ' '), text.end());
+	return text;
+}
+
+// Whether a word of the text is nothing but such letters, as where a plus sign was read as a letter.
+bool HasStrayWord(const std::string &text) {
+	size_t from = 0;
+	while (from < text.size()) {
+		const size_t end = std::min(text.find(' ', from), text.size());
+		if (end > from && StrayEnding(text.substr(from, end - from)) == end - from) {
+			return true;
+		}
+		from = end + 1;
+	}
+	return false;
+}
+
+// A line with such letters, and what other readings of it say: of its last word when that ends with
+// them, otherwise of the whole line.
+struct FalseLetters {
+	Line &line;
+	bool is_whole;
+	std::string word;   // as it was first read
+	std::string before; // the line before that word, without spaces
+	std::string start;  // what is right in the word: all before those letters, but for the last character
+	size_t spaces;      // in the line
+	std::map<std::string, int> votes;
+	std::map<std::string, std::vector<Token>> tokens; // of whole lines
+
+	FalseLetters(Line &garbled, bool whole)
+	    : line(garbled), is_whole(whole), word(whole ? garbled.text : LastWord(garbled.text)) {
+		before = WithoutSpaces(line.text.substr(0, line.text.size() - word.size()));
+		if (!is_whole) {
+			start = word.substr(0, word.size() - StrayEnding(word));
+			while (!start.empty() && (static_cast<unsigned char>(start.back()) & 0xC0) == 0x80) {
+				start.pop_back();
+			}
+			start = start.substr(0, start.empty() ? 0 : start.size() - 1);
+		}
+		spaces = std::count(line.text.begin(), line.text.end(), ' ');
+		// After a digit such letters are never right. Elsewhere what was first read counts too: a real
+		// "Poznań" is read the same way again.
+		if (!EndsInDigitAndStray(word)) {
+			votes[word]++;
+		}
+	}
+
+	// Counts the same line in another reading, which can hold parts of its neighbours too.
+	void Count(const std::vector<Line> &reading) {
+		for (const auto &other : reading) {
+			if (!CGRectContainsPoint(line.box, CGPointMake(CGRectGetMidX(other.box), CGRectGetMidY(other.box)))) {
+				continue;
+			}
+			const std::string squeezed = WithoutSpaces(other.text);
+			std::string again;
+			if (is_whole) {
+				again = other.text;
+				tokens[again] = other.tokens;
+			} else if (squeezed.size() > before.size() && squeezed.compare(0, before.size(), before) == 0) {
+				again = squeezed.substr(before.size());
+			} else if (static_cast<size_t>(std::count(other.text.begin(), other.text.end(), ' ')) == spaces) {
+				again = LastWord(other.text);
+			}
+			// The comma of a number is easily taken for a point, and the reverse.
+			const bool is_same_start = again.size() > start.size() &&
+			                           std::equal(start.begin(), start.end(), again.begin(), [](char a, char b) {
+				                           return a == b || ((a == ',' || a == '.') && (b == ',' || b == '.'));
+			                           });
+			if (is_same_start && !EndsInDigitAndStray(again)) {
+				votes[again]++;
+			}
+		}
+	}
+
+	// Takes what at least `least` readings agree on, more than on anything else. With
+	// `or_first` a tie goes to one of them, where what was first read cannot be right.
+	bool Settle(int least, bool or_first = false) {
+		const std::pair<const std::string, int> *best = nullptr;
+		int second = 0;
+		for (const auto &vote : votes) {
+			if (!best || vote.second > best->second) {
+				second = best ? best->second : 0;
+				best = &vote;
+			} else {
+				second = std::max(second, vote.second);
+			}
+		}
+		if (!best || best->second < least || (best->second == second && !or_first)) {
+			return false;
+		}
+		line.text = line.text.substr(0, line.text.size() - word.size()) + best->first;
+		if (is_whole && best->first != word) {
+			line.tokens = tokens[best->first];
+		} else if (!is_whole && !line.tokens.empty()) {
+			line.tokens.back().text = best->first;
+		}
+		return true;
+	}
+};
+
+// Reads the lines again that hold letters Vision adds. Where there are many, as in a table of
+// numbers, the whole page at two other sizes settles most of them at once.
+void MendEndings(CGImageRef image, const Options &opt, std::vector<Line> &lines) {
+	std::vector<FalseLetters> open;
+	const bool may_be_cyrillic = ExpectsCyrillic(opt.language);
+	for (auto &line : lines) {
+		const std::string word = LastWord(line.text);
+		const size_t ending = StrayEnding(word);
+		const bool is_cyrillic = ending > 0 && (static_cast<unsigned char>(word[word.size() - 2]) & 0xFC) == 0xD0;
+		// A page in Russian ends most of its words with Russian letters.
+		if (ending > 0 && ending < word.size() && !(may_be_cyrillic && is_cyrillic && !EndsInDigitAndStray(word))) {
+			open.emplace_back(line, false);
+		} else if (!may_be_cyrillic && HasStrayWord(line.text)) {
+			open.emplace_back(line, true);
+		}
+	}
+	const auto count = [&](const std::vector<Line> &reading) {
+		std::vector<FalseLetters> left;
+		for (auto &ending : open) {
+			ending.Count(reading);
+			if (!ending.Settle(2)) {
+				left.push_back(ending);
+			}
+		}
+		std::vector<FalseLetters>().swap(open);
+		for (auto &ending : left) {
+			open.push_back(ending);
+		}
+	};
+	for (const double scale : {0.5, 0.7, 0.6}) {
+		if (open.size() > 3) {
+			count(ReadPart(image, CGRectMake(0, 0, 1, 1), 0, scale, opt));
+		}
+	}
+	// Most are settled by the second cut-out. The limit keeps a page full of them from taking minutes.
+	constexpr size_t MOST_CUTOUTS = 40;
+	static const double CUTOUTS[][2] = {{0.5, 1.0}, {0.5, 0.5}, {1.0, 1.0}, {0.5, 2.0}, {1.0, 0.5}, {2.0, 1.0}};
+	size_t cutouts = 0;
+	for (auto &ending : open) {
+		bool is_settled = false;
+		for (const auto &cutout : CUTOUTS) {
+			if (!is_settled && cutouts < MOST_CUTOUTS) {
+				cutouts++;
+				ending.Count(ReadPart(image, ending.line.box, cutout[1], cutout[0], opt));
+				is_settled = ending.Settle(2);
+			}
+		}
+		if (!is_settled && EndsInDigitAndStray(ending.word)) {
+			ending.Settle(1, true);
+		}
+	}
+}
+
+// Vision now and then reads a few lines once more as a single slanted one, much taller than the
+// others, whose words are mostly theirs. Takes it out.
+void DropSlantedDoubles(std::vector<Line> &lines) {
+	std::vector<double> heights;
+	for (const auto &line : lines) {
+		heights.push_back(line.box.size.height);
+	}
+	if (heights.size() < 5) {
+		return;
+	}
+	std::nth_element(heights.begin(), heights.begin() + static_cast<std::ptrdiff_t>(heights.size() / 2), heights.end());
+	const double usual = heights[heights.size() / 2];
+	const std::vector<Line> all = lines;
+	const auto is_double = [&](const Line &line) {
+		std::string covered = " ";
+		size_t inside = 0;
+		for (const auto &other : all) {
+			if (other.box.size.height < 0.7 * line.box.size.height && other.box.size.width > 0.5 * line.box.size.width &&
+			    CGRectGetMidY(other.box) > CGRectGetMinY(line.box) && CGRectGetMidY(other.box) < CGRectGetMaxY(line.box) &&
+			    CGRectGetMinX(other.box) < CGRectGetMidX(line.box) && CGRectGetMaxX(other.box) > CGRectGetMidX(line.box)) {
+				inside++;
+				covered += other.text + " ";
+			}
+		}
+		if (line.box.size.height <= 2 * usual || inside < 2) {
+			return false;
+		}
+		// A stamp is slanted and tall too, but its words are its own.
+		size_t words = 0, known = 0;
+		for (size_t from = 0; from < line.text.size();) {
+			const size_t end = std::min(line.text.find(' ', from), line.text.size());
+			words++;
+			known += covered.find(" " + line.text.substr(from, end - from)) != std::string::npos; // or its start
+			from = end + 1;
+		}
+		return 2 * known >= words;
+	};
+	lines.erase(std::remove_if(lines.begin(), lines.end(), is_double), lines.end());
+}
+
+// Adds the lines that Vision sees on the page but did not read.
+void AddMissedLines(CGImageRef image, const Options &opt, std::vector<Line> &lines) API_AVAILABLE(macos(10.15)) {
+	size_t upright = 0;
+	for (const auto &line : lines) {
+		upright += line.along_x > std::fabs(line.along_y);
+	}
+	if (lines.empty() || 2 * upright <= lines.size()) {
+		return; // the finder expects upright text
+	}
+	VNDetectTextRectanglesRequest *finder = [[VNDetectTextRectanglesRequest alloc] init];
+	VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
+	if (vision_is_stuck || !PerformInTime(handler, finder)) {
+		return;
+	}
+	size_t tries = 0;
+	for (VNTextObservation *seen in finder.results) {
+		const CGRect box = seen.boundingBox;
+		double covered = 0;
+		for (const auto &line : lines) {
+			const CGRect shared = CGRectIntersection(box, line.box);
+			covered += CGRectIsNull(shared) ? 0 : shared.size.width * shared.size.height;
+		}
+		if (covered >= 0.3 * box.size.width * box.size.height || ++tries > 25) {
+			continue;
+		}
+		for (auto &line : ReadPart(image, box, 1.0, 1.0, opt)) {
+			const CGPoint middle = CGPointMake(CGRectGetMidX(line.box), CGRectGetMidY(line.box));
+			if (line.confidence < 0.5 || !CGRectContainsPoint(box, middle) ||
+			    std::any_of(lines.begin(), lines.end(),
+			                [&](const Line &other) { return CGRectContainsPoint(other.box, middle); })) {
+				continue;
+			}
+			// It follows the nearest line above it, or beside it on the left.
+			size_t place = 0;
+			double nearest = 0;
+			for (size_t i = 0; i < lines.size(); i++) {
+				const CGRect &other = lines[i].box;
+				const double height = line.box.size.height;
+				const bool is_beside = std::fabs(CGRectGetMidY(other) - middle.y) < height / 2 &&
+				                       CGRectGetMaxX(other) <= CGRectGetMinX(line.box) + height;
+				const bool is_above = CGRectGetMidY(other) > middle.y + height / 2 &&
+				                      CGRectGetMinX(other) < CGRectGetMaxX(line.box) &&
+				                      CGRectGetMaxX(other) > CGRectGetMinX(line.box);
+				const double distance = is_beside ? 0 : CGRectGetMidY(other) - middle.y;
+				if ((is_beside || is_above) && (place == 0 || distance <= nearest)) {
+					place = i + 1;
+					nearest = distance;
+				}
+			}
+			lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(place), std::move(line));
+		}
+	}
+}
+
+// Reads a picture and mends what Vision is known to get wrong. Errors as in ReadOnce.
+std::string RecognizeLines(CGImageRef image, const Options &opt, bool want_tokens, std::vector<Line> &lines) {
+	const std::string error = ReadOnce(image, kCGImagePropertyOrientationUp, opt, want_tokens, lines);
+	Settings settings;
+	if (!error.empty() || !ParseSettings(opt, settings).empty() || settings.fast) {
+		return error;
+	}
+	if (@available(macOS 10.15, *)) {
+		@autoreleasepool {
+			DropSlantedDoubles(lines);
+			MendEndings(image, opt, lines);
+			// Small text that the caller wants to skip is not missing.
+			if (settings.minimum_text_height == 0) {
+				AddMissedLines(image, opt, lines);
+			}
+		}
+	}
+	return error;
+}
+
 CGImageRef CreateImage(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format) {
 	const bool rgb24 = format == ImageFormat::RGB24;
-	CGDataProviderRef provider = CGDataProviderCreateWithData(
-	    nullptr, data, static_cast<size_t>(bytes_per_row) * static_cast<size_t>(height), nullptr);
+	// A copy, since a request that hangs keeps the picture.
+	CFDataRef pixels = CFDataCreate(nullptr, data, static_cast<CFIndex>(bytes_per_row) * height);
+	CGDataProviderRef provider = pixels ? CGDataProviderCreateWithCFData(pixels) : nullptr;
+	if (pixels) {
+		CFRelease(pixels);
+	}
 	if (!provider) {
 		return nullptr;
 	}
@@ -346,7 +759,7 @@ CGImageRef CreateImage(const unsigned char *data, int width, int height, int byt
 // Decodes with ImageIO and reads the EXIF orientation so photos come out upright.
 CGImageRef DecodeImage(const unsigned char *data, size_t size, CGImagePropertyOrientation &orientation) {
 	orientation = kCGImagePropertyOrientationUp;
-	CFDataRef bytes = CFDataCreateWithBytesNoCopy(nullptr, data, static_cast<CFIndex>(size), kCFAllocatorNull);
+	CFDataRef bytes = CFDataCreate(nullptr, data, static_cast<CFIndex>(size));
 	CGImageSourceRef source = bytes ? CGImageSourceCreateWithData(bytes, nullptr) : nullptr;
 	CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, nullptr) : nullptr;
 	if (image) {
@@ -367,6 +780,56 @@ CGImageRef DecodeImage(const unsigned char *data, size_t size, CGImagePropertyOr
 		CFRelease(bytes);
 	}
 	return image;
+}
+
+// The picture turned the way its EXIF orientation says. Takes over `image`.
+CGImageRef CreateUpright(CGImageRef image, CGImagePropertyOrientation orientation) {
+	if (!image || orientation == kCGImagePropertyOrientationUp) {
+		return image;
+	}
+	const double width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+	const bool on_its_side = orientation >= kCGImagePropertyOrientationLeftMirrored;
+	CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	CGContextRef canvas = CGBitmapContextCreate(nullptr, static_cast<size_t>(on_its_side ? height : width),
+	                                            static_cast<size_t>(on_its_side ? width : height), 8, 0, space,
+	                                            static_cast<uint32_t>(kCGImageAlphaNoneSkipLast));
+	CGColorSpaceRelease(space);
+	if (!canvas) {
+		return image;
+	}
+	// Where the axes of the stored picture run on the upright one; both have y going up.
+	CGAffineTransform turn;
+	switch (orientation) {
+	case kCGImagePropertyOrientationUpMirrored:
+		turn = CGAffineTransformMake(-1, 0, 0, 1, width, 0);
+		break;
+	case kCGImagePropertyOrientationDown:
+		turn = CGAffineTransformMake(-1, 0, 0, -1, width, height);
+		break;
+	case kCGImagePropertyOrientationDownMirrored:
+		turn = CGAffineTransformMake(1, 0, 0, -1, 0, height);
+		break;
+	case kCGImagePropertyOrientationLeftMirrored:
+		turn = CGAffineTransformMake(0, -1, -1, 0, height, width);
+		break;
+	case kCGImagePropertyOrientationRight:
+		turn = CGAffineTransformMake(0, -1, 1, 0, 0, width);
+		break;
+	case kCGImagePropertyOrientationRightMirrored:
+		turn = CGAffineTransformMake(0, 1, 1, 0, 0, 0);
+		break;
+	default:
+		turn = CGAffineTransformMake(0, 1, -1, 0, height, 0);
+	}
+	CGContextConcatCTM(canvas, turn);
+	CGContextDrawImage(canvas, CGRectMake(0, 0, width, height), image);
+	CGImageRef upright = CGBitmapContextCreateImage(canvas);
+	CGContextRelease(canvas);
+	if (!upright) {
+		return image;
+	}
+	CGImageRelease(image);
+	return upright;
 }
 
 int MeanConfidence(const std::vector<Line> &lines) {
@@ -531,7 +994,7 @@ TextResult RecognizeVisionText(const unsigned char *data, int width, int height,
 	}
 	std::vector<Line> lines;
 	CGImageRef image = CreateImage(data, width, height, bytes_per_row, format);
-	std::string error = image ? RecognizeLines(image, kCGImagePropertyOrientationUp, opt, false, lines)
+	std::string error = image ? RecognizeLines(image, opt, false, lines)
 	                          : "could not wrap the page bitmap as an image";
 	if (image) {
 		CGImageRelease(image);
@@ -551,7 +1014,7 @@ WordsResult RecognizeVisionWords(const unsigned char *data, int width, int heigh
 	}
 	std::vector<Line> lines;
 	CGImageRef image = CreateImage(data, width, height, bytes_per_row, format);
-	std::string error = image ? RecognizeLines(image, kCGImagePropertyOrientationUp, opt, true, lines)
+	std::string error = image ? RecognizeLines(image, opt, true, lines)
 	                          : "could not wrap the page bitmap as an image";
 	if (image) {
 		CGImageRelease(image);
@@ -594,8 +1057,9 @@ TextResult RecognizeVisionImageBlob(const unsigned char *data, size_t size, cons
 	}
 	CGImagePropertyOrientation orientation;
 	CGImageRef image = DecodeImage(data, size, orientation);
+	image = CreateUpright(image, orientation);
 	std::vector<Line> lines;
-	std::string error = image ? RecognizeLines(image, orientation, opt, false, lines)
+	std::string error = image ? RecognizeLines(image, opt, false, lines)
 	                          : "could not decode image BLOB (expected a format ImageIO reads, e.g. PNG or JPEG)";
 	if (image) {
 		CGImageRelease(image);
@@ -692,7 +1156,8 @@ std::string StraightenVisionPage(const unsigned char *data, size_t size) {
 	return picture ? std::string(static_cast<const char *>(picture.bytes), picture.length) : std::string();
 }
 
-VisionDocument ReadVisionDocument(const unsigned char *data, size_t size, const std::string &language) {
+VisionDocument ReadVisionDocument(const unsigned char *data, size_t size, const std::string &language,
+                                  const std::vector<std::string> &custom_words) {
 	NSMutableDictionary *query = [@{@"task" : @"document", @"tilt" : @(ImageTilt(data, size))} mutableCopy];
 	if (language != "auto") {
 		std::string error;
@@ -704,6 +1169,13 @@ VisionDocument ReadVisionDocument(const unsigned char *data, size_t size, const 
 			throw std::runtime_error(error);
 		}
 		query[@"languages"] = languages;
+	}
+	if (!custom_words.empty()) {
+		NSMutableArray<NSString *> *words = [NSMutableArray array];
+		for (auto &word : custom_words) {
+			[words addObject:[NSString stringWithUTF8String:word.c_str()]];
+		}
+		query[@"words"] = words;
 	}
 	NSDictionary *reply = AskTool(data, size, query);
 	VisionDocument document;

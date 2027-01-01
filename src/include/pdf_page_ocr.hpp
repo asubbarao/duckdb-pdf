@@ -78,6 +78,9 @@ vector<string> AlphanumericTokens(const string &text);
 
 double LayerAgreement(const string &layer, const string &ocr);
 
+// The lines drawn on a scan, as the rules of a page of text are.
+std::vector<pdf_page::Rule> RulesOnScan(const pdf_ocr::WordsResult &read);
+
 // Word-level OCR with the same preprocessing + confidence-retry semantics as
 // OcrPage. On retry the higher-confidence pass wins, so the returned words carry
 // the confidences of whichever attempt was kept.

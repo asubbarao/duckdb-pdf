@@ -97,6 +97,7 @@ WHERE function_name = 'read_pdf';
 | `pdf_render` | both | Pictures of pages, as PNG or SVG. |
 | **Look inside** | | |
 | `pdf_info` | `FROM` | Title, dates, page count, encryption, permissions. |
+| `pdf_page_count` | `SELECT` | How many pages a file or a BLOB has. |
 | `pdf_objects` | `FROM` | Bookmarks, tags, fonts, form fields, links, attachments, pictures, signatures, changes and more. |
 | `pdf_check` | `FROM` | What breaks the archive format PDF/A. |
 | **Change** | | |
@@ -110,17 +111,18 @@ WHERE function_name = 'read_pdf';
 | `pdf_sign` | `FROM` | Sign with a certificate. |
 | **Write** | | |
 | `COPY ... (FORMAT pdf)` | | A query result as a PDF. |
-| `write_pdf` | `SELECT` | Text as a PDF. |
+| `write_pdf` | `SELECT` | Text or pictures as a PDF. |
 | `to_pdf` | `SELECT` | An Office document as a PDF. |
 | **OCR** | | |
 | `ocr_image` | both | Text in a picture. |
 | `pdf_ocr` | `FROM` | A copy of a scan that can be searched. |
 | **Apple Vision (macOS)** | | |
 | `image_document` | `SELECT` | The picture of a page as text, tables, lists, amounts and dates (macOS 26). |
-| `image_barcodes` | `SELECT` | Barcodes and QR codes in a picture. |
+| `image_barcodes` | `SELECT` | Barcodes and QR codes in a picture, and what they say. |
+| `image_quality` | `SELECT` | Is the picture sharp and straight enough to read? On every platform. |
 | `image_objects` | `SELECT` | What a picture shows: labels, faces, people, animals, rectangles. |
 | `image_embedding` | `SELECT` | A picture as numbers, to find similar ones. |
-| `image_straighten` | `SELECT` | The page in a photo, cut out and flat. |
+| `image_straighten` | `SELECT` | The page in a photo, cut out and flat. On every platform. |
 | **Other** | | |
 | `poppler_version` | `SELECT` | The version of the library that reads PDFs. |
 | `pdf_licenses` | `SELECT` | The licenses of the fonts and data built into the extension. |
@@ -209,7 +211,7 @@ page as displayed. `line` numbers the lines of a page in reading order.
 |---|---|---|---|
 | `first_page`, `last_page` | all | all | Pages to read, from 1. Pages after the last one give no rows. |
 | `password` | | all | Opens an encrypted file. |
-| `ignore_errors` | false | all | Skip files that cannot be read. |
+| `ignore_errors` | false | all | Skip files that cannot be read. An empty list of files gives no rows instead of an error. |
 | `layout` | `'auto'` | page, line | `'auto'` finds the reading order. `'physical'` keeps columns side by side with spaces, `'reading'` is Poppler's own order, `'raw'` the order in the file. |
 | `chunk_size`, `overlap` | 1200, 150 | chunk | Size of a chunk and of the repeated part, in bytes. `overlap` has to be smaller than `chunk_size`. |
 | `force` | false | table | Also return tables without lines that look doubtful. |
@@ -235,6 +237,9 @@ Returns a whole file as one VARCHAR. `input` is a path or a BLOB.
 SELECT pdf_text('document.pdf');
 SELECT pdf_text('document.pdf', {format: 'markdown', first_page: 1, last_page: 2});
 SELECT pdf_text(content, {layout: 'physical'}) FROM read_blob('document.pdf');
+-- PDFs kept in a table, page by page
+SELECT name, page, pdf_text(content, {first_page: page, last_page: page})
+FROM stored, unnest(range(1, pdf_page_count(content) + 1)) AS t(page);
 ```
 
 | Option | Default | Meaning |
@@ -512,6 +517,15 @@ empty cell. All rows are collected before the file is written.
 
 Writes text to a PDF and returns its path. Without a path it writes a temporary file.
 
+`content` can also be a picture, or a list of pictures, as BLOBs. Each fills a page. A JPEG goes in without a loss, and a
+photo that was taken with the camera turned is set upright. From there on it is a PDF like others: search it, redact it,
+sign it.
+
+```sql
+SELECT write_pdf(list(content ORDER BY filename), 'receipts.pdf') FROM read_blob('inbox/*.jpg');
+SELECT * FROM pdf_ocr('receipts.pdf', 'receipts_searchable.pdf');
+```
+
 `write_pdf` and `COPY` print Latin, Greek and Cyrillic letters in Helvetica, and embed those that not every
 viewer has. Any other character, such as an emoji, is an error that names it. For other scripts, convert a
 document with `to_pdf`. The same input gives the same file.
@@ -557,10 +571,9 @@ A model that is not installed is an error that names the package to install.
 | `ocr_config` | | A Tesseract config file, or the name of one in the model directory. `ocr_vars` win over it. |
 | `ocr_verify_layer` | false | Page grain only: read pages with a text layer too, and replace a layer that does not match. |
 | `ocr_layer_agreement` | 0.5 | Page grain only: the share of words, 0 to 1, that has to match for the layer to stay. |
-| `ocr_backend` | `'tesseract'` | `'vision'` for Apple Vision, or `'external'` with `ocr_plugin`. |
+| `ocr_backend` | `'tesseract'` | `'vision'` for Apple Vision, or `'external'` with `ocr_endpoint` or `ocr_plugin`. |
+| `ocr_endpoint` | | The address of a server with a vision model. See [below](#a-vision-model-on-your-own-machine). |
 | `ocr_plugin` | | A shared library with the C interface in `src/include/ocr_ops.hpp`. |
-
-`ocr_endpoint` is accepted and does nothing.
 
 **`ocr_image`** takes a picture as a BLOB, such as PNG, JPEG or TIFF. In `SELECT` it returns the text. In `FROM` it takes
 one constant picture and returns `text`, `confidence` and `format`. The options are those above, with or
@@ -606,6 +619,29 @@ on 15. Both read about equally well: Vision found 97% of the words and Tesseract
 | `custom_words` | | Words to expect, separated by commas, such as `'subrogation, deductible'`. |
 | `minimum_text_height` | 0 | 0 to 1, a share of the height of the picture. A higher value is faster and can misread smaller text. |
 
+On macOS 27 Vision can leave out a last line of one word, and close the last word of a line with Polish letters that are not
+there (`$130,081.42` as `$130,081.4ąśą`). The `accurate` level looks for both and reads those places again. This
+finds most of them, not all: a page drawn at 150 dpi instead of 300 can hold a word more.
+
+A photo of a page on a darker table, taken at an angle, is flattened before either engine reads it. Word boxes lie on the
+photo as given. `ocr_preprocess := false` turns this off.
+
+### A vision model on your own machine
+
+With `ocr_backend := 'external'` and `ocr_endpoint`, each page goes as a picture to a server that speaks OpenAI's chat
+format, such as `llama-server` of llama.cpp. Its answer is the text of the page, with the temperature at 0. It needs the
+`httpfs` extension. Nothing else of the page leaves the process, and a model on `127.0.0.1` keeps it on your machine.
+
+```sql
+SELECT text FROM read_pdf('scan.pdf', first_page := 7, last_page := 7, ocr := true, ocr_dpi := 140,
+                          ocr_backend := 'external', ocr_endpoint := 'http://127.0.0.1:8080/v1/chat/completions');
+```
+
+Such a model is slow and can write what is not there, so give it the pages that the fast reader fails on. Markdown and
+HTML tables come as the model writes them; words have no boxes. Without `ocr_dpi` a page has 300 dots per inch, more than
+most small models take: 140 makes the longer side of a letter page 1540 pixels. `ocr_vars` takes `prompt`, `model` and
+`max_tokens`. A page that the server does not finish is an error, not a shorter text.
+
 ## Pictures (macOS)
 
 These functions take a picture as a BLOB: a photo, or a page drawn by `pdf_render`. Apple Vision does the work on your
@@ -626,11 +662,24 @@ FROM (SELECT unnest(image_document(pdf_render('invoice.pdf', 1, {dpi: 200})).dat
 
 It returns a STRUCT of `title`, `text`, `paragraphs`, `tables`, `lists` and `data`. The `kind` of `data` is `money` (with the
 currency in `unit`), `date`, `address`, `phone`, `email`, `link`, `measurement`, `tracking_number`, `flight` or `payment`.
-`language` works as `ocr_language` does.
+`language` works as `ocr_language` does, and `custom_words` takes words to expect, separated by commas.
 
 **Check tables that matter.** On a page that leans by one degree, Vision can put amounts beside the wrong names and
 gives no sign of it. The page is straightened first, which put every row right on our tilted test scan. For amounts that
 count, compare with `read_pdf(..., grain := 'table')`, which reads the page in another way.
+
+### `image_quality(image_blob)`
+
+Says before OCR whether a picture can be read, on every platform. It returns a STRUCT of `width`, `height`, `sharpness` from
+0 to 1 and `tilt`, the clockwise degrees that straighten the page.
+
+```sql
+-- Photos to take again
+SELECT filename FROM read_blob('inbox/*.jpg') WHERE image_quality(content).sharpness < 0.45;
+```
+
+We blurred 21 pages (invoices, forms, tables, faxes, photos) in five steps. At a sharpness of 0.45 or more Tesseract found
+85% of the words on average, below it 11%. Width and height are those of the stored picture, before a phone's turn mark.
 
 ### `image_objects(image_blob [, {kind: ...}])`
 
@@ -649,6 +698,7 @@ the same page. Compare only numbers from the same version of macOS.
 ### `image_straighten(image_blob)`
 
 Finds the page in a photo, cuts it out and shows it from straight above, as a PNG. NULL when there is no page.
+On Linux and Windows it finds a page that lies whole on something darker.
 
 ```sql
 SELECT ocr_image(image_straighten(content)) FROM read_blob('receipt.jpg');
@@ -662,7 +712,8 @@ returns a list for each picture, empty when there is no code:
 ```
 STRUCT(symbology VARCHAR, payload VARCHAR, raw_payload BLOB,
        supplemental_payload VARCHAR, is_gs1 BOOLEAN, color_inverted BOOLEAN,
-       confidence DOUBLE, x0 DOUBLE, y0 DOUBLE, x1 DOUBLE, y1 DOUBLE)[]
+       confidence DOUBLE, x0 DOUBLE, y0 DOUBLE, x1 DOUBLE, y1 DOUBLE,
+       kind VARCHAR, fields MAP(VARCHAR, VARCHAR))[]
 ```
 
 ```sql
@@ -673,6 +724,9 @@ SELECT image_barcodes(content, {symbologies: 'EAN13,EAN8,UPCE'}),
        ocr_image(content, {backend: 'vision'})
 FROM read_blob('label.jpg');
 SELECT image_barcodes(pdf_render('packing-slip.pdf', 1, {dpi: 200}));
+-- A medicine or a medical device: what it is, its batch, and when it expires
+SELECT b.fields['gtin'], b.fields['batch'], b.fields['expiry']::DATE
+FROM read_blob('box.jpg') CROSS JOIN UNNEST(image_barcodes(content)) AS t(b) WHERE b.kind = 'product';
 ```
 
 - `symbology` is the kind of code, such as `EAN13`, `EAN8`, `UPCE`, `QR`, `Code128`, `DataMatrix`, `ITF14` or
@@ -681,6 +735,17 @@ SELECT image_barcodes(pdf_render('packing-slip.pdf', 1, {dpi: 200}));
   `supplemental_payload` is an add-on code, such as EAN-5. The last two, `is_gs1` and `color_inverted` need
   macOS 14.
 - `x0, y0, x1, y1` are pixels from the top left corner of the upright picture. A box can reach past the edge.
+- `kind` and `fields` say what is in the payload:
+
+| `kind` | From | `fields`, where the code has them |
+|---|---|---|
+| `product` | EAN, UPC and ITF-14; GS1 codes on packages, medicines and devices | `gtin`, `isbn`, `batch`, `serial`, `expiry`, `best_before`, `production_date`, `net_weight_kg`, `price`, `sscc`, `order_number` and [more](src/barcode_content.cpp) |
+| `payment` | European (EPC) and Swiss QR bills, UPI | `iban`, `bic`, `name`, `amount`, `currency`, `reference`, `message` |
+| `contact` | vCard, MECARD | `name`, `organization`, `phone`, `email`, `address`, `url`; a second one is `phone_2` |
+| `link`, `email`, `phone`, `sms`, `wifi`, `location`, `event` | The QR codes of these kinds | `url`, `email`, `subject`, `phone`, `network`, `latitude`, `start` and so on |
+| `text` | Everything else, and GS1 codes that break their own rules | none |
+
+  Dates come as `2027-12-31`. Nothing is opened or looked up.
 - The option `symbologies` restricts the search to a list, separated by commas. An unknown name is an error
   that lists the names your system knows.
 

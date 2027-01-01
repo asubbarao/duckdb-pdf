@@ -134,7 +134,8 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "when the PDF was signed. pdf_objects kind signatures reads signatures.",
      "SELECT * FROM pdf_sign('document.pdf', 'signed.pdf', 'cert.pem', 'key.pem');"},
     {"write_pdf", PdfFunctionForm::SCALAR, "content,output_path",
-     "Write text to a new PDF and return its path. Without output_path the PDF is a temporary file. Text "
+     "Write text, a picture or a list of pictures to a new PDF and return its path. Each picture (BLOB of a JPEG, PNG "
+     "or TIFF) fills a page of its own. Without output_path the PDF is a temporary file. Text "
      "prints in Helvetica with Latin, Greek and Cyrillic letters; any other character is an error. To write a query "
      "result, use COPY ... TO 'file.pdf' (FORMAT pdf).",
      "SELECT write_pdf('Hello', 'hello.pdf');"},
@@ -155,30 +156,41 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "format. The picture must be a constant; for a column of pictures use the scalar ocr_image, which takes "
      "the same options.",
      "SELECT text, confidence FROM ocr_image(pdf_render('document.pdf', 1), language := 'eng');"},
+    {"pdf_page_count", PdfFunctionForm::SCALAR, "input,options",
+     "Count the pages of a PDF, given as a path or as a BLOB. Option: password. With it, pdf_text and pdf_render read "
+     "the PDFs of a table page by page.",
+     "SELECT pdf_page_count('document.pdf');"},
     {"image_barcodes", PdfFunctionForm::SCALAR, "image_blob,options",
      "Find barcodes and QR codes in a picture with Apple Vision (macOS only). Returns a list of structs: "
-     "symbology, payload, raw_payload, supplemental_payload, is_gs1, color_inverted, confidence (0 to 100) and "
-     "the box x0, y0, x1, y1 in pixels from the top left corner. Option: symbologies, such as 'EAN13,UPCE', "
-     "restricts the search.",
+     "symbology, payload, raw_payload, supplemental_payload, is_gs1, color_inverted, confidence (0 to 100), "
+     "the box x0, y0, x1, y1 in pixels from the top left corner, kind (product, payment, link, contact, wifi, "
+     "email, phone, sms, location, event or text) and fields, a MAP of what the code says, such as gtin, expiry "
+     "and batch. Option: symbologies, such as 'EAN13,UPCE', restricts the search.",
      "SELECT unnest(image_barcodes(content), recursive := true) FROM read_blob('shelf.jpg');"},
     {"image_document", PdfFunctionForm::SCALAR, "image_blob,options",
      "Read the picture of a page with its structure through Apple Vision (macOS 26 or later). Returns a struct: "
      "title, text, paragraphs, tables (cells is a list of rows), lists, and data: the amounts, dates, addresses, "
      "phone numbers and links on the page with a value to compute with. Boxes are in pixels from the top left "
-     "corner. A tilted page is straightened first. Option: language (default eng; auto finds it).",
+     "corner. A tilted page is straightened first. Options: language (default eng; auto finds it) and "
+     "custom_words, such as 'subrogation, deductible'.",
      "SELECT image_document(pdf_render('document.pdf', 1, {dpi: 200})).tables;"},
     {"image_objects", PdfFunctionForm::SCALAR, "image_blob,options",
      "Find what a picture shows with Apple Vision (macOS only). Returns a list of structs: label, confidence (0 to "
      "100) and the box x0, y0, x1, y1 in pixels from the top left corner. Option: kind is labels (default, words "
      "for the whole picture, without boxes), faces, people, animals or rectangles.",
      "SELECT unnest(image_objects(content, {kind: 'faces'}), recursive := true) FROM read_blob('photo.jpg');"},
+    {"image_quality", PdfFunctionForm::SCALAR, "image_blob",
+     "Measure whether the picture of a page can be read, before OCR: width and height in pixels, sharpness from 0 to "
+     "1 (below 0.45 most words are lost to blur) and tilt, the clockwise degrees that straighten it. Works on every "
+     "platform.",
+     "SELECT image_quality(pdf_render('document.pdf', 1)).sharpness;"},
     {"image_embedding", PdfFunctionForm::SCALAR, "image_blob",
      "Turn a picture into a list of numbers with Apple Vision (macOS only). Pictures that look alike have a small "
      "list_distance, which finds copies and pages of the same form.",
      "SELECT list_distance(image_embedding(pdf_render('document.pdf', 1)), image_embedding(pdf_render("
      "'document.pdf', 2)));"},
     {"image_straighten", PdfFunctionForm::SCALAR, "image_blob",
-     "Find the page in a photo with Apple Vision (macOS only), cut it out and show it from straight above. Returns "
+     "Find the page in a photo (with Apple Vision on macOS), cut it out and show it from straight above. Returns "
      "a PNG, or NULL when the picture shows no page.",
      "SELECT ocr_image(image_straighten(content)) FROM read_blob('photo.jpg');"},
     {"pdf_ocr", PdfFunctionForm::TABLE, "input,output",

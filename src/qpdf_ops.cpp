@@ -106,6 +106,12 @@ static void OpenQpdfSource(QPDF &doc, const std::shared_ptr<GuardedSource<SOURCE
 		throw DocumentError(DocumentError::Reason::TOO_DEEP, path);
 	}
 	CheckPageTree(doc, path);
+	// Without /Size in the trailer qpdf reads a file but writes none either, and a reader takes the copy for damaged.
+	// It fills in the right number when it writes.
+	if (!doc.getTrailer().hasKey("/Size")) {
+		doc.getTrailer().replaceKey("/Size",
+		                            QPDFObjectHandle::newInteger(static_cast<long long>(doc.getObjectCount()) + 1));
+	}
 }
 
 // Every read-only entry point opens from a byte buffer rather than a path, so

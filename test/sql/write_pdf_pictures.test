@@ -1,0 +1,63 @@
+# name: test/sql/write_pdf_pictures.test
+# description: write_pdf puts pictures into a PDF, a page each, which reads and is searchable like any other
+# group: [sql]
+
+require pdf
+
+# page_photo.jpg is a JPEG, barcode_qr.png a PNG, and photo_turned.jpg the first one, small and as a camera on its side
+# stores it (EXIF orientation 6).
+statement ok
+SELECT write_pdf([(SELECT content FROM read_blob('test/data/page_photo.jpg')),
+                  (SELECT content FROM read_blob('test/data/barcode_qr.png')),
+                  (SELECT content FROM read_blob('test/data/photo_turned.jpg'))], '{TEST_DIR}/pictures.pdf');
+
+query III
+SELECT page, width < height, greatest(width, height) BETWEEN 840 AND 850 FROM pdf_objects('{TEST_DIR}/pictures.pdf', kind := 'pages') ORDER BY page;
+----
+1	true	true
+2	false	true
+3	true	true
+
+query I
+SELECT contains(text, '7741932') AND contains(text, '12,500.00') FROM read_pdf('{TEST_DIR}/pictures.pdf', first_page := 1, last_page := 1);
+----
+true
+
+# A JPEG goes in as it is, byte for byte.
+query I
+SELECT contains(hex(p.content), hex(j.content))
+FROM read_blob('{TEST_DIR}/pictures.pdf') p, read_blob('test/data/page_photo.jpg') j;
+----
+true
+
+# A copy that can be searched.
+query I
+SELECT sum(words) > 10 FROM pdf_ocr('{TEST_DIR}/pictures.pdf', '{TEST_DIR}/searchable.pdf', last_page := 1);
+----
+true
+
+# One picture, to a temporary file.
+query I
+SELECT pdf_page_count(write_pdf(content)) FROM read_blob('test/data/photo_turned.jpg');
+----
+1
+
+query I
+SELECT write_pdf(NULL::BLOB) IS NULL;
+----
+true
+
+statement error
+SELECT write_pdf(['not a picture'::BLOB]);
+----
+write_pdf: could not decode the picture
+
+statement error
+SELECT write_pdf([]::BLOB[]);
+----
+write_pdf: the list of pictures is empty
+
+statement error
+SELECT write_pdf([NULL::BLOB], '{TEST_DIR}/null.pdf');
+----
+write_pdf: the list of pictures contains NULL
