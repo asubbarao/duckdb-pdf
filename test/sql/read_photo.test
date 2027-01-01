@@ -22,7 +22,7 @@ SELECT cells FROM read_pdf('test/data/photo_invoice.pdf', grain := 'table') WHER
 
 # The boxes of its words lie on the photo: the total stands lower and further right than the heading.
 query II
-SELECT word, CASE word WHEN 'INVOICE' THEN x0 < 150 AND y0 > 650 ELSE x0 > 400 AND y0 BETWEEN 300 AND 500 END
+SELECT word, CASE word WHEN 'INVOICE' THEN x0 < 150 AND y0 < 150 ELSE x0 > 400 AND y0 BETWEEN 300 AND 500 END
 FROM read_pdf_words('test/data/photo_invoice.pdf') WHERE word IN ('INVOICE', '$542.98');
 ----
 INVOICE	true

@@ -122,7 +122,7 @@ WHERE function_name = 'read_pdf';
 | `image_quality` | `SELECT` | Is the picture sharp and straight enough to read? On every platform. |
 | `image_objects` | `SELECT` | What a picture shows: labels, faces, people, animals, rectangles. |
 | `image_embedding` | `SELECT` | A picture as numbers, to find similar ones. |
-| `image_straighten` | `SELECT` | The page in a photo, cut out and flat. |
+| `image_straighten` | `SELECT` | The page in a photo, cut out and flat. On every platform. |
 | **Other** | | |
 | `poppler_version` | `SELECT` | The version of the library that reads PDFs. |
 | `pdf_licenses` | `SELECT` | The licenses of the fonts and data built into the extension. |
@@ -615,6 +615,9 @@ On macOS 27 Vision can leave out a last line of one word, and close the last wor
 there (`$130,081.42` as `$130,081.4ąśą`). The `accurate` level looks for both and reads those places again. This
 finds most of them, not all: a page drawn at 150 dpi instead of 300 can hold a word more.
 
+A photo of a page on a darker table, taken at an angle, is flattened before either engine reads it. Word boxes lie on the
+photo as given. `ocr_preprocess := false` turns this off.
+
 ## Pictures (macOS)
 
 These functions take a picture as a BLOB: a photo, or a page drawn by `pdf_render`. Apple Vision does the work on your
@@ -671,6 +674,7 @@ the same page. Compare only numbers from the same version of macOS.
 ### `image_straighten(image_blob)`
 
 Finds the page in a photo, cuts it out and shows it from straight above, as a PNG. NULL when there is no page.
+On Linux and Windows it finds a page that lies whole on something darker.
 
 ```sql
 SELECT ocr_image(image_straighten(content)) FROM read_blob('receipt.jpg');

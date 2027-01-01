@@ -189,7 +189,7 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "SELECT list_distance(image_embedding(pdf_render('document.pdf', 1)), image_embedding(pdf_render("
      "'document.pdf', 2)));"},
     {"image_straighten", PdfFunctionForm::SCALAR, "image_blob",
-     "Find the page in a photo with Apple Vision (macOS only), cut it out and show it from straight above. Returns "
+     "Find the page in a photo (with Apple Vision on macOS), cut it out and show it from straight above. Returns "
      "a PNG, or NULL when the picture shows no page.",
      "SELECT ocr_image(image_straighten(content)) FROM read_blob('photo.jpg');"},
     {"pdf_ocr", PdfFunctionForm::TABLE, "input,output",
