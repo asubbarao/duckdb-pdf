@@ -2939,7 +2939,7 @@ static PartRead ReadPart(Pix *part, int quads, double left, double lower, double
 // Reads the parts of the page again whose ink no word covers: each cut out, larger, without what was read already, and
 // turned when its lines run up or down. Adds words and changes none.
 static void ReadLeftovers(Pix *grey, const std::vector<Box> &marks, const Options &first, WordsResult &read) {
-	static constexpr size_t MOST_PARTS = 5;
+	static constexpr size_t MOST_PARTS = 3;
 	static constexpr double MARGIN = 6;              // points
 	static constexpr int SMALL = 36, LONGEST = 6000; // pixels
 	const int dpi = first.dpi > 0 ? first.dpi : 300, width = pixGetWidth(grey), height = pixGetHeight(grey);
@@ -3008,8 +3008,8 @@ static void ReadLeftovers(Pix *grey, const std::vector<Box> &marks, const Option
 		for (const int quads : is_sideways ? std::vector<int> {1, 3} : std::vector<int> {0}) {
 			consider(quads, opt, 1.0);
 		}
-		// As any language, and with the other engine.
-		if (opt.backend == Backend::Vision) {
+		// As any language, and with the other engine, when there are fewer letters than marks.
+		if (opt.backend == Backend::Vision && best.score < 60.0 * static_cast<double>(heights.size())) {
 			if (opt.any_language) {
 				Options any = opt;
 				any.language = "auto";
