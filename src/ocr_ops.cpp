@@ -2180,6 +2180,26 @@ PdfResult RenderSearchablePdf(const unsigned char *data, int width, int height, 
 	return out;
 }
 
+// The picture as a PNG, which every server reads.
+static std::string AsPng(const unsigned char *data, size_t size) {
+	static const unsigned char SIGNATURE[] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+	if (size >= sizeof(SIGNATURE) && std::equal(std::begin(SIGNATURE), std::end(SIGNATURE), data)) {
+		return std::string(reinterpret_cast<const char *>(data), size);
+	}
+	StderrSilence silence;
+	Pix *picture = pixReadMem(data, size);
+	l_uint8 *png = nullptr;
+	size_t png_size = 0;
+	const bool is_written = picture && pixWriteMemPng(&png, &png_size, picture, 0) == 0;
+	pixDestroy(&picture);
+	std::string result = is_written ? std::string(reinterpret_cast<char *>(png), png_size) : std::string();
+	lept_free(png);
+	if (!is_written) {
+		throw std::runtime_error("could not decode image BLOB (expected PNG/JPEG/etc. readable by leptonica)");
+	}
+	return result;
+}
+
 TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Options &opt) {
 	TextResult out;
 	out.backend_used = Backend::Tesseract;
@@ -2195,8 +2215,14 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 			out.backend_used = Backend::External;
 			return out;
 		}
-		throw std::runtime_error("external OCR backend is not supported for encoded image BLOBs "
-		                         "(use tesseract, or decode externally and call the plugin C ABI)");
+		if (!opt.read_png) {
+			throw std::runtime_error(
+			    "backend 'external' needs endpoint: 'http://127.0.0.1:8080/v1/chat/completions', the "
+			    "address of a server with a vision model");
+		}
+		out.backend_used = Backend::External;
+		out.text = opt.read_png(AsPng(data, size));
+		return out;
 	}
 	if (opt.backend == Backend::Vision) {
 		return RecognizeVisionImageBlob(data, size, opt);

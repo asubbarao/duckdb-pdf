@@ -577,7 +577,7 @@ A model that is not installed is an error that names the package to install.
 
 **`ocr_image`** takes a picture as a BLOB, such as PNG, JPEG or TIFF. In `SELECT` it returns the text. In `FROM` it takes
 one constant picture and returns `text`, `confidence` and `format`. The options are those above, with or
-without `ocr_` in front: `language`, `dpi`, `psm`, `oem`, `preprocess`, `smooth`, `vars`, `config`, `backend` and
+without `ocr_` in front: `language`, `dpi`, `psm`, `oem`, `preprocess`, `smooth`, `vars`, `config`, `backend`, `endpoint` and
 `tessdata_dir`. `format` is `'text'` (default), `'hocr'` or `'tsv'`.
 
 **`pdf_ocr(input, output)`** adds an invisible text layer to the pages that have none and leaves the
@@ -642,6 +642,37 @@ HTML tables come as the model writes them; words have no boxes. Without `ocr_dpi
 most small models take: 140 makes the longer side of a letter page 1540 pixels. `ocr_vars` takes `prompt`, `model` and
 `max_tokens`. A page that the server does not finish is an error, not a shorter text. Start `llama-server` with
 `--cache-ram 0`: it keeps past pages in memory otherwise, up to 8 GB of them.
+
+`ocr_image` takes `endpoint` too, so one query can choose the pages. Here two fast readers go first, and the model reads the
+pages on which they agree about less than 90% of the words:
+
+```sql
+CREATE MACRO words_of(t) AS list_distinct(regexp_extract_all(lower(t), '[\p{L}\p{N}]{3,}'));
+
+WITH vision AS (FROM read_pdf('scans/*.pdf', ocr := true, ocr_backend := 'vision')),
+tesseract AS (FROM read_pdf('scans/*.pdf', ocr := true)),
+compared AS (
+  SELECT v.*, len(list_intersect(words_of(v.text), words_of(t.text)))
+              / greatest(len(words_of(v.text)), len(words_of(t.text)), 1) AS agreement
+  FROM vision v JOIN tesseract t USING (filename, page))
+SELECT filename, page, agreement,
+       CASE WHEN agreement >= 0.9 THEN text
+            ELSE ocr_image(pdf_render(filename, page, {dpi: (1540 * 72 / greatest(width, height))::INTEGER}),
+                           {backend: 'external', endpoint: 'http://127.0.0.1:8080/v1/chat/completions'}) END AS text
+FROM compared;
+```
+
+On 70 pages of [olmOCR-bench](https://github.com/allenai/olmocr/tree/main/olmocr/bench), 10 of each kind, scored by its own program, on a MacBook Neo with
+8 GB and [LightOnOCR-2-1B](https://huggingface.co/ggml-org/LightOnOCR-2-1B-GGUF) in 8 bits:
+
+| | Score | Seconds a page (median) | Memory |
+|---|---|---|---|
+| Tesseract | 43.8 | 1.4 | 2.2 GB |
+| Apple Vision | 44.6 | 0.7 | 1.8 GB |
+| The query above, 38 pages through the model | 66.9 | 2, and 43 more for each of the 38 | 2 GB beside DuckDB |
+| The model for every page | 76.0 | 43 | 2 GB |
+
+148 of the 389 tests are formulas, which only the model can write.
 
 ## Pictures (macOS)
 

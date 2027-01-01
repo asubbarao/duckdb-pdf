@@ -1,5 +1,6 @@
 // ocr_image, poppler_version and pdf_licenses
 #include "ocr_image.hpp"
+#include "ocr_endpoint.hpp"
 #include "pdf_input.hpp"
 #include "pdf_options.hpp"
 #include "registry.hpp"
@@ -40,7 +41,7 @@ string OcrImageOptionName(const string &name) {
 	return StringUtil::StartsWith(name, "ocr_") ? name.substr(4) : name;
 }
 
-void SetOcrImageOption(pdf_ocr::Options &options, const string &name, const Value &value) {
+void SetOcrImageOption(pdf_ocr::Options &options, string &endpoint, const string &name, const Value &value) {
 	if (value.IsNull()) {
 		return;
 	}
@@ -68,6 +69,8 @@ void SetOcrImageOption(pdf_ocr::Options &options, const string &name, const Valu
 		ParseStringMapValueStd(value, options.vars, "ocr_image: vars");
 	} else if (name == "config") {
 		options.config = text();
+	} else if (name == "endpoint") {
+		endpoint = text();
 	} else {
 		try {
 			if (name == "backend") {
@@ -83,7 +86,22 @@ void SetOcrImageOption(pdf_ocr::Options &options, const string &name, const Valu
 	}
 }
 
-void CheckOcrImageOptions(ClientContext &context, const pdf_ocr::Options &options) {
+void FinishOcrImageOptions(ClientContext &context, pdf_ocr::Options &options, const string &endpoint) {
+	const bool is_external = options.backend == pdf_ocr::Backend::External;
+	if (!endpoint.empty() && !is_external) {
+		throw InvalidInputException("ocr_image: endpoint needs backend: 'external'");
+	}
+	if (is_external && options.format != "text") {
+		throw InvalidInputException("ocr_image: backend 'external' gives text only, so format must be 'text'");
+	}
+	if (!endpoint.empty()) {
+		PdfOptions request;
+		request.function = "ocr_image";
+		request.ocr_backend = "external";
+		request.ocr_endpoint = endpoint;
+		request.ocr_vars.assign(options.vars.begin(), options.vars.end());
+		options.read_png = OcrThroughEndpoint(context, request);
+	}
 	if (options.smooth < 0.0 || options.smooth > 50.0) {
 		throw InvalidInputException("ocr_image: ocr_smooth must be between 0 and 50 (tenths of a pixel at 300 DPI)");
 	}
@@ -118,11 +136,12 @@ static unique_ptr<FunctionData> OcrImageBind(ClientContext &context, TableFuncti
 	string_t blob = StringValue::Get(blob_v);
 	result->image_blob.assign(blob.GetDataUnsafe(), blob.GetSize());
 
+	string endpoint;
 	for (auto &option : input.named_parameters) {
-		SetOcrImageOption(result->opt, OcrImageOptionName(StringUtil::Lower(option.first.GetIdentifierName())),
-		                  option.second);
+		SetOcrImageOption(result->opt, endpoint,
+		                  OcrImageOptionName(StringUtil::Lower(option.first.GetIdentifierName())), option.second);
 	}
-	CheckOcrImageOptions(context, result->opt);
+	FinishOcrImageOptions(context, result->opt, endpoint);
 	return_types = {LogicalType::VARCHAR, LogicalType::DOUBLE, LogicalType::VARCHAR};
 	names = {"text", "confidence", "format"};
 	return std::move(result);
@@ -191,6 +210,8 @@ void RegisterOcrImage(PdfRegistry &registry) {
 	AddNamedParameter(ocr_image, "format", LogicalType::VARCHAR);
 	AddNamedParameter(ocr_image, "backend", LogicalType::VARCHAR);
 	AddNamedParameter(ocr_image, "ocr_backend", LogicalType::VARCHAR);
+	AddNamedParameter(ocr_image, "endpoint", LogicalType::VARCHAR);
+	AddNamedParameter(ocr_image, "ocr_endpoint", LogicalType::VARCHAR);
 	registry.RegisterFunction(ocr_image);
 }
 

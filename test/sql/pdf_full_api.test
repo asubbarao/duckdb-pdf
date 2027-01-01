@@ -224,6 +224,37 @@ SELECT * FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'external', ocr_e
 ----
 unknown ocr_vars key 'temperature'
 
+# One picture through a model, so that a query can choose the pages.
+statement error
+SELECT ocr_image(pdf_render('test/data/scanned.pdf', 1), {backend: 'external', endpoint: 'http://127.0.0.1:9/v1/chat/completions'});
+----
+did not read the page
+
+statement error
+FROM ocr_image((SELECT content FROM read_blob('test/data/page_photo.jpg')), backend := 'external', endpoint := 'http://127.0.0.1:9/v1');
+----
+did not read the page
+
+statement error
+SELECT ocr_image('no picture'::BLOB, {backend: 'external', endpoint: 'http://127.0.0.1:9/v1'});
+----
+could not decode image BLOB
+
+statement error
+SELECT ocr_image(pdf_render('test/data/scanned.pdf', 1), {backend: 'external'});
+----
+needs endpoint
+
+statement error
+SELECT ocr_image(pdf_render('test/data/scanned.pdf', 1), {endpoint: 'http://127.0.0.1:9/v1'});
+----
+endpoint needs backend: 'external'
+
+statement error
+SELECT ocr_image(pdf_render('test/data/scanned.pdf', 1), {backend: 'external', endpoint: 'http://127.0.0.1:9/v1', format: 'tsv'});
+----
+format must be 'text'
+
 # external + auto_ocr on image-only is best-effort empty (no plugin, no crash)
 query I
 SELECT text = '' AND used_ocr = false
