@@ -72,6 +72,8 @@ using ElemFontHistogram = std::map<long long, size_t>;
 struct PdfElementPage {
 	int page_number = 0; // 1-based
 	double height = 0.0;
+	double width = 0.0; // of the page as displayed
+	int rotation = 0;   // quarter turns of the text when all of it is turned alike, else 0
 	bool is_ocr = false;
 	std::vector<ElemLine> lines;
 	std::vector<PageTable> tables;
