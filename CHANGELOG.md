@@ -15,7 +15,7 @@ What changed for people who use the extension, newest first.
 ### Fixed
 
 - Pages that came out empty although there is writing on them: cards on the black bed of a scanner, text on its side below
-  an upright stamp.
+  an upright stamp, a small stamp beside an empty sheet.
 - Apple Vision lost lines for the rest of the session once it had taken more than a minute for a page, such as the first page on a busy Mac.
 
 What else is new in this version is in the [description](packaging/description.yml).

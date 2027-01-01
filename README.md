@@ -581,7 +581,7 @@ is cleared first. Then the ink on the page is compared with the words. When more
 
 - the other engine reads the page, and its reading is taken when it is sure and has clearly more;
 - the parts that are still unread are cut out, enlarged, turned when their lines run sideways, and read again. This adds
-  words and changes none.
+  words. It replaces only scraps that Tesseract was not sure of.
 
 `ocr_engine` says which engine read the page. `ocr_unread` is the share of marks, 0 to 1, that is in no word at the end.
 Handwriting, maps and drawings have a high one. So this finds every page that needs another look:
