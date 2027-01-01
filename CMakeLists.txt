@@ -163,6 +163,7 @@ set(EXTENSION_SOURCES
     src/chat_reply.cpp
     src/picture_pdf.cpp
     src/ocr_ops.cpp
+    src/page_ink.cpp
     src/ocr_renderer.cpp
     src/qpdf_assemble.cpp
     src/qpdf_assemble_forms.cpp

@@ -7,6 +7,7 @@
 //===--------------------------------------------------------------------===//
 #include "ocr_ops.hpp"
 #include "ocr_renderer.hpp"
+#include "page_ink.hpp"
 #include "pdf_interrupt.hpp"
 #include "png_writer.hpp"
 #include "vision_ocr.hpp"
@@ -656,6 +657,7 @@ Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, Standing &standing, 
 		return nullptr;
 	}
 
+	ClearBed(pixg, dpi);
 	pixg = EvenPaper(pixg);
 	if (turn) {
 		SetUpright(pixg, standing);
@@ -2722,7 +2724,10 @@ static std::string LowerAscii(const std::string &name) {
 
 Backend BackendFromString(const std::string &name, const char *function) {
 	std::string lower = LowerAscii(name);
-	if (lower.empty() || lower == "tesseract" || lower == "default") {
+	if (lower.empty() || lower == "auto" || lower == "default") {
+		return Backend::Auto;
+	}
+	if (lower == "tesseract") {
 		return Backend::Tesseract;
 	}
 	if (lower == "external" || lower == "plugin" || lower == "sota") {
@@ -2732,7 +2737,7 @@ Backend BackendFromString(const std::string &name, const char *function) {
 		return Backend::Vision;
 	}
 	throw std::runtime_error(std::string(function) +
-	                         ": ocr_backend must be 'tesseract', 'vision' or 'external' (got '" + name + "')");
+	                         ": ocr_backend must be 'auto', 'tesseract', 'vision' or 'external' (got '" + name + "')");
 }
 
 std::string NormalizeOutputFormat(const std::string &name) {
@@ -2755,6 +2760,8 @@ const char *BackendName(Backend b) {
 		return "external";
 	case Backend::Vision:
 		return "vision";
+	case Backend::Auto:
+		return "auto";
 	case Backend::Tesseract:
 	default:
 		return "tesseract";
@@ -2763,10 +2770,13 @@ const char *BackendName(Backend b) {
 
 // Reads the page in a photo from its flat picture, and puts the words back where they stand in
 // the photo. Their upright boxes stay those of the flat page, at the top left of the photo.
+static WordsResult ReadWords(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
+                             const Options &opt);
+
 static WordsResult ReadFlatPage(const FlatPage &flat, int height, const Options &opt) {
 	const int flat_width = pixGetWidth(flat.pix), flat_height = pixGetHeight(flat.pix);
 	const auto pixels = RgbBytes(flat.pix);
-	auto read = RecognizeWords(pixels.data(), flat_width, flat_height, flat_width * 3, ImageFormat::RGB24, opt);
+	auto read = ReadWords(pixels.data(), flat_width, flat_height, flat_width * 3, ImageFormat::RGB24, opt);
 	const double points = 72.0 / (opt.dpi > 0 ? opt.dpi : 300), lower = (height - flat_height) * points;
 	for (auto &word : read.words) {
 		const Box box = flat.InPhoto(
@@ -2785,6 +2795,16 @@ static WordsResult ReadFlatPage(const FlatPage &flat, int height, const Options 
 	return read;
 }
 
+// The engine that Auto reads with first: Vision where it is and knows the language.
+static Options FirstReader(const Options &opt) {
+	Options first = opt;
+	// Settings of Tesseract mean Tesseract.
+	const bool is_tesseracts = opt.psm != 3 || opt.oem != 3 || opt.smooth > 0 || !opt.config.empty() ||
+	                           !opt.tessdata_dir.empty() || (!opt.vars.empty() && !AreVisionSettings(opt.vars));
+	first.backend = !is_tesseracts && VisionReads(opt.language) ? Backend::Vision : Backend::Tesseract;
+	return first;
+}
+
 TextResult RecognizeText(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
                          const Options &opt) {
 	FlatPage flat;
@@ -2794,17 +2814,32 @@ TextResult RecognizeText(const unsigned char *data, int width, int height, int b
 		return RecognizeText(pixels.data(), flat_width, pixGetHeight(flat.pix), flat_width * 3, ImageFormat::RGB24,
 		                     opt);
 	}
+	if (opt.backend == Backend::Auto) {
+		const Options first = FirstReader(opt);
+		auto read = RecognizeText(data, width, height, bytes_per_row, format, first);
+		if (!HasGlyphs(read.text) && opt.again && first.backend == Backend::Vision) {
+			Options second = first;
+			second.backend = Backend::Tesseract;
+			second.best_effort = true;
+			second.vars.clear();
+			read = RecognizeText(data, width, height, bytes_per_row, format, second);
+		}
+		return read;
+	}
 	if (opt.backend == Backend::External) {
 		return RecognizeExternal(data, width, height, bytes_per_row, format, opt);
 	}
-	if (opt.backend == Backend::Vision) {
-		return RecognizeVisionText(data, width, height, bytes_per_row, format, opt);
+	auto read = opt.backend == Backend::Vision
+	                ? RecognizeVisionText(data, width, height, bytes_per_row, format, opt)
+	                : RecognizeTesseractText(data, width, height, bytes_per_row, format, opt);
+	if (!HasGlyphs(read.text)) {
+		read.unread = UnreadShare(data, width, height, bytes_per_row, format, opt.dpi, {});
 	}
-	return RecognizeTesseractText(data, width, height, bytes_per_row, format, opt);
+	return read;
 }
 
-WordsResult RecognizeWords(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
-                           const Options &opt) {
+static WordsResult ReadWords(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
+                             const Options &opt) {
 	if (opt.backend == Backend::External) {
 		// External plugins currently expose page-level text only. Word boxes
 		// would require a richer ABI; return empty words with the page text
@@ -2850,6 +2885,46 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 		return read;
 	}
 	return RecognizeTesseractWords(data, width, height, bytes_per_row, format, opt);
+}
+
+static size_t CountLetters(const WordsResult &read) {
+	size_t letters = 0;
+	for (const auto &word : read.words) {
+		for (const unsigned char c : word.text) {
+			letters += (c & 0xC0) != 0x80; // not the later bytes of a character
+		}
+	}
+	return letters;
+}
+
+WordsResult RecognizeWords(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
+                           const Options &opt) {
+	const auto read_with = [&](const Options &options) {
+		auto read = ReadWords(data, width, height, bytes_per_row, format, options);
+		read.unread = UnreadShare(data, width, height, bytes_per_row, format, options.dpi, read.words);
+		return read;
+	};
+	if (opt.backend != Backend::Auto) {
+		return read_with(opt);
+	}
+	const Options first = FirstReader(opt);
+	WordsResult best = read_with(first);
+	// How much may stay unread, and what the other engine has to offer. Found on pages whose text is known.
+	static constexpr double LITTLE = 0.15, MORE = 1.1;
+	static constexpr int SURE_ENOUGH = 70;
+	if (!opt.again || first.backend != Backend::Vision || (!best.words.empty() && best.unread <= LITTLE)) {
+		return best;
+	}
+	Options second = first;
+	second.backend = Backend::Tesseract;
+	second.best_effort = true;
+	second.vars.clear();
+	WordsResult other = read_with(second);
+	if (other.confidence >= SURE_ENOUGH &&
+	    static_cast<double>(CountLetters(other)) >= MORE * static_cast<double>(CountLetters(best))) {
+		best = std::move(other);
+	}
+	return best;
 }
 
 PdfResult RenderSearchablePdf(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
@@ -2962,6 +3037,20 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 		out.backend_used = Backend::External;
 		out.text = opt.read_png(AsPng(data, size));
 		return out;
+	}
+	if (opt.backend == Backend::Auto) {
+		Options first = FirstReader(opt);
+		if (NormalizeOutputFormat(opt.format) != "text") {
+			first.backend = Backend::Tesseract;
+		}
+		auto read = RecognizeImageBlob(data, size, first);
+		if (!HasGlyphs(read.text) && opt.again && first.backend == Backend::Vision) {
+			first.backend = Backend::Tesseract;
+			first.best_effort = true;
+			first.vars.clear();
+			read = RecognizeImageBlob(data, size, first);
+		}
+		return read;
 	}
 	if (opt.backend == Backend::Vision) {
 		return RecognizeVisionImageBlob(data, size, opt);

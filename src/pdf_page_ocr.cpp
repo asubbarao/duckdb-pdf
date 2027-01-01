@@ -29,6 +29,7 @@ pdf_ocr::Options MakeOcrOptions(const PdfOptions &po, bool best_effort) {
 	o.tessdata_dir = po.tessdata_dir;
 	o.preprocess = po.ocr_preprocess;
 	o.best_effort = best_effort;
+	o.again = po.ocr_retry;
 	o.backend = pdf_ocr::BackendFromString(po.ocr_backend, po.function.c_str());
 	o.external_plugin = po.ocr_plugin;
 	o.read_png = po.read_png;
@@ -389,8 +390,8 @@ bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<pd
 // The 55 threshold is Tesseract's MeanTextConf scale. Vision's line confidence
 // is not comparable and Vision does not gain from a larger render, so a retry
 // there would only double the work.
-static bool RetryAtDoubleDpi(const PdfOptions &po, const pdf_ocr::Options &opt, int confidence) {
-	return po.ocr_retry && opt.backend == pdf_ocr::Backend::Tesseract && confidence < 55 && po.ocr_dpi < 400;
+static bool RetryAtDoubleDpi(const PdfOptions &po, pdf_ocr::Backend reader, int confidence) {
+	return po.ocr_retry && reader == pdf_ocr::Backend::Tesseract && confidence < 55 && po.ocr_dpi < 400;
 }
 
 std::vector<pdf_page::Rule> RulesOnScan(const pdf_ocr::WordsResult &read) {
@@ -533,6 +534,7 @@ static pdf_ocr::TextResult OcrPageLaidOut(const PdfPage &page, const PdfOptions 
 		out.text = TextWithDrawnRows(words, line_of, RulesOnScan(read));
 		out.confidence = read.confidence;
 		out.backend_used = read.backend_used;
+		out.unread = read.unread;
 		return out;
 	}
 	// The layout looks for columns of text and would part a drawn table between its own.
@@ -554,6 +556,7 @@ static pdf_ocr::TextResult OcrPageLaidOut(const PdfPage &page, const PdfOptions 
 	out.text = LayoutPageText(words, size.first, size.second);
 	out.confidence = read.confidence;
 	out.backend_used = read.backend_used;
+	out.unread = read.unread;
 	return out;
 }
 
@@ -577,7 +580,7 @@ pdf_ocr::TextResult OcrPageResult(const PdfPage &page, const PdfOptions &po, boo
 		*dpi_used = dpi;
 	if (po.ocr_dpi_was_list)
 		return first;
-	if (RetryAtDoubleDpi(po, opt, first.confidence)) {
+	if (RetryAtDoubleDpi(po, first.backend_used, first.confidence)) {
 		auto opt2 = opt;
 		opt2.dpi = dpi * 2;
 		poppler::image img2 = RenderPageForOcr(page.get(), dpi * 2);
@@ -702,7 +705,7 @@ pdf_ocr::WordsResult OcrPageWords(const PdfPage &page, const PdfOptions &po, boo
 			break;
 		}
 	}
-	if (!po.ocr_dpi_was_list && RetryAtDoubleDpi(po, opt, first.confidence)) {
+	if (!po.ocr_dpi_was_list && RetryAtDoubleDpi(po, first.backend_used, first.confidence)) {
 		auto opt2 = opt;
 		opt2.dpi = dpi * 2;
 		poppler::image img2 = RenderPageForOcr(page.get(), dpi * 2);

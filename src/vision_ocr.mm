@@ -992,6 +992,37 @@ bool VisionAvailable() {
 	return false;
 }
 
+bool VisionReads(const std::string &language) {
+	if (@available(macOS 13.0, *)) {
+		static std::mutex lock;
+		static std::map<std::string, bool> known;
+		const std::lock_guard<std::mutex> guard(lock);
+		const auto found = known.find(language);
+		if (found != known.end()) {
+			return found->second;
+		}
+		@autoreleasepool {
+			std::string error;
+			VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc] init];
+			const bool reads = language == "auto" || VisionLanguages(request, language, error) != nil;
+			known[language] = reads;
+			return reads;
+		}
+	}
+	return false;
+}
+
+bool AreVisionSettings(const std::vector<std::pair<std::string, std::string>> &vars) {
+	return std::all_of(vars.begin(), vars.end(), [](const std::pair<std::string, std::string> &setting) {
+		for (const char *key : {"recognition_level", "language_correction", "custom_words", "minimum_text_height"}) {
+			if (setting.first == key) {
+				return true;
+			}
+		}
+		return false;
+	});
+}
+
 TextResult RecognizeVisionText(const unsigned char *data, int width, int height, int bytes_per_row,
                                ImageFormat format, const Options &opt) {
 	TextResult out;

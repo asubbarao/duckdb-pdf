@@ -71,7 +71,8 @@ enum class ImageFormat : int {
 
 // Which engine should Recognize* dispatch to.
 // Vision is Apple's on-device recognizer (macOS only; see vision_ocr.hpp).
-enum class Backend : int { Tesseract = 0, External = 1, Vision = 2 };
+// Auto reads with the better one that is there, and with others what that one leaves unread.
+enum class Backend : int { Tesseract = 0, External = 1, Vision = 2, Auto = 3 };
 
 // Parse a user-facing backend name. Unknown values throw std::runtime_error
 // naming the calling function (callers surface it through several entry points).
@@ -87,6 +88,7 @@ struct Options {
 	std::string tessdata_dir; // explicit model dir, or empty for auto-detect
 	bool preprocess = true;   // leptonica grayscale/deskew/binarize/despeckle
 	bool best_effort = false; // missing model / plugin -> empty result, don't throw
+	bool again = true;        // Auto: read a page again that is not read well
 	Backend backend = Backend::Tesseract;
 	// Absolute/relative path to a shared library implementing the C ABI above.
 	// Only consulted when backend == External.
@@ -124,6 +126,8 @@ struct TextResult {
 	int confidence = 0; // MeanTextConf 0..100
 	// Which backend actually produced the text (or was attempted).
 	Backend backend_used = Backend::Tesseract;
+	// The share of the letter-sized marks on the page that are in no word, 0 to 1.
+	double unread = 0;
 	// Echo of the format that filled `text` (text|hocr|tsv).
 	std::string format = "text";
 };
@@ -153,6 +157,7 @@ struct WordsResult {
 	std::vector<Word> words;
 	int confidence = 0; // MeanTextConf 0..100 of the whole page
 	Backend backend_used = Backend::Tesseract;
+	double unread = 0; // as in TextResult
 	// Clockwise degrees (0, 90, 180, 270) that set a sideways or upside-down scan
 	// upright, as the engine read it. Word boxes are mapped back to the image as
 	// given, so they stay in the page's frame; their `upright` boxes do not.
