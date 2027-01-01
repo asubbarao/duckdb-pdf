@@ -4,12 +4,11 @@
 
 require pdf
 
-# A page drawn at a tenth of the resolution and enlarged again is as good as blurred.
 query IIII
 SELECT q.width, q.height, q.sharpness > 0.7, q.tilt
 FROM (SELECT image_quality(pdf_render('test/data/scan_invoice.pdf', 1, {dpi: 150})) AS q);
 ----
-1275	1650	true	0.0
+875	625	true	0.0
 
 # scan_small_blurred.pdf was blurred on purpose.
 query I

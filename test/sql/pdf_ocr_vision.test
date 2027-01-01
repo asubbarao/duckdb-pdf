@@ -251,7 +251,7 @@ MSC-07684
 query II
 SELECT count(*), bool_and(x0 < 150 AND y1 > y0)
 FROM read_pdf_words('test/data/scan_last_words.pdf', ocr := true, ocr_backend := 'vision')
-WHERE page = 2 AND text = 'device.';
+WHERE page = 2 AND word = 'device.';
 ----
 1	true
 
