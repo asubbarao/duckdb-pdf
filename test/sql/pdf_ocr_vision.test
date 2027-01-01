@@ -299,3 +299,23 @@ FROM (SELECT line, string_agg(word, ' ' ORDER BY x0) AS line_text
       FROM read_pdf_words('test/data/scan_stray_letters.pdf', ocr := true, ocr_backend := 'vision') WHERE page = 2 GROUP BY line);
 ----
 0	1
+
+# Many threads ask Vision at once, for text and for barcodes. Each page comes out as it does alone.
+statement ok
+SET threads = 6
+
+query III
+WITH answers AS (
+  SELECT 'barcode' AS kind, image_barcodes(content)[1].payload AS value
+  FROM read_blob(list_transform(range(24), lambda i: 'test/data/barcode_qr.png'))
+  UNION ALL
+  SELECT 'page', text
+  FROM read_pdf(list_transform(range(24), lambda i: 'test/data/scanned.pdf'), ocr := true, ocr_backend := 'vision')
+)
+SELECT kind, count(value), count(DISTINCT value) FROM answers GROUP BY kind ORDER BY kind;
+----
+barcode	24	1
+page	24	1
+
+statement ok
+RESET threads

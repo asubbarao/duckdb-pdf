@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <map>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -231,32 +232,37 @@ std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation 
 	return std::string();
 }
 
-// Vision can wait without an end for a part of macOS that is busy or has died, and then keeps the
-// thread that asked. So it is asked on a thread of its own, and given up after this time; the
-// helper process, which can be stopped, reads the page instead, and all later ones.
+// Vision does the requests of one kind one after the other, whatever number it is given, and released
+// versions hung with six threads waiting for the text recognizer. So each kind gets one at a time.
+// Vision can also wait without an end for a part of macOS that is busy or has died, and then keeps the
+// thread that asked. So it is asked on a thread of its own, and given up after this time; the helper
+// process, which can be stopped, reads the page instead, and all later ones.
 constexpr int64_t LONGEST_WAIT_SECONDS = 60;
+// What is still asked of a Vision that hung, such as a page that was already waiting.
+constexpr int64_t LONGEST_WAIT_SECONDS_WHEN_STUCK = 5;
 std::atomic<bool> vision_is_stuck {false};
+std::mutex reading, finding_text, finding_barcodes;
 
-// Performs the request. False when it failed or did not end in time. Vision reads one page at a time
-// anyway, and hung with many waiting, so that only two are handed to it at once.
-bool PerformInTime(VNImageRequestHandler *handler, VNRequest *request) {
-	static dispatch_semaphore_t places = dispatch_semaphore_create(2);
-	dispatch_semaphore_wait(places, DISPATCH_TIME_FOREVER);
+// Performs the request, when it is its turn. Returns an error message, or an empty string on success.
+std::string PerformInTime(VNImageRequestHandler *handler, VNRequest *request, std::mutex &one_of_its_kind) {
+	const std::lock_guard<std::mutex> turn(one_of_its_kind);
+	const int64_t seconds = vision_is_stuck ? LONGEST_WAIT_SECONDS_WHEN_STUCK : LONGEST_WAIT_SECONDS;
 	dispatch_semaphore_t done = dispatch_semaphore_create(0);
 	__block BOOL performed = NO;
+	__block NSError *failure = nil;
 	// The block holds on to the picture, which has its own copy of the pixels.
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-	  performed = [handler performRequests:@[ request ] error:nil];
+	  NSError *reason = nil;
+	  performed = [handler performRequests:@[ request ] error:&reason];
+	  failure = reason;
 	  dispatch_semaphore_signal(done);
 	});
-	const bool has_ended =
-	    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, LONGEST_WAIT_SECONDS * NSEC_PER_SEC)) == 0;
-	if (!has_ended) {
+	if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, seconds * NSEC_PER_SEC)) != 0) {
 		vision_is_stuck = true;
 		[request cancel];
+		return "Vision gave no answer in " + std::to_string(seconds) + " seconds";
 	}
-	dispatch_semaphore_signal(places);
-	return has_ended && performed;
+	return performed ? std::string() : "Vision failed: " + FromNSString(failure.localizedDescription);
 }
 
 // One recognition pass with the request configured from `opt`. Returns an
@@ -306,9 +312,10 @@ std::string ReadOnce(CGImageRef image, CGImagePropertyOrientation orientation, c
 				VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image
 				                                                                    orientation:orientation
 				                                                                        options:@{}];
-				if (!PerformInTime(handler, request)) {
+				const std::string failure = PerformInTime(handler, request, reading);
+				if (!failure.empty()) {
 					if (settings.fast) {
-						return std::string("recognition failed");
+						return "recognition failed: " + failure;
 					}
 					in_helper = true;
 				}
@@ -670,7 +677,7 @@ void AddMissedLines(CGImageRef image, const Options &opt, std::vector<Line> &lin
 	}
 	VNDetectTextRectanglesRequest *finder = [[VNDetectTextRectanglesRequest alloc] init];
 	VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
-	if (vision_is_stuck || !PerformInTime(handler, finder)) {
+	if (vision_is_stuck || !PerformInTime(handler, finder, finding_text).empty()) {
 		return;
 	}
 	size_t tries = 0;
@@ -918,9 +925,9 @@ std::string DetectBarcodes(CGImageRef image, CGImagePropertyOrientation orientat
 			VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image
 			                                                                    orientation:orientation
 			                                                                        options:@{}];
-			NSError *failure = nil;
-			if (![handler performRequests:@[ request ] error:&failure]) {
-				return "barcode detection failed: " + FromNSString(failure.localizedDescription);
+			const std::string failure = PerformInTime(handler, request, finding_barcodes);
+			if (!failure.empty()) {
+				return "barcode detection failed: " + failure;
 			}
 			// Vision's boxes are normalized to the upright image, origin bottom-left.
 			// EXIF orientations 5-8 turn the stored image a quarter turn.
