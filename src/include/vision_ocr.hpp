@@ -136,8 +136,9 @@ struct VisionDocument {
 	std::vector<Grid> lists; // rows of a marker and its item
 	std::vector<Data> data;
 };
-// `language` as in Options. A tilted page is read as if it were straight: Vision pairs the
-// cells of a table with those of the next row from a tilt of about one degree.
-VisionDocument ReadVisionDocument(const unsigned char *data, size_t size, const std::string &language);
+// `language` as in Options, `custom_words` as in its vars. A tilted page is read as if it were straight: Vision pairs
+// the cells of a table with those of the next row from a tilt of about one degree.
+VisionDocument ReadVisionDocument(const unsigned char *data, size_t size, const std::string &language,
+                                  const std::vector<std::string> &custom_words);
 
 } // namespace pdf_ocr

@@ -97,6 +97,7 @@ WHERE function_name = 'read_pdf';
 | `pdf_render` | both | Pictures of pages, as PNG or SVG. |
 | **Look inside** | | |
 | `pdf_info` | `FROM` | Title, dates, page count, encryption, permissions. |
+| `pdf_page_count` | `SELECT` | How many pages a file or a BLOB has. |
 | `pdf_objects` | `FROM` | Bookmarks, tags, fonts, form fields, links, attachments, pictures, signatures, changes and more. |
 | `pdf_check` | `FROM` | What breaks the archive format PDF/A. |
 | **Change** | | |
@@ -117,7 +118,8 @@ WHERE function_name = 'read_pdf';
 | `pdf_ocr` | `FROM` | A copy of a scan that can be searched. |
 | **Apple Vision (macOS)** | | |
 | `image_document` | `SELECT` | The picture of a page as text, tables, lists, amounts and dates (macOS 26). |
-| `image_barcodes` | `SELECT` | Barcodes and QR codes in a picture. |
+| `image_barcodes` | `SELECT` | Barcodes and QR codes in a picture, and what they say. |
+| `image_quality` | `SELECT` | Is the picture sharp and straight enough to read? On every platform. |
 | `image_objects` | `SELECT` | What a picture shows: labels, faces, people, animals, rectangles. |
 | `image_embedding` | `SELECT` | A picture as numbers, to find similar ones. |
 | `image_straighten` | `SELECT` | The page in a photo, cut out and flat. |
@@ -209,7 +211,7 @@ page as displayed. `line` numbers the lines of a page in reading order.
 |---|---|---|---|
 | `first_page`, `last_page` | all | all | Pages to read, from 1. Pages after the last one give no rows. |
 | `password` | | all | Opens an encrypted file. |
-| `ignore_errors` | false | all | Skip files that cannot be read. |
+| `ignore_errors` | false | all | Skip files that cannot be read. An empty list of files gives no rows instead of an error. |
 | `layout` | `'auto'` | page, line | `'auto'` finds the reading order. `'physical'` keeps columns side by side with spaces, `'reading'` is Poppler's own order, `'raw'` the order in the file. |
 | `chunk_size`, `overlap` | 1200, 150 | chunk | Size of a chunk and of the repeated part, in bytes. `overlap` has to be smaller than `chunk_size`. |
 | `force` | false | table | Also return tables without lines that look doubtful. |
@@ -235,6 +237,9 @@ Returns a whole file as one VARCHAR. `input` is a path or a BLOB.
 SELECT pdf_text('document.pdf');
 SELECT pdf_text('document.pdf', {format: 'markdown', first_page: 1, last_page: 2});
 SELECT pdf_text(content, {layout: 'physical'}) FROM read_blob('document.pdf');
+-- PDFs kept in a table, page by page
+SELECT name, page, pdf_text(content, {first_page: page, last_page: page})
+FROM stored, unnest(range(1, pdf_page_count(content) + 1)) AS t(page);
 ```
 
 | Option | Default | Meaning |
@@ -606,6 +611,10 @@ on 15. Both read about equally well: Vision found 97% of the words and Tesseract
 | `custom_words` | | Words to expect, separated by commas, such as `'subrogation, deductible'`. |
 | `minimum_text_height` | 0 | 0 to 1, a share of the height of the picture. A higher value is faster and can misread smaller text. |
 
+On macOS 27 Vision can leave out a last line of one word, and close the last word of a line with Polish letters that are not
+there (`$130,081.42` as `$130,081.4ąśą`). The `accurate` level looks for both and reads those places again. This
+finds most of them, not all: a page drawn at 150 dpi instead of 300 can hold a word more.
+
 ## Pictures (macOS)
 
 These functions take a picture as a BLOB: a photo, or a page drawn by `pdf_render`. Apple Vision does the work on your
@@ -626,11 +635,24 @@ FROM (SELECT unnest(image_document(pdf_render('invoice.pdf', 1, {dpi: 200})).dat
 
 It returns a STRUCT of `title`, `text`, `paragraphs`, `tables`, `lists` and `data`. The `kind` of `data` is `money` (with the
 currency in `unit`), `date`, `address`, `phone`, `email`, `link`, `measurement`, `tracking_number`, `flight` or `payment`.
-`language` works as `ocr_language` does.
+`language` works as `ocr_language` does, and `custom_words` takes words to expect, separated by commas.
 
 **Check tables that matter.** On a page that leans by one degree, Vision can put amounts beside the wrong names and
 gives no sign of it. The page is straightened first, which put every row right on our tilted test scan. For amounts that
 count, compare with `read_pdf(..., grain := 'table')`, which reads the page in another way.
+
+### `image_quality(image_blob)`
+
+Says before OCR whether a picture can be read, on every platform. It returns a STRUCT of `width`, `height`, `sharpness` from
+0 to 1 and `tilt`, the clockwise degrees that straighten the page.
+
+```sql
+-- Photos to take again
+SELECT filename FROM read_blob('inbox/*.jpg') WHERE image_quality(content).sharpness < 0.45;
+```
+
+We blurred 21 pages (invoices, forms, tables, faxes, photos) in steps. With a sharpness of 0.5 or more Tesseract found
+SHARP% of the words on average, below 0.45 it found BLUR%. Width and height are those of the stored picture, before a phone's turn mark.
 
 ### `image_objects(image_blob [, {kind: ...}])`
 
@@ -662,7 +684,8 @@ returns a list for each picture, empty when there is no code:
 ```
 STRUCT(symbology VARCHAR, payload VARCHAR, raw_payload BLOB,
        supplemental_payload VARCHAR, is_gs1 BOOLEAN, color_inverted BOOLEAN,
-       confidence DOUBLE, x0 DOUBLE, y0 DOUBLE, x1 DOUBLE, y1 DOUBLE)[]
+       confidence DOUBLE, x0 DOUBLE, y0 DOUBLE, x1 DOUBLE, y1 DOUBLE,
+       kind VARCHAR, fields MAP(VARCHAR, VARCHAR))[]
 ```
 
 ```sql
@@ -673,6 +696,9 @@ SELECT image_barcodes(content, {symbologies: 'EAN13,EAN8,UPCE'}),
        ocr_image(content, {backend: 'vision'})
 FROM read_blob('label.jpg');
 SELECT image_barcodes(pdf_render('packing-slip.pdf', 1, {dpi: 200}));
+-- A medicine or a medical device: what it is, its batch, and when it expires
+SELECT b.fields['gtin'], b.fields['batch'], b.fields['expiry']::DATE
+FROM read_blob('box.jpg') CROSS JOIN UNNEST(image_barcodes(content)) AS t(b) WHERE b.kind = 'product';
 ```
 
 - `symbology` is the kind of code, such as `EAN13`, `EAN8`, `UPCE`, `QR`, `Code128`, `DataMatrix`, `ITF14` or
@@ -681,6 +707,17 @@ SELECT image_barcodes(pdf_render('packing-slip.pdf', 1, {dpi: 200}));
   `supplemental_payload` is an add-on code, such as EAN-5. The last two, `is_gs1` and `color_inverted` need
   macOS 14.
 - `x0, y0, x1, y1` are pixels from the top left corner of the upright picture. A box can reach past the edge.
+- `kind` and `fields` say what is in the payload:
+
+| `kind` | From | `fields`, where the code has them |
+|---|---|---|
+| `product` | EAN, UPC and ITF-14; GS1 codes on packages, medicines and devices | `gtin`, `isbn`, `batch`, `serial`, `expiry`, `best_before`, `production_date`, `net_weight_kg`, `price`, `sscc`, `order_number` and [more](src/barcode_content.cpp) |
+| `payment` | European (EPC) and Swiss QR bills, UPI | `iban`, `bic`, `name`, `amount`, `currency`, `reference`, `message` |
+| `contact` | vCard, MECARD | `name`, `organization`, `phone`, `email`, `address`, `url`; a second one is `phone_2` |
+| `link`, `email`, `phone`, `sms`, `wifi`, `location`, `event` | The QR codes of these kinds | `url`, `email`, `subject`, `phone`, `network`, `latitude`, `start` and so on |
+| `text` | Everything else, and GS1 codes that break their own rules | none |
+
+  Dates come as `2027-12-31`. Nothing is opened or looked up.
 - The option `symbologies` restricts the search to a list, separated by commas. An unknown name is an error
   that lists the names your system knows.
 

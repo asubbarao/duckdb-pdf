@@ -1,4 +1,5 @@
 // Scalar functions with an options STRUCT.
+#include "barcode_content.hpp"
 #include "document_ops.hpp"
 #include "inspect_document.hpp"
 #include "registry.hpp"
@@ -89,6 +90,8 @@ static const ScalarOption SCALAR_OPTIONS[] = {
     {"image_barcodes", "symbologies", OptionType::TEXT, nullptr, nullptr},
     {"image_objects", "kind", OptionType::TEXT, "labels,faces,people,animals,rectangles", nullptr},
     {"image_document", "language", OptionType::TEXT, nullptr, nullptr},
+    {"image_document", "custom_words", OptionType::TEXT, nullptr, nullptr},
+    {"pdf_page_count", "password", OptionType::TEXT, nullptr, nullptr},
 };
 
 static const ScalarOption *FindScalarOption(const string &function, const string &name) {
@@ -264,13 +267,27 @@ static LogicalType ImageBarcodeType() {
 	                            {"x0", LogicalType::DOUBLE},
 	                            {"y0", LogicalType::DOUBLE},
 	                            {"x1", LogicalType::DOUBLE},
-	                            {"y1", LogicalType::DOUBLE}});
+	                            {"y1", LogicalType::DOUBLE},
+	                            {"kind", LogicalType::VARCHAR},
+	                            {"fields", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR)}});
+}
+
+static vector<string> SplitWords(const string &list) {
+	vector<string> words;
+	for (auto &word : StringUtil::Split(list, ',')) {
+		StringUtil::Trim(word);
+		if (!word.empty()) {
+			words.push_back(word);
+		}
+	}
+	return words;
 }
 
 static void PdfFamilyImageBarcodes(DataChunk &args, ExpressionState &state, Vector &result) {
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto &context = state.GetContext();
 	auto barcode_type = ImageBarcodeType();
+	const int this_year = Date::ExtractYear(Timestamp::GetDate(Timestamp::GetCurrentTimestamp()));
 	for (idx_t row = 0; row < args.size(); row++) {
 		context.BlockingInterruptCheck();
 		auto image = args.GetValue(0, row);
@@ -282,11 +299,7 @@ static void PdfFamilyImageBarcodes(DataChunk &args, ExpressionState &state, Vect
 		    args.ColumnCount() > 1 ? PdfFamilyOptions(args.GetValue(1, row), "image_barcodes") : PdfFamilyOptions();
 		std::vector<std::string> symbologies;
 		if (opt.Has("symbologies") && !opt.values.at("symbologies").IsNull()) {
-			for (auto &name : StringUtil::Split(opt.Text("symbologies"), ',')) {
-				StringUtil::Trim(name);
-				if (!name.empty())
-					symbologies.push_back(name);
-			}
+			symbologies = SplitWords(opt.Text("symbologies"));
 		}
 		string_t bytes = StringValue::Get(image);
 		std::vector<pdf_ocr::Barcode> found;
@@ -298,6 +311,12 @@ static void PdfFamilyImageBarcodes(DataChunk &args, ExpressionState &state, Vect
 		}
 		vector<Value> barcodes;
 		for (auto &b : found) {
+			const auto content = pdf_ocr::ReadBarcodeContent(b.payload, b.symbology, b.gs1, this_year);
+			vector<Value> names, values;
+			for (auto &field : content.fields) {
+				names.emplace_back(field.first);
+				values.emplace_back(field.second);
+			}
 			barcodes.push_back(Value::STRUCT(
 			    barcode_type,
 			    {Value(b.symbology), b.has_payload ? Value(b.payload) : Value(LogicalType::VARCHAR),
@@ -305,7 +324,9 @@ static void PdfFamilyImageBarcodes(DataChunk &args, ExpressionState &state, Vect
 			                         : Value(LogicalType::BLOB),
 			     b.has_supplemental ? Value(b.supplemental) : Value(LogicalType::VARCHAR), Value::BOOLEAN(b.gs1),
 			     Value::BOOLEAN(b.color_inverted), Value::DOUBLE(b.confidence), Value::DOUBLE(b.x0),
-			     Value::DOUBLE(b.y0), Value::DOUBLE(b.x1), Value::DOUBLE(b.y1)}));
+			     Value::DOUBLE(b.y0), Value::DOUBLE(b.x1), Value::DOUBLE(b.y1),
+			     b.has_payload ? Value(content.kind) : Value(LogicalType::VARCHAR),
+			     Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(names), std::move(values))}));
 		}
 		result.SetValue(row, Value::LIST(barcode_type, std::move(barcodes)));
 	}
@@ -452,8 +473,27 @@ static void PdfFamilyImageObjects(DataChunk &args, ExpressionState &state, Vecto
 static void PdfFamilyImageDocument(DataChunk &args, ExpressionState &state, Vector &result) {
 	ReadPictures("image_document", args, state, result,
 	             [](const unsigned char *data, size_t size, const PdfFamilyOptions &opt) {
-		             return ImageDocumentValue(pdf_ocr::ReadVisionDocument(data, size, opt.Text("language", "eng")));
+		             return ImageDocumentValue(pdf_ocr::ReadVisionDocument(data, size, opt.Text("language", "eng"),
+		                                                                   SplitWords(opt.Text("custom_words"))));
 	             });
+}
+
+static LogicalType ImageQualityType() {
+	return LogicalType::STRUCT({{"width", LogicalType::INTEGER},
+	                            {"height", LogicalType::INTEGER},
+	                            {"sharpness", LogicalType::DOUBLE},
+	                            {"tilt", LogicalType::DOUBLE}});
+}
+
+static void PdfFamilyImageQuality(DataChunk &args, ExpressionState &state, Vector &result) {
+	ReadPictures(
+	    "image_quality", args, state, result, [](const unsigned char *data, size_t size, const PdfFamilyOptions &) {
+		    const auto quality = pdf_ocr::MeasureImage(data, size);
+		    return Value::STRUCT(ImageQualityType(),
+		                         {Value::INTEGER(quality.width), Value::INTEGER(quality.height),
+		                          quality.sharpness < 0 ? Value(LogicalType::DOUBLE) : Value::DOUBLE(quality.sharpness),
+		                          Value::DOUBLE(quality.tilt)});
+	    });
 }
 
 static void PdfFamilyImageEmbedding(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -487,10 +527,46 @@ static PdfOptions TextOptions(const PdfFamilyOptions &opt) {
 	return options;
 }
 
+// The document of the row before stays open: a query that draws or reads every page of a file
+// names the file once for each page, and it can be far away or large.
+class LastDocument {
+public:
+	LastDocument(ClientContext &context, const char *function, bool is_blob)
+	    : context(context), function(function), is_blob(is_blob) {
+	}
+	// `input` is a path, or the file itself.
+	PdfDocument &Open(const string &input, const string &password) {
+		if (!is_blob) {
+			PdfCheckAccess(context, input);
+		}
+		if (is_open && input == last_input && password == last_password) {
+			return document;
+		}
+		is_open = false;
+		document.Close(); // it borrows the bytes
+		last_input = input;
+		last_password = password;
+		const auto &bytes = is_blob ? last_input : BorrowAllBytes(context, last_input, storage);
+		document = LoadDoc(function, bytes, last_password, is_blob ? "<blob>" : last_input);
+		is_open = true;
+		return document;
+	}
+
+private:
+	ClientContext &context;
+	const char *function;
+	const bool is_blob;
+	string last_input, last_password;
+	FileBytes storage;
+	PdfDocument document;
+	bool is_open = false;
+};
+
 static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &result) {
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto &context = state.GetContext();
 	bool blob = args.data[0].GetType().id() == LogicalTypeId::BLOB;
+	LastDocument last(context, "pdf_text", blob);
 	for (idx_t row = 0; row < args.size(); row++) {
 		context.BlockingInterruptCheck();
 		auto input = args.GetValue(0, row);
@@ -507,6 +583,13 @@ static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &resul
 		}
 		const auto options = TextOptions(opt);
 		auto value = StringValue::Get(input);
+		if (format != "json" && format != "markdown") {
+			auto &doc = last.Open(value, options.password);
+			result.SetValue(row, Value(format == "text"   ? DocToText(doc, options)
+			                           : format == "html" ? DocToHtml(doc, options)
+			                                              : DocToXml(doc, options)));
+			continue;
+		}
 		if (!blob)
 			PdfCheckAccess(context, value);
 		FileBytes storage;
@@ -519,15 +602,7 @@ static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &resul
 			}
 			continue;
 		}
-		if (format == "markdown") {
-			result.SetValue(row, Value(DocToMarkdown(context, bytes, blob ? "<blob>" : value, options)));
-			continue;
-		}
-		auto doc = LoadDoc("pdf_text", bytes, options.password, blob ? "<blob>" : value);
-		string output = format == "text"   ? DocToText(doc, options)
-		                : format == "html" ? DocToHtml(doc, options)
-		                                   : DocToXml(doc, options);
-		result.SetValue(row, Value(output));
+		result.SetValue(row, Value(DocToMarkdown(context, bytes, blob ? "<blob>" : value, options)));
 	}
 }
 
@@ -551,6 +626,7 @@ static void PdfFamilyRender(DataChunk &args, ExpressionState &state, Vector &res
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto &context = state.GetContext();
 	bool blob = args.data[0].GetType().id() == LogicalTypeId::BLOB;
+	LastDocument last(context, "pdf_render", blob);
 	for (idx_t row = 0; row < args.size(); row++) {
 		context.BlockingInterruptCheck();
 		auto input = args.GetValue(0, row), page = args.GetValue(1, row);
@@ -565,14 +641,31 @@ static void PdfFamilyRender(DataChunk &args, ExpressionState &state, Vector &res
 			FlatVector::SetNull(result, row, true);
 			continue;
 		}
-		const auto value = StringValue::Get(input);
-		if (!blob)
-			PdfCheckAccess(context, value);
-		FileBytes storage;
-		const auto &bytes = blob ? value : BorrowAllBytes(context, value, storage);
-		auto doc = LoadDoc("pdf_render", bytes, opt.Text("password"), blob ? "<blob>" : value);
+		auto &doc = last.Open(StringValue::Get(input), opt.Text("password"));
 		auto output = RenderPage(context, doc, IntegerValue::Get(page), opt.Int("dpi", 150), format);
 		result.SetValue(row, Value::BLOB(const_data_ptr_cast(output.data()), output.size()));
+	}
+}
+
+// pdf_page_count(input [, {password: ...}]): how many pages a file or a BLOB has.
+static void PdfFamilyPageCount(DataChunk &args, ExpressionState &state, Vector &result) {
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto &context = state.GetContext();
+	LastDocument last(context, "pdf_page_count", args.data[0].GetType().id() == LogicalTypeId::BLOB);
+	for (idx_t row = 0; row < args.size(); row++) {
+		context.BlockingInterruptCheck();
+		auto input = args.GetValue(0, row);
+		if (input.IsNull() || (args.ColumnCount() > 1 && args.GetValue(1, row).IsNull())) {
+			FlatVector::SetNull(result, row, true);
+			continue;
+		}
+		PdfFamilyOptions opt =
+		    args.ColumnCount() > 1 ? PdfFamilyOptions(args.GetValue(1, row), "pdf_page_count") : PdfFamilyOptions();
+		if (opt.HasNull()) {
+			FlatVector::SetNull(result, row, true);
+			continue;
+		}
+		result.SetValue(row, Value::INTEGER(last.Open(StringValue::Get(input), opt.Text("password"))->pages()));
 	}
 }
 
@@ -810,18 +903,28 @@ void RegisterScalarFamilies(PdfRegistry &registry) {
 	};
 	register_picture_reader("image_objects", LogicalType::LIST(ImageObjectType()), PdfFamilyImageObjects);
 	register_picture_reader("image_document", ImageDocumentType(), PdfFamilyImageDocument);
+	registry.RegisterFunction(
+	    ScalarFunction("image_quality", {LogicalType::BLOB}, ImageQualityType(), PdfFamilyImageQuality));
 	registry.RegisterFunction(ScalarFunction("image_embedding", {LogicalType::BLOB},
 	                                         LogicalType::LIST(LogicalType::FLOAT), PdfFamilyImageEmbedding));
 	registry.RegisterFunction(
 	    ScalarFunction("image_straighten", {LogicalType::BLOB}, LogicalType::BLOB, PdfFamilyImageStraighten));
-	ScalarFunctionSet text_set("pdf_text"), render_set("pdf_render");
+	ScalarFunctionSet text_set("pdf_text"), render_set("pdf_render"), count_set("pdf_page_count");
 	for (auto input : {LogicalType::VARCHAR, LogicalType::BLOB}) {
+		count_set.AddFunction(ScalarFunction({input}, LogicalType::INTEGER, PdfFamilyPageCount));
+		count_set.AddFunction(ScalarFunction({input, LogicalType::ANY}, LogicalType::INTEGER, PdfFamilyPageCount));
 		text_set.AddFunction(ScalarFunction({input}, LogicalType::VARCHAR, PdfFamilyText));
 		text_set.AddFunction(ScalarFunction({input, LogicalType::ANY}, LogicalType::VARCHAR, PdfFamilyText));
 		render_set.AddFunction(ScalarFunction({input, LogicalType::INTEGER}, LogicalType::BLOB, PdfFamilyRender));
 		render_set.AddFunction(
 		    ScalarFunction({input, LogicalType::INTEGER, LogicalType::ANY}, LogicalType::BLOB, PdfFamilyRender));
 	}
+	count_set.ApplyToFunctions([](ScalarFunction &f) {
+		f.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		if (f.GetSignature().GetParameterCount() == 2)
+			f.SetResolveTypesCallback(PdfFamilyResolveOptions);
+	});
+	registry.RegisterFunction(std::move(count_set));
 	text_set.ApplyToFunctions([](ScalarFunction &f) {
 		f.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 		if (f.GetSignature().GetParameterCount() == 2)

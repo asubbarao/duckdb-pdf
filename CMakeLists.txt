@@ -10,6 +10,9 @@ project(${TARGET_NAME})
 
 add_executable(pdf_office_conversion_test test/office_conversion_test.cpp)
 target_include_directories(pdf_office_conversion_test PRIVATE src/include)
+add_executable(pdf_barcode_content_test test/barcode_content_test.cpp
+                                        src/barcode_content.cpp)
+target_include_directories(pdf_barcode_content_test PRIVATE src/include)
 
 set(CMAKE_CXX_STANDARD
     "17"
@@ -153,6 +156,7 @@ set(EXTENSION_SOURCES
     src/searchable_ocr.cpp
     src/redact.cpp
     src/scalar_families.cpp
+    src/barcode_content.cpp
     src/ocr_ops.cpp
     src/ocr_renderer.cpp
     src/qpdf_assemble.cpp

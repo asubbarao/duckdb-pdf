@@ -1925,7 +1925,8 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 	return out;
 }
 
-double ImageTilt(const unsigned char *data, size_t size) {
+// An encoded picture in grey, or null when it does not decode.
+static Pix *ReadGrey(const unsigned char *data, size_t size) {
 	Pix *picture = nullptr;
 	{
 		StderrSilence silence;
@@ -1933,6 +1934,51 @@ double ImageTilt(const unsigned char *data, size_t size) {
 	}
 	Pix *grey = picture ? pixConvertTo8(picture, 0) : nullptr;
 	pixDestroy(&picture);
+	return grey;
+}
+
+// The share of the steps along one direction that a blur over nine pixels takes away.
+static double Sharpness(Pix *grey, bool across) {
+	const int reach = 4, span = 2 * reach + 1;
+	const int lines = across ? pixGetHeight(grey) : pixGetWidth(grey);
+	const int length = across ? pixGetWidth(grey) : pixGetHeight(grey);
+	const l_uint32 *pixels = pixGetData(grey);
+	const int words = pixGetWpl(grey);
+	std::vector<int> line(static_cast<size_t>(length));
+	double steps = 0, lost = 0;
+	for (int i = 0; i < lines; i++) {
+		for (int j = 0; j < length; j++) {
+			line[j] = GET_DATA_BYTE(pixels + static_cast<size_t>(across ? i : j) * words, across ? j : i);
+		}
+		for (int j = reach; j + reach + 1 < length; j++) {
+			// The step between two sums of nine pixels is that between the two they do not share.
+			const double step = std::abs(line[j + 1] - line[j]);
+			const double blurred = std::abs(line[j + reach + 1] - line[j - reach]) / static_cast<double>(span);
+			steps += step;
+			lost += std::max(0.0, step - blurred);
+		}
+	}
+	return steps > 0 ? lost / steps : 0;
+}
+
+ImageQuality MeasureImage(const unsigned char *data, size_t size) {
+	Pix *grey = ReadGrey(data, size);
+	if (!grey) {
+		throw std::runtime_error("could not decode image BLOB (expected e.g. PNG, JPEG or TIFF)");
+	}
+	ImageQuality quality;
+	quality.width = pixGetWidth(grey);
+	quality.height = pixGetHeight(grey);
+	if (quality.width >= 16 && quality.height >= 16) {
+		quality.sharpness = std::min(Sharpness(grey, true), Sharpness(grey, false));
+	}
+	pixDestroy(&grey);
+	quality.tilt = ImageTilt(data, size);
+	return quality;
+}
+
+double ImageTilt(const unsigned char *data, size_t size) {
+	Pix *grey = ReadGrey(data, size);
 	if (!grey || pixGetWidth(grey) < 16 || pixGetHeight(grey) < 16) {
 		pixDestroy(&grey);
 		return 0.0;

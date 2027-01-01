@@ -60,3 +60,9 @@ query I
 SELECT image_document(NULL::BLOB) IS NULL;
 ----
 true
+
+# custom_words takes a list separated by commas, as ocr_vars does.
+query I
+SELECT image_document(pdf_render('test/data/scan_invoice.pdf', 1, {dpi: 200}), {custom_words: 'pendulum, Labour'}).title;
+----
+Invoice 2025-0417

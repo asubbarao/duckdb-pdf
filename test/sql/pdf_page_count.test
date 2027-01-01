@@ -1,0 +1,60 @@
+# name: test/sql/pdf_page_count.test
+# description: PDFs in a table read page by page, and a file that is opened once for all its pages
+# group: [sql]
+
+require pdf
+
+query II
+SELECT pdf_page_count('test/data/two_pages.pdf'), pdf_page_count(NULL::BLOB);
+----
+2	NULL
+
+statement ok
+CREATE TABLE stored AS
+SELECT parse_filename(filename) AS name, content FROM read_blob(['test/data/two_pages.pdf', 'test/data/hello.pdf']);
+
+# The pages of each, in any order of rows, are those that read_pdf gives.
+query II
+SELECT count(*), bool_and(rtrim(p.text, chr(10) || chr(12)) = rtrim(r.text, chr(10) || chr(12)))
+FROM (SELECT name, page, pdf_text(content, {first_page: page, last_page: page}) AS text
+      FROM stored, unnest(range(1, pdf_page_count(content) + 1)) AS t(page) ORDER BY page, name) p
+JOIN read_pdf(['test/data/two_pages.pdf', 'test/data/hello.pdf'], layout := 'auto') r
+  ON parse_filename(r.filename) = p.name AND r.page = p.page;
+----
+3	true
+
+statement error
+SELECT pdf_page_count('not a pdf'::BLOB);
+----
+pdf_page_count: could not open '<blob>'
+
+statement error
+SELECT pdf_page_count('test/data/two_pages.pdf', {pages: 1});
+----
+pdf_page_count: unknown option 'pages'
+
+# One query that draws every page opens the file once, which counts when it is far away.
+statement ok
+CALL enable_logging('FileSystem', storage := 'memory');
+
+statement ok
+CREATE TABLE drawn AS SELECT pdf_render('test/data/two_pages.pdf', page::INTEGER, {dpi: 10}) AS png FROM range(1, 3) t(page);
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'OPEN' AND contains(path, 'two_pages.pdf');
+----
+1
+
+query I
+SELECT count(DISTINCT md5(png)) FROM drawn;
+----
+2
+
+# A change of file, and a wrong file between two good ones.
+query II
+SELECT pdf_page_count(f), len(pdf_render(f, 1, {dpi: 10})) > 0
+FROM unnest(['test/data/two_pages.pdf', 'test/data/hello.pdf', 'test/data/two_pages.pdf']) AS t(f);
+----
+2	true
+1	true
+2	true

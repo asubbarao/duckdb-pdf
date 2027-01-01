@@ -82,7 +82,8 @@ vector<string> ResolveFiles(ClientContext &context, const TableFunctionBindInput
 		}
 		AddMatchingFiles(context, function, StringValue::Get(pattern), ignore_errors, files);
 	}
-	if (files.empty()) {
+	// A script that works through what is left ends with an empty list; ignore_errors makes that no rows.
+	if (files.empty() && !ignore_errors) {
 		throw InvalidInputException("%s: input list is empty", function);
 	}
 	return files;

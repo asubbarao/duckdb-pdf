@@ -180,13 +180,14 @@ func described(_ details: DataDetector.Match.SemanticDetails) -> (kind: String, 
 }
 
 @available(macOS 26.0, *)
-func document(on page: Page, languages: [String]?) async throws -> [String: Any] {
+func document(on page: Page, languages: [String]?, words: [String]) async throws -> [String: Any] {
 	var request = RecognizeDocumentsRequest()
 	if let languages {
 		request.textRecognitionOptions.recognitionLanguages = languages.map { Locale.Language(identifier: $0) }
 	} else {
 		request.textRecognitionOptions.automaticallyDetectLanguage = true
 	}
+	request.textRecognitionOptions.customWords = words
 	guard let found = try await request.perform(on: page.image).first?.document else { return ["text": ""] }
 	func box(_ region: NormalizedRegion) -> [Double] { page.box(region.boundingBox.cgRect) }
 	var reply: [String: Any] = ["text": found.text.transcript]
@@ -231,7 +232,8 @@ func answer(_ query: [String: Any], _ bytes: Data) async throws -> ([String: Any
 		#if compiler(>=6.2)
 		if #available(macOS 26.0, *) {
 			let page = Page(image).straightened(by: query["tilt"] as? Double ?? 0)
-			return (try await document(on: page, languages: query["languages"] as? [String]), Data())
+			let words = query["words"] as? [String] ?? []
+			return (try await document(on: page, languages: query["languages"] as? [String], words: words), Data())
 		}
 		throw Failure(reason: "reading a document needs macOS 26 or later")
 		#else

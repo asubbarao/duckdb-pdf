@@ -1,0 +1,35 @@
+# name: test/sql/image_quality.test
+# description: image_quality measures blur and tilt without Apple Vision, on every platform
+# group: [sql]
+
+require pdf
+
+# A page drawn at a tenth of the resolution and enlarged again is as good as blurred.
+query IIII
+SELECT q.width, q.height, q.sharpness > 0.7, q.tilt
+FROM (SELECT image_quality(pdf_render('test/data/scan_invoice.pdf', 1, {dpi: 150})) AS q);
+----
+1275	1650	true	0.0
+
+# scan_small_blurred.pdf was blurred on purpose.
+query I
+SELECT image_quality(pdf_render('test/data/scan_small_blurred.pdf', 1, {dpi: 300})).sharpness
+     < image_quality(pdf_render('test/data/scan_invoice.pdf', 1, {dpi: 300})).sharpness - 0.2;
+----
+true
+
+# Clockwise degrees that straighten the page.
+query I
+SELECT abs(image_quality(pdf_render('test/data/tilted_table_scan.pdf', 1, {dpi: 200})).tilt) BETWEEN 2 AND 3;
+----
+true
+
+query I
+SELECT image_quality(NULL::BLOB) IS NULL;
+----
+true
+
+statement error
+SELECT image_quality('not a picture'::BLOB);
+----
+image_quality: could not decode image BLOB

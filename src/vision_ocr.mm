@@ -4,7 +4,7 @@
 // headers here.
 //
 // Nothing throws inside an @autoreleasepool or while a CGImage is held:
-// RecognizeLines and DetectBarcodes report failure as a message and the
+// ReadOnce and DetectBarcodes report failure as a message and the
 // public functions throw after releasing everything.
 //===--------------------------------------------------------------------===//
 #include "vision_ocr.hpp"
@@ -16,6 +16,7 @@
 #import <Vision/Vision.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <map>
@@ -54,6 +55,7 @@ struct Line {
 	std::string text;
 	double confidence = 0;            // 0..1
 	double along_x = 1, along_y = 0; // the way it runs, normalized like the boxes
+	CGRect box = CGRectNull;
 	std::vector<Token> tokens;
 };
 
@@ -221,6 +223,7 @@ std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation 
 		for (NSArray *token in entry[@"tokens"]) {
 			line.tokens.push_back({FromNSString(token[0]), CGRectMake([token[1] doubleValue], [token[2] doubleValue],
 			                                                          [token[3] doubleValue], [token[4] doubleValue])});
+			line.box = CGRectUnion(line.box, line.tokens.back().box);
 		}
 		lines.push_back(std::move(line));
 	}
@@ -229,7 +232,7 @@ std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation 
 
 // One recognition pass with the request configured from `opt`. Returns an
 // error message, or an empty string on success.
-std::string RecognizeLines(CGImageRef image, CGImagePropertyOrientation orientation, const Options &opt,
+std::string ReadOnce(CGImageRef image, CGImagePropertyOrientation orientation, const Options &opt,
                            bool want_tokens, std::vector<Line> &lines) {
 	if (@available(macOS 10.15, *)) {
 		Settings settings;
@@ -293,6 +296,7 @@ std::string RecognizeLines(CGImageRef image, CGImagePropertyOrientation orientat
 				Line line;
 				line.text = FromNSString(top.string);
 				line.confidence = top.confidence;
+				line.box = observation.boundingBox;
 				line.along_x = observation.topRight.x - observation.topLeft.x;
 				line.along_y = observation.topRight.y - observation.topLeft.y;
 				if (want_tokens) {
@@ -322,6 +326,218 @@ std::string RecognizeLines(CGImageRef image, CGImagePropertyOrientation orientat
 		return error;
 	}
 	return "requires macOS 10.15 or later";
+}
+
+//===--------------------------------------------------------------------===//
+// What the accurate level gets wrong on macOS 26 and 27, mended by reading a part of the
+// page again. A last line of one word can be missing without a sign, and the last word of a
+// line can lose its end to Polish or Romanian letters that are not there: "$130,081.42" as
+// "$130,081.4ąśą" (https://github.com/asubbarao/duckdb-pdf/issues/47). Neither language, language
+// correction nor an older revision prevents it, but a cut-out at another size reads well.
+//===--------------------------------------------------------------------===//
+
+// How many bytes at the end of `text` are letters of Polish or Romanian, which are the ones that Vision adds.
+size_t PolishEnding(const std::string &text) {
+	static const char *const letters[] = {"ą", "ć", "ę", "ł", "ń", "ś", "ź", "ż", "Ą", "Ć", "Ę", "Ł", "Ń", "Ś",
+	                                      "Ź", "Ż", "ă", "â", "î", "ș", "ț", "ş", "ţ", "Ă", "Â", "Î", "Ș", "Ț"};
+	size_t ending = 0;
+	while (ending + 2 <= text.size() &&
+	       std::any_of(std::begin(letters), std::end(letters),
+	                   [&](const char *letter) { return text.compare(text.size() - ending - 2, 2, letter) == 0; })) {
+		ending += 2;
+	}
+	return ending;
+}
+
+bool EndsInDigitAndPolish(const std::string &word) {
+	const size_t ending = PolishEnding(word);
+	return ending > 0 && ending < word.size() && std::isdigit(static_cast<unsigned char>(word[word.size() - ending - 1]));
+}
+
+std::string LastWord(const std::string &text) {
+	return text.substr(text.find_last_of(' ') + 1);
+}
+
+// A part of the picture with some paper around it, `scale` times as large. `part` is in
+// normalized units and becomes the part that was cut out. Null when there is nothing to cut.
+CGImageRef CreateCutout(CGImageRef image, CGRect &part, double margin, double scale) {
+	const double width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+	const double paper = margin * std::min(part.size.width * width, part.size.height * height);
+	CGRect pixels = CGRectMake(part.origin.x * width, (1.0 - CGRectGetMaxY(part)) * height, part.size.width * width,
+	                           part.size.height * height);
+	pixels = CGRectIntersection(CGRectIntegral(CGRectInset(pixels, -paper, -paper / 2)), CGRectMake(0, 0, width, height));
+	CGImageRef cut = CGRectIsEmpty(pixels) ? nullptr : CGImageCreateWithImageInRect(image, pixels);
+	if (!cut) {
+		return nullptr;
+	}
+	part = CGRectMake(pixels.origin.x / width, 1.0 - CGRectGetMaxY(pixels) / height, pixels.size.width / width,
+	                  pixels.size.height / height);
+	if (scale == 1.0) {
+		return cut;
+	}
+	const size_t wide = std::max<size_t>(1, std::lround(pixels.size.width * scale));
+	const size_t high = std::max<size_t>(1, std::lround(pixels.size.height * scale));
+	CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	CGContextRef canvas =
+	    CGBitmapContextCreate(nullptr, wide, high, 8, 0, space, static_cast<uint32_t>(kCGImageAlphaNoneSkipLast));
+	CGColorSpaceRelease(space);
+	CGImageRef scaled = nullptr;
+	if (canvas) {
+		CGContextSetInterpolationQuality(canvas, kCGInterpolationHigh);
+		CGContextDrawImage(canvas, CGRectMake(0, 0, wide, high), cut);
+		scaled = CGBitmapContextCreateImage(canvas);
+		CGContextRelease(canvas);
+	}
+	CGImageRelease(cut);
+	return scaled;
+}
+
+// Reads the part of the picture in `part` again. Boxes come back in units of the whole picture.
+std::vector<Line> ReadPart(CGImageRef image, CGRect part, double margin, double scale, const Options &opt) {
+	std::vector<Line> lines;
+	CGImageRef cut = CreateCutout(image, part, margin, scale);
+	if (!cut) {
+		return lines;
+	}
+	const std::string error = ReadOnce(cut, kCGImagePropertyOrientationUp, opt, true, lines);
+	CGImageRelease(cut);
+	if (!error.empty()) {
+		lines.clear();
+	}
+	auto whole = [&](CGRect &box) {
+		box = CGRectMake(part.origin.x + box.origin.x * part.size.width, part.origin.y + box.origin.y * part.size.height,
+		                 box.size.width * part.size.width, box.size.height * part.size.height);
+	};
+	for (auto &line : lines) {
+		whole(line.box);
+		for (auto &token : line.tokens) {
+			whole(token.box);
+		}
+	}
+	return lines;
+}
+
+// Gives a line that closes with such letters the last word that most readings agree on.
+// After a digit such letters are never right. Elsewhere the word as it was first read counts
+// too: a real "Poznan" with its accent is read the same way again.
+void MendEnding(CGImageRef image, const Options &opt, Line &line) {
+	const std::string first = LastWord(line.text);
+	if (PolishEnding(first) == 0) {
+		return;
+	}
+	// What was read before those letters is right, but for its last character.
+	std::string start = first.substr(0, first.size() - PolishEnding(first));
+	while (!start.empty() && (static_cast<unsigned char>(start.back()) & 0xC0) == 0x80) {
+		start.pop_back();
+	}
+	start = start.substr(0, start.empty() ? 0 : start.size() - 1);
+	const bool after_digit = EndsInDigitAndPolish(first);
+	std::map<std::string, int> votes;
+	if (!after_digit) {
+		votes[first]++;
+	}
+	const size_t words = std::count(line.text.begin(), line.text.end(), ' ');
+	for (const double scale : {0.5, 1.0, 2.0}) {
+		for (const double margin : {0.5, 1.0, 2.0}) {
+			const auto again = ReadPart(image, line.box, margin, scale, opt);
+			for (const auto &other : again) {
+				// The same line: the paper around it can hold a part of its neighbours.
+				if (static_cast<size_t>(std::count(other.text.begin(), other.text.end(), ' ')) != words ||
+				    !CGRectContainsPoint(line.box, CGPointMake(CGRectGetMidX(other.box), CGRectGetMidY(other.box)))) {
+					continue;
+				}
+				const std::string word = LastWord(other.text);
+				if (word.size() > start.size() && word.compare(0, start.size(), start) == 0 && !EndsInDigitAndPolish(word)) {
+					votes[word]++;
+				}
+			}
+		}
+	}
+	const auto best = std::max_element(votes.begin(), votes.end(),
+	                                   [](const std::pair<const std::string, int> &a,
+	                                      const std::pair<const std::string, int> &b) { return a.second < b.second; });
+	if (best == votes.end() || best->second < (after_digit ? 1 : 2)) {
+		return;
+	}
+	line.text = line.text.substr(0, line.text.size() - first.size()) + best->first;
+	if (!line.tokens.empty()) {
+		line.tokens.back().text = best->first;
+	}
+}
+
+// Adds the lines that Vision sees on the page but did not read.
+void AddMissedLines(CGImageRef image, const Options &opt, std::vector<Line> &lines) API_AVAILABLE(macos(10.15)) {
+	size_t upright = 0;
+	for (const auto &line : lines) {
+		upright += line.along_x > std::fabs(line.along_y);
+	}
+	if (lines.empty() || 2 * upright <= lines.size()) {
+		return; // the finder expects upright text
+	}
+	VNDetectTextRectanglesRequest *finder = [[VNDetectTextRectanglesRequest alloc] init];
+	VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
+	if (![handler performRequests:@[ finder ] error:nil]) {
+		return;
+	}
+	size_t tries = 0;
+	for (VNTextObservation *seen in finder.results) {
+		const CGRect box = seen.boundingBox;
+		double covered = 0;
+		for (const auto &line : lines) {
+			const CGRect shared = CGRectIntersection(box, line.box);
+			covered += CGRectIsNull(shared) ? 0 : shared.size.width * shared.size.height;
+		}
+		if (covered >= 0.3 * box.size.width * box.size.height || ++tries > 40) {
+			continue;
+		}
+		for (auto &line : ReadPart(image, box, 1.0, 1.0, opt)) {
+			const CGPoint middle = CGPointMake(CGRectGetMidX(line.box), CGRectGetMidY(line.box));
+			if (line.confidence < 0.5 || !CGRectContainsPoint(box, middle) ||
+			    std::any_of(lines.begin(), lines.end(),
+			                [&](const Line &other) { return CGRectContainsPoint(other.box, middle); })) {
+				continue;
+			}
+			// It follows the nearest line above it, or beside it on the left.
+			size_t place = 0;
+			double nearest = 0;
+			for (size_t i = 0; i < lines.size(); i++) {
+				const CGRect &other = lines[i].box;
+				const double height = line.box.size.height;
+				const bool is_beside = std::fabs(CGRectGetMidY(other) - middle.y) < height / 2 &&
+				                       CGRectGetMaxX(other) <= CGRectGetMinX(line.box) + height;
+				const bool is_above = CGRectGetMidY(other) > middle.y + height / 2 &&
+				                      CGRectGetMinX(other) < CGRectGetMaxX(line.box) &&
+				                      CGRectGetMaxX(other) > CGRectGetMinX(line.box);
+				const double distance = is_beside ? 0 : CGRectGetMidY(other) - middle.y;
+				if ((is_beside || is_above) && (place == 0 || distance <= nearest)) {
+					place = i + 1;
+					nearest = distance;
+				}
+			}
+			lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(place), std::move(line));
+		}
+	}
+}
+
+// Reads a picture and mends what Vision is known to get wrong. Errors as in ReadOnce.
+std::string RecognizeLines(CGImageRef image, const Options &opt, bool want_tokens, std::vector<Line> &lines) {
+	const std::string error = ReadOnce(image, kCGImagePropertyOrientationUp, opt, want_tokens, lines);
+	Settings settings;
+	if (!error.empty() || !ParseSettings(opt, settings).empty() || settings.fast) {
+		return error;
+	}
+	if (@available(macOS 10.15, *)) {
+		@autoreleasepool {
+			for (auto &line : lines) {
+				MendEnding(image, opt, line);
+			}
+			// Small text that the caller wants to skip is not missing.
+			if (settings.minimum_text_height == 0) {
+				AddMissedLines(image, opt, lines);
+			}
+		}
+	}
+	return error;
 }
 
 CGImageRef CreateImage(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format) {
@@ -367,6 +583,56 @@ CGImageRef DecodeImage(const unsigned char *data, size_t size, CGImagePropertyOr
 		CFRelease(bytes);
 	}
 	return image;
+}
+
+// The picture turned the way its EXIF orientation says. Takes over `image`.
+CGImageRef CreateUpright(CGImageRef image, CGImagePropertyOrientation orientation) {
+	if (!image || orientation == kCGImagePropertyOrientationUp) {
+		return image;
+	}
+	const double width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+	const bool on_its_side = orientation >= kCGImagePropertyOrientationLeftMirrored;
+	CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	CGContextRef canvas = CGBitmapContextCreate(nullptr, static_cast<size_t>(on_its_side ? height : width),
+	                                            static_cast<size_t>(on_its_side ? width : height), 8, 0, space,
+	                                            static_cast<uint32_t>(kCGImageAlphaNoneSkipLast));
+	CGColorSpaceRelease(space);
+	if (!canvas) {
+		return image;
+	}
+	// Where the axes of the stored picture run on the upright one; both have y going up.
+	CGAffineTransform turn;
+	switch (orientation) {
+	case kCGImagePropertyOrientationUpMirrored:
+		turn = CGAffineTransformMake(-1, 0, 0, 1, width, 0);
+		break;
+	case kCGImagePropertyOrientationDown:
+		turn = CGAffineTransformMake(-1, 0, 0, -1, width, height);
+		break;
+	case kCGImagePropertyOrientationDownMirrored:
+		turn = CGAffineTransformMake(1, 0, 0, -1, 0, height);
+		break;
+	case kCGImagePropertyOrientationLeftMirrored:
+		turn = CGAffineTransformMake(0, -1, -1, 0, height, width);
+		break;
+	case kCGImagePropertyOrientationRight:
+		turn = CGAffineTransformMake(0, -1, 1, 0, 0, width);
+		break;
+	case kCGImagePropertyOrientationRightMirrored:
+		turn = CGAffineTransformMake(0, 1, 1, 0, 0, 0);
+		break;
+	default:
+		turn = CGAffineTransformMake(0, 1, -1, 0, height, 0);
+	}
+	CGContextConcatCTM(canvas, turn);
+	CGContextDrawImage(canvas, CGRectMake(0, 0, width, height), image);
+	CGImageRef upright = CGBitmapContextCreateImage(canvas);
+	CGContextRelease(canvas);
+	if (!upright) {
+		return image;
+	}
+	CGImageRelease(image);
+	return upright;
 }
 
 int MeanConfidence(const std::vector<Line> &lines) {
@@ -531,7 +797,7 @@ TextResult RecognizeVisionText(const unsigned char *data, int width, int height,
 	}
 	std::vector<Line> lines;
 	CGImageRef image = CreateImage(data, width, height, bytes_per_row, format);
-	std::string error = image ? RecognizeLines(image, kCGImagePropertyOrientationUp, opt, false, lines)
+	std::string error = image ? RecognizeLines(image, opt, false, lines)
 	                          : "could not wrap the page bitmap as an image";
 	if (image) {
 		CGImageRelease(image);
@@ -551,7 +817,7 @@ WordsResult RecognizeVisionWords(const unsigned char *data, int width, int heigh
 	}
 	std::vector<Line> lines;
 	CGImageRef image = CreateImage(data, width, height, bytes_per_row, format);
-	std::string error = image ? RecognizeLines(image, kCGImagePropertyOrientationUp, opt, true, lines)
+	std::string error = image ? RecognizeLines(image, opt, true, lines)
 	                          : "could not wrap the page bitmap as an image";
 	if (image) {
 		CGImageRelease(image);
@@ -594,8 +860,9 @@ TextResult RecognizeVisionImageBlob(const unsigned char *data, size_t size, cons
 	}
 	CGImagePropertyOrientation orientation;
 	CGImageRef image = DecodeImage(data, size, orientation);
+	image = CreateUpright(image, orientation);
 	std::vector<Line> lines;
-	std::string error = image ? RecognizeLines(image, orientation, opt, false, lines)
+	std::string error = image ? RecognizeLines(image, opt, false, lines)
 	                          : "could not decode image BLOB (expected a format ImageIO reads, e.g. PNG or JPEG)";
 	if (image) {
 		CGImageRelease(image);
@@ -692,7 +959,8 @@ std::string StraightenVisionPage(const unsigned char *data, size_t size) {
 	return picture ? std::string(static_cast<const char *>(picture.bytes), picture.length) : std::string();
 }
 
-VisionDocument ReadVisionDocument(const unsigned char *data, size_t size, const std::string &language) {
+VisionDocument ReadVisionDocument(const unsigned char *data, size_t size, const std::string &language,
+                                  const std::vector<std::string> &custom_words) {
 	NSMutableDictionary *query = [@{@"task" : @"document", @"tilt" : @(ImageTilt(data, size))} mutableCopy];
 	if (language != "auto") {
 		std::string error;
@@ -704,6 +972,13 @@ VisionDocument ReadVisionDocument(const unsigned char *data, size_t size, const 
 			throw std::runtime_error(error);
 		}
 		query[@"languages"] = languages;
+	}
+	if (!custom_words.empty()) {
+		NSMutableArray<NSString *> *words = [NSMutableArray array];
+		for (auto &word : custom_words) {
+			[words addObject:[NSString stringWithUTF8String:word.c_str()]];
+		}
+		query[@"words"] = words;
 	}
 	NSDictionary *reply = AskTool(data, size, query);
 	VisionDocument document;

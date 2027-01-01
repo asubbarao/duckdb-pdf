@@ -181,12 +181,36 @@ inside formulas and labels in figures.
 | N4 | Redact by removing text from the page instead of replacing the page with a picture | Keeps the rest of the page searchable and sharp | done: `pdf_redact(..., method := 'text')`. Of 583 pages of 200 sample PDFs, one random word each, 539 stay text and 44 become pictures; PyMuPDF finds nothing left under a box |
 | N5 | PDF/A checks beyond reading the claimed level | `pdf_check`: every rule of levels 1b, 2b, 2u, 3b and 3u that the public test files cover. 704 good files give no rows, 1,174 broken ones all do (`bench/pdfa.py`); 78 of the 85 files that were kept for last were right at first. Tags (level A) and PDF/A-4 are not checked | done |
 | N6 | OCR benchmark, and better OCR | `bench/ocr.py`: 22 pages drawn as scans, share of words found. At 300 dpi 98.7% became 99.0% (pytesseract 98.1%), at 200 dpi 97.4% became 98.6% (98.0%), at 150 dpi 91.6% became 97.0%. Tesseract now gets the grey picture with clean paper, not a black-and-white one, which costs 10% more time | done |
-| N7 | Apple Vision OCR loses the end of the last word on a line | [Issue 47](https://github.com/asubbarao/duckdb-pdf/issues/47). Not reproduced in 120 test pages on macOS 15.6.1, whose Vision has no Polish; the reported letters look Polish, so a newer model may be the cause. A repair exists and mends the damage when it is put in by hand. It waits for a page that fails | waiting on a failing page |
+| N7 | Apple Vision OCR loses the end of the last word on a line | [Issue 47](https://github.com/asubbarao/duckdb-pdf/issues/47). Shows on macOS 27.2 with a scan of 1973 (`test/data/scan_last_words.pdf`), which also loses last lines of one word. Both places are read again, cut out and at other sizes | done; `tsv` from Vision is open |
 | N8 | PDFium as an optional, permissively licensed backend | [Issue 46](https://github.com/asubbarao/duckdb-pdf/issues/46). Also the fastest and most accurate text above. A second engine doubles what must be tested, so S1 and A1 come first The reporter's company offered to write it, with the build, and the offer was accepted: the work is theirs. The license can become MIT once Poppler is gone | waiting on their pull request |
 | N9 | `FROM 'file.pdf'` and `FROM 'docs/*.pdf'` | CSV, Parquet and JSON files are read by name; a PDF gave "No extension found that is capable of reading the file" | done |
 | N10 | More of Apple Vision: `image_document`, `image_objects`, `image_embedding`, `image_straighten` | Vision read text and barcodes only. Its document reader finds tables, lists, amounts and dates in 0.2 to 1 s a page. Turned by -5 to 5 degrees in steps of a half, our tilted table came out right in 6 of 21 positions and with the amounts shifted by a row in others, so pages are straightened first | done |
 | N11 | An audit trail: what each save changed, going back to an earlier one, who issued a certificate, trust, time stamps and certifying signatures | `verified` said that bytes were unchanged, not whose certificate it was or what came after | done |
 | N12 | PAdES signatures with stored revocation data (levels B-T to B-LTA), and checking for revoked certificates | European rules ask for them. OpenSSL adds a signing time that PAdES forbids, so the signature has to be put together by hand | planned |
+
+## Apple Vision
+
+What macOS 27 offers, and what becomes of it here. "Measured" names what was tried on our test pages.
+
+| Vision | Here |
+|---|---|
+| Text (`RecognizeText`): languages, custom words, correction, levels | used: `ocr_backend := 'vision'`. Two faults of macOS 27 are mended by reading parts again ([issue 47](https://github.com/asubbarao/duckdb-pdf/issues/47)) |
+| Text rectangles | used to find lines that were left out |
+| Documents (`RecognizeDocuments`): paragraphs, tables, lists, dates, amounts, addresses, phone numbers | used: `image_document` |
+| Barcodes, 24 kinds | used: `image_barcodes`, with what the code says in `kind` and `fields` |
+| Document outline | used: `image_straighten` |
+| Classification, rectangles, animals | used: `image_objects` |
+| Faces and people | used, as boxes only |
+| Feature print | used: `image_embedding` |
+| Handwriting | part of the text reader; the label `handwriting` of `image_objects` finds such pages |
+| Comparing two pictures of one form (image registration) | worth adding: what was filled in, as the difference from the empty form |
+| Lens smudge | no. Measured: 0.00 for a photographed page that was blurred until nothing could be read. `image_quality` measures blur itself, on every platform |
+| Aesthetics | no. Measured: eight pages scored about the same sharp and blurred beyond reading |
+| Horizon | no. Measured: no angle for three of eight pages. The tilt of the lines of text is what counts, and `image_quality` gives it |
+| Saliency, subject masks, contours | no. They find what stands out in a photo; on a page everything does. Drawn lines are found without them |
+| Face landmarks and capture quality, poses of bodies, hands and animals | no. Nothing in a document needs them, and nobody is to be recognized |
+| Object tracking, trajectories, optical flow | no. They follow movement in video |
+| Interactive segmentation, person masks, Core ML requests | no. They need a person who points, or a model of your own |
 
 ## Not doing
 

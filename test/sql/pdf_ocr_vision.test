@@ -231,3 +231,31 @@ statement error
 SELECT * FROM pdf_ocr('test/data/scanned.pdf', '{TEST_DIR}/vision.pdf', ocr_backend := 'vision');
 ----
 requires ocr_backend := 'tesseract'
+
+# scan_last_words.pdf: pages 2 and 3 of NASA's MSC-07684 (1973, a work of the US government), from
+# https://archive.org/details/nasa_techdoc_19730011545. At 300 dpi Vision of macOS 27 left out last
+# lines of one word without a sign, and closed the number with a Polish letter (issue 47).
+query II
+SELECT regexp_matches(text, 'into a current\s+source'), regexp_matches(text, 'passed through the\s+device\.')
+FROM read_pdf('test/data/scan_last_words.pdf', ocr := true, ocr_backend := 'vision') WHERE page = 2;
+----
+true	true
+
+query I
+SELECT regexp_extract(text, 'MSC-\S+')
+FROM read_pdf('test/data/scan_last_words.pdf', ocr := true, ocr_backend := 'vision') WHERE page = 1;
+----
+MSC-07684
+
+# The words have their boxes too: 'device.' stands below the line it belongs to, at the left.
+query II
+SELECT count(*), bool_and(x0 < 150 AND y1 > y0)
+FROM read_pdf_words('test/data/scan_last_words.pdf', ocr := true, ocr_backend := 'vision')
+WHERE page = 2 AND text = 'device.';
+----
+1	true
+
+query I
+SELECT regexp_extract(ocr_image(pdf_render('test/data/scan_last_words.pdf', 1, {dpi: 200}), {backend: 'vision'}), 'MSC-\S+');
+----
+MSC-07684
