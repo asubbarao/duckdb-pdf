@@ -64,7 +64,9 @@ docs:
     [API reference](https://github.com/asubbarao/duckdb-pdf/blob/RELEASE_COMMIT_SHA/README.md) and
     [cookbook](https://github.com/asubbarao/duckdb-pdf/blob/RELEASE_COMMIT_SHA/COOKBOOK.md).
 
-    **New in 0.12.0** — A photo of a page is flattened before it is read, and a
+    **New in 0.12.0** — `read_pdf(file, ocr := true)` needs no other option: the best
+    engine reads (Apple Vision on a Mac, Tesseract elsewhere), what no word covers is
+    read again, and `ocr_unread` says what is left. A photo of a page is flattened before it is read, and a
     table drawn on a scan comes row by row. Apple Vision gives more:
     `image_document` reads a page with its tables, lists, amounts and dates
     (macOS 26), `image_barcodes` says what a code holds (GTIN, batch and expiry of a
