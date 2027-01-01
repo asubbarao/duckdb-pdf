@@ -59,7 +59,7 @@ int32_t OcrDpi(const PdfPage &page, const PdfOptions &po) {
 	if (scan_dpi <= 0) {
 		return po.ocr_dpi;
 	}
-	return std::min(po.ocr_dpi, static_cast<int32_t>(std::ceil(std::max(scan_dpi, ENOUGH_PIXELS / inches))));
+	return static_cast<int32_t>(std::min<double>(po.ocr_dpi, std::ceil(std::max(scan_dpi, ENOUGH_PIXELS / inches))));
 }
 
 // A scanned page stamped with a page number or Bates label ("Page 50 of 209")
