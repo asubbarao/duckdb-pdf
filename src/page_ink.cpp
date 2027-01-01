@@ -129,7 +129,9 @@ std::vector<Box> LetterMarks(Pix *grey, int dpi, bool is_fine) {
 	const float scale = std::min(1.0f, static_cast<float>(look_at) / static_cast<float>(dpi));
 	Pix *page = scale < 1.0f ? pixScaleAreaMap(grey, scale, scale) : pixClone(grey);
 	Pix *ink = nullptr;
-	if (page) {
+	if (page && is_fine) {
+		ink = pixThresholdToBinary(page, 150); // the thin strokes of small print are grey
+	} else if (page) {
 		pixOtsuAdaptiveThreshold(page, pixGetWidth(page), pixGetHeight(page), 0, 0, 0.1f, nullptr, &ink);
 	}
 	pixDestroy(&page);

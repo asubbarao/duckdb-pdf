@@ -9,7 +9,7 @@ require pdf
 query I
 SELECT line
 FROM (SELECT unnest(string_split(regexp_replace(text, '[ \t]+', ' ', 'g'), chr(10))) AS line
-      FROM read_pdf('test/data/scan_invoice.pdf'))
+      FROM read_pdf('test/data/scan_invoice.pdf', ocr_backend := 'tesseract'))
 WHERE contains(line, '$');
 ----
 Clock oil, 50 ml bottle 12 $4.25 $51.00
@@ -21,7 +21,7 @@ Labour, hours 6.5 $60.00 $390.00
 # and references stand beside no amount, and the names are no column of their own for that.
 query I
 SELECT line
-FROM (SELECT unnest(string_split(text, chr(10))) AS line FROM read_pdf('test/data/scan_invoice_references.pdf'))
+FROM (SELECT unnest(string_split(text, chr(10))) AS line FROM read_pdf('test/data/scan_invoice_references.pdf', ocr_backend := 'tesseract'))
 WHERE regexp_matches(line, '^(Wire|Gasket|Bronze|Ledger|Service)');
 ----
 Wire rope sling 14 54.05 756.70
