@@ -16,6 +16,7 @@
 #import <Vision/Vision.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -230,6 +231,28 @@ std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation 
 	return std::string();
 }
 
+// Vision can wait without an end for a part of macOS that is busy or has died, and then keeps the
+// thread that asked. So it is asked on a thread of its own, and given up after this time; the
+// helper process, which can be stopped, reads the page instead, and all later ones.
+constexpr int64_t LONGEST_WAIT_SECONDS = 60;
+std::atomic<bool> vision_is_stuck {false};
+
+// Performs the request. False when it failed or did not end in time.
+bool PerformInTime(VNImageRequestHandler *handler, VNRequest *request) {
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	__block BOOL performed = NO;
+	// The block holds on to the picture, which has its own copy of the pixels.
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+	  performed = [handler performRequests:@[ request ] error:nil];
+	  dispatch_semaphore_signal(done);
+	});
+	if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, LONGEST_WAIT_SECONDS * NSEC_PER_SEC)) != 0) {
+		vision_is_stuck = true;
+		return false;
+	}
+	return performed;
+}
+
 // One recognition pass with the request configured from `opt`. Returns an
 // error message, or an empty string on success.
 std::string ReadOnce(CGImageRef image, CGImagePropertyOrientation orientation, const Options &opt,
@@ -272,14 +295,14 @@ std::string ReadOnce(CGImageRef image, CGImagePropertyOrientation orientation, c
 			if (@available(macOS 27.0, *)) {
 				in_helper = !settings.fast && VisionModelsMissing();
 			}
+			in_helper = in_helper || (!settings.fast && vision_is_stuck);
 			if (!in_helper) {
 				VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image
 				                                                                    orientation:orientation
 				                                                                        options:@{}];
-				NSError *failure = nil;
-				if (![handler performRequests:@[ request ] error:&failure]) {
+				if (!PerformInTime(handler, request)) {
 					if (settings.fast) {
-						return "recognition failed: " + FromNSString(failure.localizedDescription);
+						return std::string("recognition failed");
 					}
 					in_helper = true;
 				}
@@ -417,51 +440,105 @@ std::vector<Line> ReadPart(CGImageRef image, CGRect part, double margin, double 
 	return lines;
 }
 
-// Gives a line that closes with such letters the last word that most readings agree on.
-// After a digit such letters are never right. Elsewhere the word as it was first read counts
-// too: a real "Poznan" with its accent is read the same way again.
-void MendEnding(CGImageRef image, const Options &opt, Line &line) {
-	const std::string first = LastWord(line.text);
-	if (PolishEnding(first) == 0) {
-		return;
-	}
-	// What was read before those letters is right, but for its last character.
-	std::string start = first.substr(0, first.size() - PolishEnding(first));
-	while (!start.empty() && (static_cast<unsigned char>(start.back()) & 0xC0) == 0x80) {
-		start.pop_back();
-	}
-	start = start.substr(0, start.empty() ? 0 : start.size() - 1);
-	const bool after_digit = EndsInDigitAndPolish(first);
+// A line that closes with such letters, and what other readings of its last word say.
+struct FalseEnding {
+	Line &line;
+	std::string word;  // as it was first read
+	std::string start; // what is right in it: all before those letters, but for the last character
+	size_t spaces;     // in the line
 	std::map<std::string, int> votes;
-	if (!after_digit) {
-		votes[first]++;
+
+	explicit FalseEnding(Line &garbled) : line(garbled), word(LastWord(garbled.text)) {
+		start = word.substr(0, word.size() - PolishEnding(word));
+		while (!start.empty() && (static_cast<unsigned char>(start.back()) & 0xC0) == 0x80) {
+			start.pop_back();
+		}
+		start = start.substr(0, start.empty() ? 0 : start.size() - 1);
+		spaces = std::count(line.text.begin(), line.text.end(), ' ');
+		// After a digit such letters are never right. Elsewhere the word as it was first read counts
+		// too: a real "Poznań" is read the same way again.
+		if (!EndsInDigitAndPolish(word)) {
+			votes[word]++;
+		}
 	}
-	const size_t words = std::count(line.text.begin(), line.text.end(), ' ');
-	for (const double scale : {0.5, 1.0, 2.0}) {
-		for (const double margin : {0.5, 1.0, 2.0}) {
-			const auto again = ReadPart(image, line.box, margin, scale, opt);
-			for (const auto &other : again) {
-				// The same line: the paper around it can hold a part of its neighbours.
-				if (static_cast<size_t>(std::count(other.text.begin(), other.text.end(), ' ')) != words ||
-				    !CGRectContainsPoint(line.box, CGPointMake(CGRectGetMidX(other.box), CGRectGetMidY(other.box)))) {
-					continue;
-				}
-				const std::string word = LastWord(other.text);
-				if (word.size() > start.size() && word.compare(0, start.size(), start) == 0 && !EndsInDigitAndPolish(word)) {
-					votes[word]++;
-				}
+
+	// Counts the same line in another reading, which can hold parts of its neighbours too.
+	void Count(const std::vector<Line> &reading) {
+		for (const auto &other : reading) {
+			if (static_cast<size_t>(std::count(other.text.begin(), other.text.end(), ' ')) != spaces ||
+			    !CGRectContainsPoint(line.box, CGPointMake(CGRectGetMidX(other.box), CGRectGetMidY(other.box)))) {
+				continue;
+			}
+			const std::string again = LastWord(other.text);
+			if (again.size() > start.size() && again.compare(0, start.size(), start) == 0 && !EndsInDigitAndPolish(again)) {
+				votes[again]++;
 			}
 		}
 	}
-	const auto best = std::max_element(votes.begin(), votes.end(),
-	                                   [](const std::pair<const std::string, int> &a,
-	                                      const std::pair<const std::string, int> &b) { return a.second < b.second; });
-	if (best == votes.end() || best->second < (after_digit ? 1 : 2)) {
-		return;
+
+	// Takes the word that at least `least` readings agree on, more than on any other.
+	bool Settle(int least) {
+		const std::pair<const std::string, int> *best = nullptr;
+		int second = 0;
+		for (const auto &vote : votes) {
+			if (!best || vote.second > best->second) {
+				second = best ? best->second : 0;
+				best = &vote;
+			} else {
+				second = std::max(second, vote.second);
+			}
+		}
+		if (!best || best->second < least || best->second == second) {
+			return false;
+		}
+		line.text = line.text.substr(0, line.text.size() - word.size()) + best->first;
+		if (!line.tokens.empty()) {
+			line.tokens.back().text = best->first;
+		}
+		return true;
 	}
-	line.text = line.text.substr(0, line.text.size() - first.size()) + best->first;
-	if (!line.tokens.empty()) {
-		line.tokens.back().text = best->first;
+};
+
+// Reads the lines again that close with letters Vision adds. Where there are many, as in a table of
+// numbers, the whole page at two other sizes settles most of them at once.
+void MendEndings(CGImageRef image, const Options &opt, std::vector<Line> &lines) {
+	std::vector<FalseEnding> open;
+	for (auto &line : lines) {
+		if (PolishEnding(LastWord(line.text)) > 0) {
+			open.emplace_back(line);
+		}
+	}
+	const auto count = [&](const std::vector<Line> &reading) {
+		std::vector<FalseEnding> left;
+		for (auto &ending : open) {
+			ending.Count(reading);
+			if (!ending.Settle(2)) {
+				left.push_back(ending);
+			}
+		}
+		std::vector<FalseEnding>().swap(open);
+		for (auto &ending : left) {
+			open.push_back(ending);
+		}
+	};
+	for (const double scale : {0.5, 0.7, 0.6}) {
+		if (open.size() > 3) {
+			count(ReadPart(image, CGRectMake(0, 0, 1, 1), 0, scale, opt));
+		}
+	}
+	for (auto &ending : open) {
+		bool is_settled = false;
+		for (const double scale : {0.5, 1.0, 2.0}) {
+			for (const double margin : {1.0, 0.5, 2.0}) {
+				if (!is_settled) {
+					ending.Count(ReadPart(image, ending.line.box, margin, scale, opt));
+					is_settled = ending.Settle(2);
+				}
+			}
+		}
+		if (!is_settled && EndsInDigitAndPolish(ending.word)) {
+			ending.Settle(1);
+		}
 	}
 }
 
@@ -476,7 +553,7 @@ void AddMissedLines(CGImageRef image, const Options &opt, std::vector<Line> &lin
 	}
 	VNDetectTextRectanglesRequest *finder = [[VNDetectTextRectanglesRequest alloc] init];
 	VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
-	if (![handler performRequests:@[ finder ] error:nil]) {
+	if (vision_is_stuck || !PerformInTime(handler, finder)) {
 		return;
 	}
 	size_t tries = 0;
@@ -528,9 +605,7 @@ std::string RecognizeLines(CGImageRef image, const Options &opt, bool want_token
 	}
 	if (@available(macOS 10.15, *)) {
 		@autoreleasepool {
-			for (auto &line : lines) {
-				MendEnding(image, opt, line);
-			}
+			MendEndings(image, opt, lines);
 			// Small text that the caller wants to skip is not missing.
 			if (settings.minimum_text_height == 0) {
 				AddMissedLines(image, opt, lines);
@@ -542,8 +617,12 @@ std::string RecognizeLines(CGImageRef image, const Options &opt, bool want_token
 
 CGImageRef CreateImage(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format) {
 	const bool rgb24 = format == ImageFormat::RGB24;
-	CGDataProviderRef provider = CGDataProviderCreateWithData(
-	    nullptr, data, static_cast<size_t>(bytes_per_row) * static_cast<size_t>(height), nullptr);
+	// A copy, since a request that hangs keeps the picture.
+	CFDataRef pixels = CFDataCreate(nullptr, data, static_cast<CFIndex>(bytes_per_row) * height);
+	CGDataProviderRef provider = pixels ? CGDataProviderCreateWithCFData(pixels) : nullptr;
+	if (pixels) {
+		CFRelease(pixels);
+	}
 	if (!provider) {
 		return nullptr;
 	}
@@ -562,7 +641,7 @@ CGImageRef CreateImage(const unsigned char *data, int width, int height, int byt
 // Decodes with ImageIO and reads the EXIF orientation so photos come out upright.
 CGImageRef DecodeImage(const unsigned char *data, size_t size, CGImagePropertyOrientation &orientation) {
 	orientation = kCGImagePropertyOrientationUp;
-	CFDataRef bytes = CFDataCreateWithBytesNoCopy(nullptr, data, static_cast<CFIndex>(size), kCFAllocatorNull);
+	CFDataRef bytes = CFDataCreate(nullptr, data, static_cast<CFIndex>(size));
 	CGImageSourceRef source = bytes ? CGImageSourceCreateWithData(bytes, nullptr) : nullptr;
 	CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, nullptr) : nullptr;
 	if (image) {

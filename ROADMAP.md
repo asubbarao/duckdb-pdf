@@ -198,7 +198,7 @@ What macOS 27 offers, and what becomes of it here. "Measured" names what was tri
 | Text rectangles | used to find lines that were left out |
 | Documents (`RecognizeDocuments`): paragraphs, tables, lists, dates, amounts, addresses, phone numbers | used: `image_document` |
 | Barcodes, 24 kinds | used: `image_barcodes`, with what the code says in `kind` and `fields` |
-| Document outline | used: `image_straighten` |
+| Document outline | used: `image_straighten`, and `image_document` for photos without a table at first. OCR of photos uses a finder of its own, on every platform |
 | Classification, rectangles, animals | used: `image_objects` |
 | Faces and people | used, as boxes only |
 | Feature print | used: `image_embedding` |

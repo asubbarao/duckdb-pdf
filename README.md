@@ -111,7 +111,7 @@ WHERE function_name = 'read_pdf';
 | `pdf_sign` | `FROM` | Sign with a certificate. |
 | **Write** | | |
 | `COPY ... (FORMAT pdf)` | | A query result as a PDF. |
-| `write_pdf` | `SELECT` | Text as a PDF. |
+| `write_pdf` | `SELECT` | Text or pictures as a PDF. |
 | `to_pdf` | `SELECT` | An Office document as a PDF. |
 | **OCR** | | |
 | `ocr_image` | both | Text in a picture. |
@@ -122,7 +122,7 @@ WHERE function_name = 'read_pdf';
 | `image_quality` | `SELECT` | Is the picture sharp and straight enough to read? On every platform. |
 | `image_objects` | `SELECT` | What a picture shows: labels, faces, people, animals, rectangles. |
 | `image_embedding` | `SELECT` | A picture as numbers, to find similar ones. |
-| `image_straighten` | `SELECT` | The page in a photo, cut out and flat. |
+| `image_straighten` | `SELECT` | The page in a photo, cut out and flat. On every platform. |
 | **Other** | | |
 | `poppler_version` | `SELECT` | The version of the library that reads PDFs. |
 | `pdf_licenses` | `SELECT` | The licenses of the fonts and data built into the extension. |
@@ -517,6 +517,15 @@ empty cell. All rows are collected before the file is written.
 
 Writes text to a PDF and returns its path. Without a path it writes a temporary file.
 
+`content` can also be a picture, or a list of pictures, as BLOBs. Each fills a page. A JPEG goes in without a loss, and a
+photo that was taken with the camera turned is set upright. From there on it is a PDF like others: search it, redact it,
+sign it.
+
+```sql
+SELECT write_pdf(list(content ORDER BY filename), 'receipts.pdf') FROM read_blob('inbox/*.jpg');
+SELECT * FROM pdf_ocr('receipts.pdf', 'receipts_searchable.pdf');
+```
+
 `write_pdf` and `COPY` print Latin, Greek and Cyrillic letters in Helvetica, and embed those that not every
 viewer has. Any other character, such as an emoji, is an error that names it. For other scripts, convert a
 document with `to_pdf`. The same input gives the same file.
@@ -614,6 +623,9 @@ On macOS 27 Vision can leave out a last line of one word, and close the last wor
 there (`$130,081.42` as `$130,081.4ąśą`). The `accurate` level looks for both and reads those places again. This
 finds most of them, not all: a page drawn at 150 dpi instead of 300 can hold a word more.
 
+A photo of a page on a darker table, taken at an angle, is flattened before either engine reads it. Word boxes lie on the
+photo as given. `ocr_preprocess := false` turns this off.
+
 ### A vision model on your own machine
 
 With `ocr_backend := 'external'` and `ocr_endpoint`, each page goes as a picture to a server that speaks OpenAI's chat
@@ -686,6 +698,7 @@ the same page. Compare only numbers from the same version of macOS.
 ### `image_straighten(image_blob)`
 
 Finds the page in a photo, cuts it out and shows it from straight above, as a PNG. NULL when there is no page.
+On Linux and Windows it finds a page that lies whole on something darker.
 
 ```sql
 SELECT ocr_image(image_straighten(content)) FROM read_blob('receipt.jpg');

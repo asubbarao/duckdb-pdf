@@ -161,6 +161,7 @@ set(EXTENSION_SOURCES
     src/barcode_content.cpp
     src/ocr_endpoint.cpp
     src/chat_reply.cpp
+    src/picture_pdf.cpp
     src/ocr_ops.cpp
     src/ocr_renderer.cpp
     src/qpdf_assemble.cpp

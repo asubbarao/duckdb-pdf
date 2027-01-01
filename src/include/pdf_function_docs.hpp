@@ -134,7 +134,8 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "when the PDF was signed. pdf_objects kind signatures reads signatures.",
      "SELECT * FROM pdf_sign('document.pdf', 'signed.pdf', 'cert.pem', 'key.pem');"},
     {"write_pdf", PdfFunctionForm::SCALAR, "content,output_path",
-     "Write text to a new PDF and return its path. Without output_path the PDF is a temporary file. Text "
+     "Write text, a picture or a list of pictures to a new PDF and return its path. Each picture (BLOB of a JPEG, PNG "
+     "or TIFF) fills a page of its own. Without output_path the PDF is a temporary file. Text "
      "prints in Helvetica with Latin, Greek and Cyrillic letters; any other character is an error. To write a query "
      "result, use COPY ... TO 'file.pdf' (FORMAT pdf).",
      "SELECT write_pdf('Hello', 'hello.pdf');"},
@@ -189,7 +190,7 @@ static const PdfFunctionDoc PDF_FUNCTION_DOCS[] = {
      "SELECT list_distance(image_embedding(pdf_render('document.pdf', 1)), image_embedding(pdf_render("
      "'document.pdf', 2)));"},
     {"image_straighten", PdfFunctionForm::SCALAR, "image_blob",
-     "Find the page in a photo with Apple Vision (macOS only), cut it out and show it from straight above. Returns "
+     "Find the page in a photo (with Apple Vision on macOS), cut it out and show it from straight above. Returns "
      "a PNG, or NULL when the picture shows no page.",
      "SELECT ocr_image(image_straighten(content)) FROM read_blob('photo.jpg');"},
     {"pdf_ocr", PdfFunctionForm::TABLE, "input,output",

@@ -1,10 +1,13 @@
-// write_pdf: text to PDF.
+// write_pdf: text or pictures to PDF.
 #include "write_pdf.hpp"
 #include "write_pdf_document.hpp"
+#include "picture_pdf.hpp"
 #include "pdf_input.hpp"
 #include "pdf_output.hpp"
 #include "registry.hpp"
 #include "pdf_platform.hpp"
+
+#include <fstream>
 
 namespace duckdb {
 namespace pdf {
@@ -45,15 +48,18 @@ static string WritePdfImpl(const string &content, const string &output_path) {
 	return output_path;
 }
 
+static string TemporaryPdf() {
+#ifdef _WIN32
+	const char sep = '\\';
+#else
+	const char sep = '/';
+#endif
+	return TempDir() + sep + "write_pdf_" + BaseUUID::ToString(UUID::GenerateRandomUUID()) + ".pdf";
+}
+
 static void WritePdfFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t content) {
-#ifdef _WIN32
-		const char sep = '\\';
-#else
-		const char sep = '/';
-#endif
-		string unique = BaseUUID::ToString(UUID::GenerateRandomUUID());
-		string tmp_path = TempDir() + sep + "write_pdf_" + unique + ".pdf";
+		const string tmp_path = TemporaryPdf();
 		PdfCheckAccess(state.GetContext(), tmp_path);
 		return StringVector::AddString(result, WritePdfImpl(content.GetString(), tmp_path));
 	});
@@ -67,11 +73,62 @@ static void WritePdfOutFun(DataChunk &args, ExpressionState &state, Vector &resu
 	    });
 }
 
+// write_pdf(picture or list of pictures [, output_path]): a page for each picture.
+static void WritePicturesFun(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &context = state.GetContext();
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	for (idx_t row = 0; row < args.size(); row++) {
+		context.BlockingInterruptCheck();
+		const auto content = args.GetValue(0, row);
+		if (content.IsNull() || (args.ColumnCount() > 1 && args.GetValue(1, row).IsNull())) {
+			FlatVector::SetNull(result, row, true);
+			continue;
+		}
+		std::vector<std::string> pictures;
+		if (content.type().id() == LogicalTypeId::LIST) {
+			for (auto &picture : ListValue::GetChildren(content)) {
+				if (picture.IsNull()) {
+					throw InvalidInputException("write_pdf: the list of pictures contains NULL");
+				}
+				pictures.push_back(StringValue::Get(picture));
+			}
+		} else {
+			pictures.push_back(StringValue::Get(content));
+		}
+		if (pictures.empty()) {
+			throw InvalidInputException("write_pdf: the list of pictures is empty");
+		}
+		const string path = args.ColumnCount() > 1 ? StringValue::Get(args.GetValue(1, row)) : TemporaryPdf();
+		PdfCheckAccess(context, path);
+		PdfOpsCheckOutputFile("write_pdf", path);
+		AtomicPdfOutput staged(path);
+		try {
+			// Leptonica writes small mistakes between the objects of a file, which qpdf mends.
+			const auto pdf = pdf_qpdf::RepairedBytes(pdf_ocr::PicturesToPdf(pictures), "");
+			std::ofstream file(staged.TempPath(), std::ios::binary);
+			file.write(pdf.data(), static_cast<std::streamsize>(pdf.size()));
+			file.close();
+			if (!file) {
+				throw std::runtime_error("could not write '" + path + "'");
+			}
+		} catch (const std::runtime_error &e) {
+			throw IOException("write_pdf: %s", string(e.what()));
+		}
+		staged.Commit();
+		result.SetValue(row, Value(path));
+	}
+}
+
 void RegisterWritePdf(PdfRegistry &registry) {
 	ScalarFunctionSet write_pdf_set("write_pdf");
 	write_pdf_set.AddFunction(ScalarFunction({LogicalType::VARCHAR}, LogicalType::VARCHAR, WritePdfFun));
 	write_pdf_set.AddFunction(
 	    ScalarFunction({LogicalType::VARCHAR, LogicalType::VARCHAR}, LogicalType::VARCHAR, WritePdfOutFun));
+	for (auto &pictures : {LogicalType(LogicalType::BLOB), LogicalType::LIST(LogicalType::BLOB)}) {
+		write_pdf_set.AddFunction(ScalarFunction({pictures}, LogicalType::VARCHAR, WritePicturesFun));
+		write_pdf_set.AddFunction(
+		    ScalarFunction({pictures, LogicalType::VARCHAR}, LogicalType::VARCHAR, WritePicturesFun));
+	}
 	registry.RegisterVolatile(write_pdf_set);
 }
 
