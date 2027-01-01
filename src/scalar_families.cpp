@@ -87,6 +87,7 @@ static const ScalarOption SCALAR_OPTIONS[] = {
     {"ocr_image", "vars", OptionType::MAP, nullptr, nullptr},
     {"ocr_image", "config", OptionType::TEXT, nullptr, nullptr},
     {"ocr_image", "backend", OptionType::TEXT, nullptr, nullptr},
+    {"ocr_image", "endpoint", OptionType::TEXT, nullptr, nullptr},
     {"image_barcodes", "symbologies", OptionType::TEXT, nullptr, nullptr},
     {"image_objects", "kind", OptionType::TEXT, "labels,faces,people,animals,rectangles", nullptr},
     {"image_document", "language", OptionType::TEXT, nullptr, nullptr},
@@ -239,10 +240,11 @@ static void PdfFamilyOcrImage(DataChunk &args, ExpressionState &state, Vector &r
 		PdfFamilyOptions opt =
 		    args.ColumnCount() > 1 ? PdfFamilyOptions(args.GetValue(1, row), "ocr_image") : PdfFamilyOptions();
 		pdf_ocr::Options o;
+		string endpoint;
 		for (auto &option : opt.values) {
-			SetOcrImageOption(o, option.first, option.second);
+			SetOcrImageOption(o, endpoint, option.first, option.second);
 		}
-		CheckOcrImageOptions(context, o);
+		FinishOcrImageOptions(context, o, endpoint);
 		try {
 			string_t bytes = StringValue::Get(image);
 			auto recognized = pdf_ocr::RecognizeImageBlob(

@@ -13,8 +13,9 @@ void RethrowOcrImageError(const std::exception &e);
 // spelled like the option of the readers: 'psm' or 'ocr_psm'.
 string OcrImageOptionName(const string &name);
 // Sets an option by its short name; NULL keeps the default.
-void SetOcrImageOption(pdf_ocr::Options &options, const string &name, const Value &value);
-void CheckOcrImageOptions(ClientContext &context, const pdf_ocr::Options &options);
+void SetOcrImageOption(pdf_ocr::Options &options, string &endpoint, const string &name, const Value &value);
+// Checks the options, and connects `endpoint`, the address of a server with a vision model.
+void FinishOcrImageOptions(ClientContext &context, pdf_ocr::Options &options, const string &endpoint);
 
 } // namespace pdf
 } // namespace duckdb
