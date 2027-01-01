@@ -56,6 +56,69 @@ ORDER BY row_index LIMIT 1 OFFSET 4;
 
 endloop
 
+# The text of a page keeps the rows of a table on one line each, as it does through
+# Tesseract. Vision's own text gives one column after the other. Vision of macOS 15 does not
+# read the single 1, that of macOS 27 does.
+query I
+SELECT replace(text, 'hand blown 1 ', 'hand blown ')
+FROM read_pdf('test/data/scan_invoice.pdf', ocr_backend := 'vision', grain := 'line')
+WHERE contains(text, '$');
+----
+Clock oil, 50 ml bottle 12 $4.25 $51.00
+Brass pendulum rod 2 $38.50 $77.00
+Glass dome, hand blown $145.00 $145.00
+Labour, hours 6.5 $60.00 $390.00
+
+query I
+SELECT line
+FROM (SELECT unnest(string_split(text, chr(10))) AS line
+      FROM read_pdf('test/data/scan_invoice_references.pdf', ocr_backend := 'vision'))
+WHERE regexp_matches(line, '^(Wire|Gasket|Bronze|Ledger|Service)');
+----
+Wire rope sling 14 54.05 756.70
+Gasket kit 2 302.29 604.58
+Bronze check valve 9 202.03 1,818.27
+Ledger stock 10 422.40 4,224.00
+Service call 10 136.04 1,360.40
+
+# And of a page that leans or lies on its side.
+foreach scan tilted_table_scan sideways_table_scan
+
+query I
+SELECT text FROM read_pdf('test/data/${scan}.pdf', ocr_backend := 'vision', grain := 'line') WHERE contains(text, 'Dawson');
+----
+Dawson Open 05/19/2025 27,300.00
+
+endloop
+
+# Words such as "Paid" at the start of the right half do not make it a column of its own.
+query I
+SELECT text FROM read_pdf('test/data/scan_results_table.pdf', ocr_backend := 'vision', grain := 'line')
+WHERE regexp_matches(text, '^(Millhaven|Cinderfield|Ashgrove)');
+----
+Cinderfield 22 Yolanda Lindqvist Fail 48 305.63
+Millhaven 19 Priya Delacourt Pass 82 118.40
+Ashgrove 3 Ingrid Delacourt Recheck 61 95.17
+
+# Running text beside figures that are set by themselves, at another line spacing, stays apart
+# from them.
+query I
+SELECT count(*) FROM read_pdf('test/data/scan_prose_and_figures.pdf', ocr_backend := 'vision', grain := 'line')
+WHERE regexp_matches(text, '[a-z]{4}') AND regexp_matches(text, '\d');
+----
+0
+
+# Handwriting climbs and falls along a line. Each line keeps its words.
+query I
+SELECT string_agg(word, ' ' ORDER BY x0) FROM read_pdf_words('test/data/scan_wavy_lines.pdf', ocr_backend := 'vision')
+GROUP BY line ORDER BY line;
+----
+The meeting began at nine and
+nobody had brought the maps that
+we needed for the northern road
+so the plan was put off again
+until the first week of October
+
 # Rotated, cropped pages share the frame Tesseract uses. The two engines read
 # the digits differently (Tesseract: SECRET90/65), so match on the word's prefix.
 query I

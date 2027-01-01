@@ -40,7 +40,7 @@ public:
 	bool Has(uint32_t letter) const;
 	double Width(uint32_t letter) const override;
 
-	// "Helvetica" and, for the embedded one, "NimbusSans-Regular".
+	// "Helvetica" and, for the embedded one, "PdfSans-Regular".
 	const std::string &Name() const {
 		return name;
 	}

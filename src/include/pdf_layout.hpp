@@ -137,6 +137,10 @@ struct LayoutLine {
 // is one line, in the order the page draws it.
 std::vector<LayoutLine> LayoutLines(const std::vector<LayoutWord> &words, double page_width, double page_height);
 
+// Whether the lines that an engine read on a scan are the cells of rows, side by side and level,
+// and not columns of text. `line_of` has the line of each word.
+bool LayoutScanHasRows(const std::vector<LayoutWord> &words, const std::vector<int> &line_of);
+
 string LayoutPageText(const std::vector<LayoutWord> &words, double page_width, double page_height);
 
 // poppler text_list() -> the layout engine's word grain. Boxes that carry no

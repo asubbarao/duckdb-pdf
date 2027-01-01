@@ -1,12 +1,20 @@
-// ocr_image and poppler_version
+// ocr_image, poppler_version and pdf_licenses
 #include "ocr_image.hpp"
 #include "pdf_input.hpp"
 #include "pdf_options.hpp"
 #include "registry.hpp"
 #include "pdf_platform.hpp"
 
+extern const char PDF_LICENSES[];
+extern const size_t PDF_LICENSES_SIZE;
+
 namespace duckdb {
 namespace pdf {
+
+static void PdfLicensesFun(DataChunk &args, ExpressionState &state, Vector &result) {
+	(void)state;
+	result.Reference(Value(string(PDF_LICENSES, PDF_LICENSES_SIZE)), count_t(args.size()));
+}
 
 static void PopplerVersionFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	(void)args;
@@ -159,6 +167,7 @@ static void OcrImageScan(ClientContext &context, TableFunctionInput &data_p, Dat
 
 void RegisterOcrImage(PdfRegistry &registry) {
 	registry.RegisterFunction(ScalarFunction("poppler_version", {}, LogicalType::VARCHAR, PopplerVersionFun));
+	registry.RegisterFunction(ScalarFunction("pdf_licenses", {}, LogicalType::VARCHAR, PdfLicensesFun));
 	const auto map_vv = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
 	TableFunction ocr_image("ocr_image", {LogicalType::BLOB}, OcrImageScan, OcrImageBind, OcrImageInit);
 	AddNamedParameter(ocr_image, "language", LogicalType::VARCHAR);

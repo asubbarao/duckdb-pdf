@@ -564,13 +564,16 @@ WordsResult RecognizeVisionWords(const unsigned char *data, int width, int heigh
 	const double page_w = width * 72.0 / dpi;
 	const double page_h = height * 72.0 / dpi;
 	out.rotation = TurnOfLines(lines, width, height);
+	int number = 0;
 	for (auto &line : lines) {
+		const int line_number = number++;
 		for (auto &token : line.tokens) {
 			if (!HasGlyphs(token.text)) {
 				continue;
 			}
 			Word w;
 			w.text = token.text;
+			w.line = line_number;
 			w.x0 = CGRectGetMinX(token.box) * page_w;
 			w.x1 = CGRectGetMaxX(token.box) * page_w;
 			w.y0 = CGRectGetMinY(token.box) * page_h;

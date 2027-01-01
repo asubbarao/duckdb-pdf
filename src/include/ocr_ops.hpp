@@ -148,6 +148,7 @@ struct Word {
 	// As in pdf_page::Word: how the words of a Hebrew or Arabic line are sorted.
 	bool right_to_left = false;
 	int turned_run = -1;
+	int line = -1; // the line the engine read it in, or -1 where it does not say
 };
 
 struct WordsResult {

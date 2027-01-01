@@ -659,6 +659,71 @@ LayoutGutterByDrawingOrder(std::vector<LayoutWord> words, double min_width, doub
 	return {};
 }
 
+// Lines of a scan are level when their middles differ by less than this fraction of their height.
+static constexpr double LAYOUT_LEVEL_MAX_OFFSET_RATIO = 0.25;
+
+// Whether the lines on both sides of a gutter are set on the same lines of the page, which is
+// what makes them the rows of a table. Columns are set by themselves: where their lines stand
+// apart differently, some are level by chance, but others fall between the lines beside them or
+// halfway across. In a table a line has its other half level with it, or, like a title or an
+// address, stands above or below all of the rows and beside nothing.
+static bool LayoutRowsAreLevel(const std::vector<LayoutWord> &words, double middle) {
+	struct Line {
+		double y0, y1;
+		bool is_right;
+		bool is_full = false;
+	};
+	std::vector<Line> lines;
+	for (const bool is_right : {false, true}) {
+		std::vector<LayoutWord> side;
+		for (const auto &word : words) {
+			if ((word.x0 > middle) == is_right) {
+				side.push_back(word);
+			}
+		}
+		std::vector<int32_t> no_bands(side.size(), 0);
+		const auto line_of = LayoutLineIds(side, no_bands);
+		std::map<int32_t, std::pair<std::vector<double>, std::vector<double>>> edges;
+		for (size_t i = 0; i < side.size(); i++) {
+			edges[line_of[i]].first.push_back(side[i].y0);
+			edges[line_of[i]].second.push_back(side[i].y1);
+		}
+		for (auto &line : edges) {
+			lines.push_back({Median(std::move(line.second.first)), Median(std::move(line.second.second)), is_right});
+		}
+	}
+	size_t astride = 0;
+	double first = 0, last = 0;
+	bool any = false;
+	for (auto &line : lines) {
+		bool touches = false;
+		for (const auto &other : lines) {
+			if (other.is_right == line.is_right || other.y1 <= line.y0 || other.y0 >= line.y1) {
+				continue;
+			}
+			touches = true;
+			const double height = MaxValue(line.y1 - line.y0, other.y1 - other.y0);
+			const double offset = 0.5 * std::fabs(line.y0 + line.y1 - other.y0 - other.y1);
+			line.is_full = line.is_full || offset <= LAYOUT_LEVEL_MAX_OFFSET_RATIO * height;
+		}
+		astride += touches && !line.is_full;
+		if (line.is_full) {
+			const double at = 0.5 * (line.y0 + line.y1);
+			first = any ? MinValue(first, at) : at;
+			last = any ? MaxValue(last, at) : at;
+			any = true;
+		}
+	}
+	size_t full = 0, between = 0;
+	for (const auto &line : lines) {
+		const double at = 0.5 * (line.y0 + line.y1);
+		full += line.is_full;
+		between += !line.is_full && at > first && at < last;
+	}
+	// One line in ten may be out of step: a stamp, or a mark that was read as a word.
+	return any && 10 * (astride + between) <= full;
+}
+
 // Whether the two sides of a gutter are the halves of rows, such as the names and the
 // amounts of an invoice, and not columns of text: the page draws them row by row, and at
 // least one side holds no lines of prose; with `only_values`, amounts start most lines on the
@@ -733,19 +798,25 @@ static bool LayoutPartsRows(const std::vector<LayoutWord> &words, const std::pai
 		}
 	}
 	const size_t shorter_side = MinValue(lines[0].size(), lines[1].size());
-	bool is_prose = true, has_values = false;
+	bool prose[2], has_values = false;
 	for (const int side : {0, 1}) {
 		has_values = has_values || static_cast<double>(alphabetic[side]) <
 		                               LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO * static_cast<double>(total[side]);
-		is_prose = is_prose && Median(std::move(lines[side])) >= LAYOUT_COLUMN_MIN_MEDIAN_WORDS &&
-		           static_cast<double>(alphabetic[side]) >=
-		               LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO * static_cast<double>(total[side]);
+		prose[side] = Median(std::move(lines[side])) >= LAYOUT_COLUMN_MIN_MEDIAN_WORDS &&
+		              static_cast<double>(alphabetic[side]) >=
+		                  LAYOUT_COLUMN_MIN_ALPHABETIC_RATIO * static_cast<double>(total[side]);
 	}
-	if (only_values && 2 * values <= full_rows) {
+	const bool is_prose = prose[0] && prose[1];
+	// A scan can also have a word such as "Paid" before the values of each line, and lines beside
+	// nothing: the title, the address and the references of an invoice. Then neither side may
+	// read like prose, and all lines have to stand level.
+	const bool level =
+	    !order_known && 2 * alphabetic[1] < total[1] && !prose[0] && !prose[1] && LayoutRowsAreLevel(words, middle);
+	if (only_values && 2 * values <= full_rows && !level) {
 		return false;
 	}
 	if (!order_known) {
-		return full_rows >= 3 && 10 * full_rows >= 8 * shorter_side && has_values && !is_prose;
+		return full_rows >= 3 && 10 * full_rows >= (level ? 5 : 8) * shorter_side && has_values && !is_prose;
 	}
 	return full_rows >= 3 && changes + 1 >= 2 * full_rows && !is_prose;
 }
@@ -1689,6 +1760,119 @@ LayoutWord LayoutWordFromOcr(const pdf_ocr::Word &read) {
 	word.turned_run = read.turned_run;
 	word.text = read.text;
 	return word;
+}
+
+// Text that runs on from line to line is broken where the column ends, so most of its lines
+// reach the edge. The names and descriptions of a table end where they end.
+static constexpr double LAYOUT_FILLED_LINE_MIN_RATIO = 0.85;
+static constexpr double LAYOUT_RUNNING_TEXT_MIN_FILLED_RATIO = 0.6;
+static constexpr size_t LAYOUT_RUNNING_TEXT_MIN_WORDS = 4;
+
+// A line under another in its column belongs to that one, as the second line of a cell does,
+// when the next one stands further away by this factor.
+static constexpr double LAYOUT_CELL_LINE_MIN_GAP_RATIO = 1.2;
+
+bool LayoutScanHasRows(const std::vector<LayoutWord> &words, const std::vector<int> &line_of) {
+	struct Piece {
+		double x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+		size_t words = 0, alphabetic = 0;
+		bool is_level = false, is_astride = false;
+		double Middle() const {
+			return 0.5 * (y0 + y1);
+		}
+	};
+	std::map<int, std::vector<size_t>> members;
+	double letters = 0, width = 0;
+	for (size_t i = 0; i < words.size(); i++) {
+		members[line_of[i]].push_back(i);
+		letters += static_cast<double>(words[i].text.size());
+		width += words[i].x1 - words[i].x0;
+	}
+	std::vector<Piece> pieces;
+	for (const auto &member : members) {
+		Piece piece;
+		std::vector<double> tops, bottoms;
+		piece.x0 = words[member.second.front()].x0;
+		piece.x1 = words[member.second.front()].x1;
+		for (const size_t i : member.second) {
+			piece.x0 = MinValue(piece.x0, words[i].x0);
+			piece.x1 = MaxValue(piece.x1, words[i].x1);
+			tops.push_back(words[i].y0);
+			bottoms.push_back(words[i].y1);
+			piece.words++;
+			piece.alphabetic += LayoutIsAlphabeticWord(words[i].text);
+		}
+		piece.y0 = Median(std::move(tops));
+		piece.y1 = Median(std::move(bottoms));
+		pieces.push_back(piece);
+	}
+	size_t rows = 0, level = 0, out_of_step = 0;
+	double first = 0, last = 0;
+	for (auto &piece : pieces) {
+		bool has_left = false;
+		for (const auto &other : pieces) {
+			if (other.x0 < piece.x1 && other.x1 > piece.x0) {
+				continue; // above or below it, or itself
+			}
+			const double shared = MinValue(piece.y1, other.y1) - MaxValue(piece.y0, other.y0);
+			const double taller = MaxValue(piece.y1 - piece.y0, other.y1 - other.y0);
+			if (std::fabs(piece.Middle() - other.Middle()) <= LAYOUT_LEVEL_MAX_OFFSET_RATIO * taller) {
+				piece.is_level = true;
+				has_left = has_left || other.x0 < piece.x0;
+			} else if (shared > LAYOUT_LEVEL_MAX_OFFSET_RATIO * taller) {
+				piece.is_astride = true;
+			}
+		}
+		if (piece.is_level) {
+			first = level ? MinValue(first, piece.Middle()) : piece.Middle();
+			last = level ? MaxValue(last, piece.Middle()) : piece.Middle();
+			level++;
+			rows += !has_left;
+		}
+	}
+	if (rows < 3) {
+		return false;
+	}
+	for (const auto &piece : pieces) {
+		if (piece.is_level || piece.Middle() <= first || piece.Middle() >= last) {
+			continue;
+		}
+		double above = 0, below = 0; // to the next line of its column
+		for (const auto &other : pieces) {
+			const double distance = other.Middle() - piece.Middle();
+			if (other.x0 < piece.x1 && other.x1 > piece.x0 && distance != 0) {
+				double &nearest = distance < 0 ? above : below;
+				nearest = nearest == 0 ? std::fabs(distance) : MinValue(nearest, std::fabs(distance));
+			}
+		}
+		const bool in_a_cell =
+		    above > 0 && below > 0 && MaxValue(above, below) >= LAYOUT_CELL_LINE_MIN_GAP_RATIO * MinValue(above, below);
+		out_of_step += piece.is_astride || !in_a_cell;
+	}
+	// One in ten may be out of step: a stamp, or a mark that was read as a word.
+	if (10 * out_of_step > level) {
+		return false;
+	}
+	const double letter = letters > 0 ? width / letters : 0;
+	for (const auto &piece : pieces) {
+		double edge = 0;
+		std::vector<double> ends;
+		for (const auto &other : pieces) {
+			if (other.is_level && other.words >= LAYOUT_RUNNING_TEXT_MIN_WORDS &&
+			    10 * other.alphabetic >= 7 * other.words && std::fabs(other.x0 - piece.x0) <= 2 * letter) {
+				ends.push_back(other.x1);
+				edge = MaxValue(edge, other.x1);
+			}
+		}
+		const auto filled = std::count_if(ends.begin(), ends.end(), [&](double end) {
+			return end - piece.x0 >= LAYOUT_FILLED_LINE_MIN_RATIO * (edge - piece.x0);
+		});
+		if (ends.size() >= 3 && 4 * ends.size() >= rows &&
+		    static_cast<double>(filled) >= LAYOUT_RUNNING_TEXT_MIN_FILLED_RATIO * static_cast<double>(ends.size())) {
+			return false;
+		}
+	}
+	return true;
 }
 
 std::vector<LayoutWord> LayoutWordsFromBoxes(const std::vector<pdf_page::Word> &boxes) {

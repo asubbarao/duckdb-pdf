@@ -1,0 +1,72 @@
+# name: test/sql/read_pdf_wide_spacing_elements.test
+# description: element grain on a double-spaced page of one-line paragraphs
+# group: [sql]
+
+require pdf
+
+statement ok
+PRAGMA enable_verification
+
+# ── wide spacing, one line per paragraph ─────────────────────────────────────
+# test/data/wide_spacing_elements.pdf (test/data/gen_wide_spacing_elements.py):
+# two pages, 12 pt body on a 22.4 pt baseline step, so the gap between two
+# paragraphs is the same as the gap between two lines of one paragraph
+# (median gap 11.6 pt against a 10.8 pt median line height). A gap-only
+# segmentation merges the whole page: 0.11.0 returned 10 elements for the
+# 43 a reader sees. The paragraphs part again on their sentence-final
+# lines, and the 14 pt heading over 12 pt body on its font step.
+# (github.com/asubbarao/duckdb-pdf#77)
+
+# Every one-line paragraph is its own element: 27 on page 1, 16 on page 2
+query I
+SELECT COUNT(*) FROM read_pdf_elements('test/data/wide_spacing_elements.pdf');
+----
+43
+
+query II
+SELECT page_number, COUNT(*)
+FROM read_pdf_elements('test/data/wide_spacing_elements.pdf')
+GROUP BY page_number ORDER BY page_number;
+----
+1	27
+2	16
+
+# The 14 pt heading is its own element, not the start of the paragraph below it
+query I
+SELECT element_type FROM read_pdf_elements('test/data/wide_spacing_elements.pdf')
+WHERE page_number = 2 AND text = 'Page Two Heading';
+----
+heading
+
+# Each filler paragraph stands alone, in reading order — except filler 1,
+# which rides inside the '• beta' list item above, so 33 of the 34 fillers
+# are standalone paragraphs
+query I
+SELECT COUNT(*) FROM read_pdf_elements('test/data/wide_spacing_elements.pdf')
+WHERE element_type = 'paragraph' AND starts_with(text, 'Filler paragraph number');
+----
+33
+
+query I
+SELECT text FROM read_pdf_elements('test/data/wide_spacing_elements.pdf')
+WHERE page_number = 1 AND element_idx = 5;
+----
+Filler paragraph number 2 to push the next heading along.
+
+# The bullet item keeps the paragraph that follows it on the same line run:
+# 'beta' and filler 1 share one list item, as 0.10.3 had it
+query I
+SELECT starts_with(text, '• beta') AND contains(text, 'Filler paragraph number 1')
+FROM read_pdf_elements('test/data/wide_spacing_elements.pdf')
+WHERE page_number = 1 AND element_type = 'list_item' AND starts_with(text, '• beta');
+----
+true
+
+# The numbered list stays two items
+query II
+SELECT element_type, COUNT(*)
+FROM read_pdf_elements('test/data/wide_spacing_elements.pdf')
+WHERE page_number = 2 AND element_type = 'list_item'
+GROUP BY element_type;
+----
+list_item	2

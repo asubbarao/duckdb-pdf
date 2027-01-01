@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <shared_mutex>
 #include <stdexcept>
@@ -1172,6 +1173,34 @@ void TurnWords(std::vector<Word> &words, int turn, double width, double height) 
 	}
 }
 
+// Handwriting and curled paper climb and fall along a line, more than the lines stand apart.
+// The engine has followed each line, so its words are set level: the middle and the height
+// of all of them are those of the middle one.
+void LevelLines(std::vector<Word> &words) {
+	std::map<int, std::vector<Box *>> lines;
+	for (auto &word : words) {
+		if (word.line >= 0) {
+			lines[word.line].push_back(&word.upright);
+		}
+	}
+	auto median = [](std::vector<double> values) {
+		std::nth_element(values.begin(), values.begin() + values.size() / 2, values.end());
+		return values[values.size() / 2];
+	};
+	for (auto &line : lines) {
+		std::vector<double> middles, heights;
+		for (const Box *box : line.second) {
+			middles.push_back(0.5 * (box->y0 + box->y1));
+			heights.push_back(box->y1 - box->y0);
+		}
+		const double middle = median(middles), height = median(heights);
+		for (Box *box : line.second) {
+			box->y0 = middle - 0.5 * height;
+			box->y1 = middle + 0.5 * height;
+		}
+	}
+}
+
 // The sixteenth of the page with the most letters on it: enough to tell which way up the page
 // is without reading all of it. A page with little on it is read whole.
 Box SampleArea(Pix *page) {
@@ -1737,6 +1766,7 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 			StraightenWords(read.words, data, width, height, bytes_per_row, format, dpi);
 		}
 		TurnWords(read.words, read.rotation, width * 72.0 / dpi, height * 72.0 / dpi);
+		LevelLines(read.words);
 		return read;
 	}
 	return RecognizeTesseractWords(data, width, height, bytes_per_row, format, opt);

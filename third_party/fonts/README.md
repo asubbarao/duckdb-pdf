@@ -1,6 +1,6 @@
 # Bundled PDF base-14 substitute fonts
 
-These are free URW++ Type1 base-14 substitutes for PDF's standard 14 fonts
+These are freely licensed substitutes for PDF's standard 14 fonts
 (Helvetica, Times, Courier, Symbol, ZapfDingbats families). They are embedded
 into the extension binary and extracted at runtime so `pdf_redact` / page
 rasterization works on community-extension builds against vcpkg poppler
@@ -9,17 +9,20 @@ rasterization works on community-extension builds against vcpkg poppler
 ## Why binary PFB + legacy filenames
 
 vcpkg poppler often has no useful system fonts. `GlobalParams::setupBaseFonts(dir)`
-looks for Ghostscript-era URW filenames (`n019003l.pfb`, …). Files here are
-Artifex URW Type1 programs converted to **real binary PFB** (0x80 0x01
+looks for Ghostscript-era URW filenames (`n019003l.pfb`, …), whatever is in them. Files here are
+**real binary PFB** (0x80 0x01
 segments) — plain PFA text mislabeled as `.pfb` failed FreeType on community
 Linux CI. At load we also write a minimal `fonts.conf` when fontconfig is
 linked.
 
 ## Source
 
-- Upstream: [ArtifexSoftware/urw-base35-fonts](https://github.com/ArtifexSoftware/urw-base35-fonts)
-- Release tag: **20200910**
-- Files kept: the 14 Type1 fonts needed for base-14 coverage only.
+- Helvetica, Times and Courier: [Liberation](https://github.com/liberationfonts/liberation-fonts) Sans, Serif and
+  Mono 2.1.5, renamed PdfSans, PdfSerif and PdfMono because the license keeps the name "Liberation".
+- Symbol and ZapfDingbats: `FoxitSymbol` and `FoxitDingbats` of
+  [PDFium](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/core/fxge/fontdata/chromefontdata/).
+- Made by `scripts/make_base14_fonts.py`. Every glyph that Adobe's metrics of the 14 fonts name is there, and as wide as
+  Adobe says: `adobe_metrics.csv` has them, and the build stops where a font differs. The outlines have no hints.
 
 ## Mapping (PDF name → file on disk)
 
@@ -42,5 +45,4 @@ linked.
 
 ## License
 
-AGPL-3.0 (see `LICENSE` and full `COPYING`), with Artifex's special exception
-allowing inclusion of the font programs in PostScript/PDF documents.
+SIL Open Font License 1.1 and BSD, both in `LICENSE`, which `pdf_licenses()` prints. The fonts may be put into documents of any license.
