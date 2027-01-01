@@ -626,6 +626,11 @@ finds most of them, not all: a page drawn at 150 dpi instead of 300 can hold a w
 A photo of a page on a darker table, taken at an angle, is flattened before either engine reads it. Word boxes lie on the
 photo as given. `ocr_preprocess := false` turns this off.
 
+Tesseract takes the lines of a drawn table for one when they stand so close that they nearly touch. Columns of numbers
+like that are found by their rules, and each line in them is read alone. On a typed page with 318 small numbers this
+raised those that are right from 153 to 304. It takes about a second for 30 numbers, on such tables only, and not when you
+set `ocr_psm`, `ocr_vars` or `ocr_config`.
+
 ### A vision model on your own machine
 
 With `ocr_backend := 'external'` and `ocr_endpoint`, each page goes as a picture to a server that speaks OpenAI's chat

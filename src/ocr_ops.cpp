@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <shared_mutex>
@@ -1827,6 +1828,747 @@ std::string ReadMark(tesseract::TessBaseAPI &api, Pix *page, const PixelBox &mar
 	return word;
 }
 
+// A word in a box of the image Tesseract read, on the page of `frame`. Boxes
+// read on a straightened or turned image go back to the page as rendered, so a
+// word box still marks the same spot on the page (citations, redaction)
+// whichever way the scan was fed.
+Word WordOnPage(const ReadFrame &frame, double points, std::string text, float confidence, const PixelBox &box) {
+	const Box page = frame.OnPage(box.left, box.top, box.right, box.bottom);
+	const Box upright = frame.Upright(box.left, box.top, box.right, box.bottom);
+	Word word;
+	word.text = std::move(text);
+	// Convert tesseract top-left pixel coords → PDF points, origin bottom-left.
+	word.x0 = page.x0 * points;
+	word.x1 = page.x1 * points;
+	word.y0 = (frame.height - page.y1) * points;
+	word.y1 = (frame.height - page.y0) * points;
+	word.upright = Box {upright.x0 * points, (frame.height - upright.y1) * points, upright.x1 * points,
+	                    (frame.height - upright.y0) * points};
+	word.confidence = confidence;
+	return word;
+}
+
+// A rule drawn down the page. It may lean a little where the page does not.
+struct DownRule {
+	double x_top, x_bottom;
+	int top, bottom;
+
+	double At(double y) const {
+		return x_top + (x_bottom - x_top) * (y - top) / std::max(1, bottom - top);
+	}
+	double Middle() const {
+		return 0.5 * (x_top + x_bottom);
+	}
+};
+
+// One line of a cell in a column between two rules: the box of its letters, and
+// the numbers of the marks it is made of.
+struct CellLine {
+	PixelBox box;
+	std::vector<int> marks;
+};
+
+// The column of a table between two rules, when its lines stand so close that
+// hardly any paper is between them. Tesseract reads two such lines as one.
+struct TightColumn {
+	DownRule left_rule, right_rule;
+	PixelBox area; // around both, in pixels of the page
+	Pixa *marks = nullptr;
+	std::vector<CellLine> lines;
+};
+
+// The rules of at least an inch that run down the page, from left to right, and
+// takes them out of the ink, so that a digit that touches one is free again.
+std::vector<DownRule> TakeOutDownRules(Pix *ink, int dpi) {
+	std::vector<DownRule> rules;
+	const int gap = std::max(1, dpi / 50), thick = std::max(3, dpi / 18);
+	Pix *closed = pixCloseSafeBrick(nullptr, ink, 1, gap);
+	Pix *runs = closed ? pixOpenBrick(nullptr, closed, 1, std::max(8, dpi * 3 / 10)) : nullptr;
+	Pix *joined = runs ? pixDilateBrick(nullptr, runs, 3, gap) : nullptr;
+	Pixa *pieces = nullptr;
+	Boxa *boxes = joined ? pixConnComp(joined, &pieces, 8) : nullptr;
+	for (int i = 0; boxes && pieces && i < boxaGetCount(boxes); i++) {
+		l_int32 x = 0, y = 0, w = 0, h = 0;
+		boxaGetBoxGeometry(boxes, i, &x, &y, &w, &h);
+		if (h < dpi || w > thick + h / 30) {
+			continue; // short, or a bar or a picture
+		}
+		Pix *piece = pixaGetPix(pieces, i, L_CLONE);
+		// Where the middle of the ink is in the first and the last tenth.
+		double ends[2] = {x + 0.5 * w, x + 0.5 * w};
+		for (const int end : {0, 1}) {
+			double sum = 0, count = 0;
+			for (int row = 0; row < h / 10; row++) {
+				for (int column = 0; column < w; column++) {
+					l_uint32 dot = 0;
+					pixGetPixel(piece, column, end ? h - 1 - row : row, &dot);
+					sum += dot ? column : 0;
+					count += dot;
+				}
+			}
+			ends[end] = count > 0 ? x + sum / count : ends[end];
+		}
+		rules.push_back(DownRule {ends[0], ends[1], y, y + h});
+		Pix *wide = pixDilateBrick(nullptr, piece, 3, 1);
+		if (wide) {
+			pixRasterop(ink, x, y, w, h, PIX_SUBTRACT, wide, 0, 0);
+		}
+		pixDestroy(&wide);
+		pixDestroy(&piece);
+	}
+	boxaDestroy(&boxes);
+	pixaDestroy(&pieces);
+	pixDestroy(&joined);
+	pixDestroy(&runs);
+	pixDestroy(&closed);
+	std::sort(rules.begin(), rules.end(), [](const DownRule &a, const DownRule &b) { return a.Middle() < b.Middle(); });
+	return rules;
+}
+
+// Whether a longer rule stands right beside this one.
+bool IsHalfOfDoubleRule(const std::vector<DownRule> &rules, const DownRule &rule, int narrow) {
+	return std::any_of(rules.begin(), rules.end(), [&](const DownRule &other) {
+		return std::fabs(other.Middle() - rule.Middle()) < narrow && other.bottom - other.top > rule.bottom - rule.top;
+	});
+}
+
+// Cuts the column into lines. Lines lean with the page and shift from cell to
+// cell, so each letter is joined to the one on its left. False when the lines
+// have paper between them.
+bool FindTightLines(Pix *ink, int dpi, TightColumn &column) {
+	static constexpr size_t FEWEST_LINES = 8;
+	static constexpr double TIGHT = 1.45; // from line to line, in heights of a letter; single spacing has 1.7
+	const auto &area = column.area;
+	BOX *box = boxCreate(area.left, area.top, area.right - area.left, area.bottom - area.top);
+	Pix *part = box ? pixClipRectangle(ink, box, nullptr) : nullptr;
+	boxDestroy(&box);
+	Boxa *boxes = part ? pixConnComp(part, &column.marks, 8) : nullptr;
+	pixDestroy(&part);
+	std::vector<PixelBox> marks;
+	std::vector<int> heights;
+	for (int i = 0; boxes && i < boxaGetCount(boxes); i++) {
+		l_int32 x = 0, y = 0, w = 0, h = 0;
+		boxaGetBoxGeometry(boxes, i, &x, &y, &w, &h);
+		marks.push_back(PixelBox {x, y, x + w, y + h});
+		const double middle = area.left + x + 0.5 * w, down = area.top + y + 0.5 * h;
+		if (middle < column.left_rule.At(down) || middle > column.right_rule.At(down)) {
+			marks.back() = PixelBox {0, 0, 0, 0}; // of the next column
+			continue;
+		}
+		if (h >= dpi / 25 && h <= dpi / 6 && 6 * w >= h) {
+			heights.push_back(h);
+		}
+	}
+	boxaDestroy(&boxes);
+	if (heights.size() < 2 * FEWEST_LINES) {
+		return false;
+	}
+	std::nth_element(heights.begin(), heights.begin() + heights.size() / 2, heights.end());
+	const int height = heights[heights.size() / 2];
+
+	std::vector<int> by_left(marks.size());
+	for (size_t i = 0; i < marks.size(); i++) {
+		by_left[i] = static_cast<int>(i);
+	}
+	std::sort(by_left.begin(), by_left.end(), [&](int a, int b) { return marks[a].left < marks[b].left; });
+	auto &lines = column.lines;
+	std::vector<PixelBox> last; // the letter each line ends with so far
+	for (const int i : by_left) {
+		const auto &mark = marks[i];
+		if (3 * mark.Height() < 2 * height || 2 * mark.Height() > 3 * height || 6 * (mark.right - mark.left) < height) {
+			continue;
+		}
+		int at = -1, most = 0;
+		for (size_t n = 0; n < lines.size(); n++) {
+			const int shared = std::min(mark.bottom, last[n].bottom) - std::max(mark.top, last[n].top);
+			if (10 * shared > 6 * std::min(mark.Height(), last[n].Height()) && shared > most &&
+			    mark.left - last[n].right < 2 * height) {
+				at = static_cast<int>(n);
+				most = shared;
+			}
+		}
+		if (at < 0) {
+			lines.push_back(CellLine {mark, {i}});
+			last.push_back(mark);
+			continue;
+		}
+		auto &line = lines[at];
+		line.box = PixelBox {line.box.left, std::min(line.box.top, mark.top), std::max(line.box.right, mark.right),
+		                     std::max(line.box.bottom, mark.bottom)};
+		line.marks.push_back(i);
+		last[at] = mark;
+	}
+	std::sort(lines.begin(), lines.end(), [](const CellLine &a, const CellLine &b) { return a.box.top < b.box.top; });
+	std::vector<int> steps;
+	for (size_t n = 1; n < lines.size(); n++) {
+		steps.push_back(lines[n].box.top - lines[n - 1].box.top);
+	}
+	if (lines.size() < FEWEST_LINES) {
+		return false;
+	}
+	std::nth_element(steps.begin(), steps.begin() + steps.size() / 2, steps.end());
+	if (steps[steps.size() / 2] > TIGHT * height || steps[steps.size() / 2] < 0.8 * height) {
+		return false;
+	}
+	// The commas, and the signs in front. A comma hangs below its line, and
+	// nothing small stands on top of one.
+	for (size_t i = 0; i < marks.size(); i++) {
+		const auto &mark = marks[i];
+		if (mark.Height() == 0 || 3 * mark.Height() >= 2 * height ||
+		    (mark.right - mark.left) * mark.Height() < height * height / 60) {
+			continue;
+		}
+		const int x = (mark.left + mark.right) / 2, y = (mark.top + mark.bottom) / 2;
+		for (auto &line : lines) {
+			if (x > line.box.left - 2 * height && x < line.box.right + height / 2 && y > line.box.top + height / 5 &&
+			    y < line.box.bottom + height / 4) {
+				line.marks.push_back(static_cast<int>(i));
+				break;
+			}
+		}
+	}
+	for (auto &line : lines) {
+		for (const int i : line.marks) {
+			line.box = PixelBox {std::min(line.box.left, marks[i].left), std::min(line.box.top, marks[i].top),
+			                     std::max(line.box.right, marks[i].right), std::max(line.box.bottom, marks[i].bottom)};
+		}
+	}
+	return true;
+}
+
+static constexpr int LINE_MARGIN = 10; // pixels of paper around it
+
+// The line alone on clean paper, twice as large and with soft edges, which
+// small bold type needs.
+Pix *PictureOfLine(Pix *page, const TightColumn &column, const CellLine &line, int soften) {
+	const int margin = LINE_MARGIN;
+	const int width = line.box.right - line.box.left + 2 * margin, height = line.box.Height() + 2 * margin;
+	Pix *mask = pixCreate(width, height, 1);
+	Pix *cell = pixCreate(width, height, 8);
+	if (!mask || !cell) {
+		pixDestroy(&mask);
+		pixDestroy(&cell);
+		return nullptr;
+	}
+	for (const int i : line.marks) {
+		l_int32 x = 0, y = 0, w = 0, h = 0;
+		pixaGetBoxGeometry(column.marks, i, &x, &y, &w, &h);
+		Pix *mark = pixaGetPix(column.marks, i, L_CLONE);
+		pixRasterop(mask, x - line.box.left + margin, y - line.box.top + margin, w, h, PIX_PAINT, mark, 0, 0);
+		pixDestroy(&mark);
+	}
+	Pix *wide = pixDilateBrick(nullptr, mask, 3, 3);
+	pixDestroy(&mask);
+	pixSetAllGray(cell, 255);
+	BOX *box =
+	    boxCreate(column.area.left + line.box.left - margin, column.area.top + line.box.top - margin, width, height);
+	Pix *part = box && wide ? pixClipRectangle(page, box, nullptr) : nullptr;
+	if (part && pixGetWidth(part) == width && pixGetHeight(part) == height) {
+		pixCombineMasked(cell, part, wide);
+	} else {
+		pixDestroy(&cell);
+	}
+	boxDestroy(&box);
+	pixDestroy(&part);
+	pixDestroy(&wide);
+	Pix *larger = cell ? pixScaleGrayLI(cell, 2.0f, 2.0f) : nullptr;
+	pixDestroy(&cell);
+	for (int pass = 0; larger && soften > 0 && pass < 2; pass++) {
+		if (Pix *soft = pixBlockconv(larger, soften, soften)) {
+			pixDestroy(&larger);
+			larger = soft;
+		}
+	}
+	if (larger) {
+		pixSetResolution(larger, 2 * pixGetXRes(page), 2 * pixGetYRes(page));
+	}
+	return larger;
+}
+
+// A letter that was read as a 4, and what its ink looks like.
+struct Four {
+	enum Shape { CLOSED, OPEN, PLUS, UNCLEAR };
+	size_t at; // in the text
+	Shape shape;
+};
+
+struct LineRead {
+	std::string text;
+	int confidence = -1;
+	std::vector<Four> fours;
+};
+
+// Whether the ink has what a 4 has: an eye, or a bar from edge to edge below
+// its middle.
+Four::Shape ShapeOfFour(Pix *mark) {
+	static constexpr double EYE = 0.013; // of the box; the nick under the flag of a 1 is smaller
+	static constexpr double BAR = 0.85;  // of the width
+	const int width = pixGetWidth(mark), height = pixGetHeight(mark);
+	Pix *framed = pixAddBorder(mark, 1, 0);
+	Pix *paper = framed ? pixInvert(nullptr, framed) : nullptr;
+	Pixa *spots = nullptr;
+	Boxa *boxes = paper ? pixConnComp(paper, &spots, 4) : nullptr;
+	int eye = 0;
+	for (int i = 0; boxes && spots && i < boxaGetCount(boxes); i++) {
+		l_int32 x = 0, pixels = 0;
+		boxaGetBoxGeometry(boxes, i, &x, nullptr, nullptr, nullptr);
+		if (x > 0) { // the paper around the letter starts at 0
+			Pix *spot = pixaGetPix(spots, i, L_CLONE);
+			pixCountPixels(spot, &pixels, nullptr);
+			pixDestroy(&spot);
+			eye = std::max(eye, static_cast<int>(pixels));
+		}
+	}
+	boxaDestroy(&boxes);
+	pixaDestroy(&spots);
+	pixDestroy(&paper);
+	pixDestroy(&framed);
+	if (eye >= EYE * width * height) {
+		return Four::CLOSED;
+	}
+	// The longest row of ink at the middle, and where the bar of a 4 is.
+	int middle = 0, lower = 0;
+	for (int y = 4 * height / 10; y < 76 * height / 100; y++) {
+		int dark = 0;
+		for (int x = 0; x < width; x++) {
+			l_uint32 dot = 0;
+			pixGetPixel(mark, x, y, &dot);
+			dark += static_cast<int>(dot);
+		}
+		auto &longest = 10 * y < 6 * height ? middle : lower;
+		longest = std::max(longest, dark);
+	}
+	if (20 * width > 17 * height && 5 * width < 7 * height) {
+		return middle > BAR * width ? Four::PLUS : Four::UNCLEAR;
+	}
+	// Two letters in one piece tell nothing.
+	return lower >= BAR * width || width >= height ? Four::UNCLEAR : Four::OPEN;
+}
+
+// Alone in its line, the point of .048 is read as a minus, a quote or not at all. In a number the ink
+// tells: a minus is flat, and a point is not.
+void CorrectPoints(std::string &text, const TightColumn &column, const CellLine &line) {
+	const auto is_digit = [](char c) {
+		return std::isdigit(static_cast<unsigned char>(c)) || c == 'O';
+	};
+	const auto first = std::find_if(text.begin(), text.end(), is_digit);
+	if (first == text.end() ||
+	    std::any_of(text.begin(), text.end(), [](unsigned char c) { return std::isalpha(c) && c != 'O'; })) {
+		return;
+	}
+	int first_digit = line.box.right;
+	size_t dots = 0, bars = 0;
+	std::vector<std::pair<int, bool>> specks; // where it begins, and whether it is flat
+	for (const int i : line.marks) {
+		l_int32 x = 0, width = 0, height = 0;
+		pixaGetBoxGeometry(column.marks, i, &x, nullptr, &width, &height);
+		if (2 * height >= line.box.Height()) {
+			first_digit = std::min(first_digit, x);
+		} else {
+			const bool is_flat = 3 * height < line.box.Height() && 5 * width >= 8 * height;
+			specks.emplace_back(x, is_flat);
+			(is_flat ? bars : dots)++;
+		}
+	}
+	bool has_point = false, has_minus = false;
+	for (auto &mark : specks) {
+		if (mark.first < first_digit) {
+			(mark.second ? has_minus : has_point) = true;
+		}
+	}
+	const std::string digits(first, text.end());
+	if (has_point && digits.find_first_of(".,") == std::string::npos) {
+		text = (has_minus ? "-." : ".") + digits;
+		return;
+	}
+	// The same inside a number: 5-050.
+	const size_t dash = text.find('-', static_cast<size_t>(first - text.begin()));
+	if (dash != std::string::npos && dots > 0 && bars == 0 && dash + 1 < text.size() && is_digit(text[dash + 1]) &&
+	    digits.find_first_of(".,") == std::string::npos) {
+		text[dash] = '.';
+	}
+}
+
+LineRead ReadCellLine(tesseract::TessBaseAPI &api, Pix *page, const TightColumn &column, const CellLine &line,
+                      int soften) {
+	LineRead read;
+	Pix *cell = PictureOfLine(page, column, line, soften);
+	if (!cell) {
+		return read;
+	}
+	api.SetImage(cell);
+	tesseract::ResultIterator *letters = Recognize(api) ? api.GetIterator() : nullptr;
+	if (letters) {
+		do {
+			char *text = letters->Empty(tesseract::RIL_SYMBOL) ? nullptr : letters->GetUTF8Text(tesseract::RIL_SYMBOL);
+			if (!text) {
+				continue;
+			}
+			if (!read.text.empty() && letters->IsAtBeginningOf(tesseract::RIL_WORD)) {
+				read.text += ' ';
+			}
+			if (std::string(text) == "4") {
+				int left = 0, top = 0, right = 0, bottom = 0;
+				letters->BoundingBox(tesseract::RIL_SYMBOL, &left, &top, &right, &bottom);
+				const int x = (left + right) / 4 - LINE_MARGIN + line.box.left;
+				int nearest = -1, best = 1 << 30;
+				for (const int i : line.marks) {
+					l_int32 mark_x = 0, mark_w = 0, mark_h = 0;
+					pixaGetBoxGeometry(column.marks, i, &mark_x, nullptr, &mark_w, &mark_h);
+					const int away = std::abs(mark_x + mark_w / 2 - x);
+					if (2 * mark_h > line.box.Height() && away < best) {
+						best = away;
+						nearest = i;
+					}
+				}
+				if (nearest >= 0) {
+					Pix *mark = pixaGetPix(column.marks, nearest, L_CLONE);
+					read.fours.push_back({read.text.size(), ShapeOfFour(mark)});
+					pixDestroy(&mark);
+				}
+			}
+			read.text += text;
+			delete[] text;
+		} while (letters->Next(tesseract::RIL_SYMBOL));
+		read.confidence = HasGlyphs(read.text) ? api.MeanTextConf() : -1;
+		CorrectPoints(read.text, column, line);
+		delete letters;
+	}
+	pixDestroy(&cell);
+	return read;
+}
+
+// A number has no letter O in it, and no space beside its comma or after its sign.
+void CorrectNumber(std::string &text) {
+	size_t digits = 0;
+	for (const unsigned char c : text) {
+		digits += std::isdigit(c) ? 1 : 0;
+		if (std::isalpha(c) && c != 'O' && c != 'o') {
+			return;
+		}
+	}
+	if (digits == 0) {
+		return;
+	}
+	// What is left of a rule beside the number.
+	while (text[0] == '|' || text[0] == ' ') {
+		text.erase(0, 1);
+	}
+	std::replace(text.begin(), text.end(), 'O', '0');
+	std::replace(text.begin(), text.end(), 'o', '0');
+	// A plus read in pieces: +-, -+-, 4+.
+	const size_t sign = text.find_first_not_of("+-4");
+	const size_t plus = text.find('+');
+	if (sign != std::string::npos && plus != std::string::npos && plus < sign) {
+		text = "+" + text.substr(std::min(sign, text.find_last_of("+-") + 1));
+	}
+	for (size_t i = text.size() - 1; i-- > 1;) {
+		const std::string before = ",.+-", after = ",.";
+		if (text[i] == ' ' &&
+		    (before.find(text[i - 1]) != std::string::npos || after.find(text[i + 1]) != std::string::npos)) {
+			text.erase(i, 1);
+		}
+	}
+}
+
+// In small bold type a 1 with a long flag, and a plus, are read as a 4. Where
+// the 4 of the page has an eye, one without it is none.
+void CorrectFours(std::vector<std::pair<Word, std::vector<Four>>> &cells) {
+	size_t others = 0, closed = 0;
+	for (auto &cell : cells) {
+		for (auto &four : cell.second) {
+			(four.shape == Four::CLOSED ? closed : others)++;
+		}
+	}
+	if (closed < 5 || 5 * closed < others) {
+		return;
+	}
+	for (auto &cell : cells) {
+		auto &text = cell.first.text;
+		for (size_t i = cell.second.size(); i-- > 0;) {
+			const auto &four = cell.second[i];
+			if (four.shape == Four::PLUS && four.at > 0 && text[four.at - 1] == '+') {
+				text.erase(four.at, 1); // the plus was read twice
+				continue;
+			}
+			const bool is_sign = four.shape == Four::PLUS && four.at == 0 && text.size() > 1;
+			if (!is_sign && four.shape != Four::OPEN) {
+				continue;
+			}
+			text[four.at] = is_sign ? '+' : '1';
+			if (is_sign && (text[1] == '-' || text[1] == '+')) {
+				text.erase(1, 1); // the other half of the plus
+			}
+		}
+	}
+}
+
+// Lines this close cannot be told apart once the table leans or was pasted together from parts, so
+// that one half stands a little higher. Follows each row from a column to the next, and gives the
+// upright boxes of a row one height.
+class RowLevels {
+public:
+	void Add(std::vector<Word *> &column) {
+		const double shift = MeanShift();
+		columns++;
+		for (Word *word : column) {
+			auto &box = word->upright;
+			Row *row = nullptr;
+			double most = 0.5 * (box.y1 - box.y0);
+			for (auto &other : rows) {
+				const double shared = std::min(box.y1, other.y1) - std::max(box.y0, other.y0);
+				if (shared > most) {
+					most = shared;
+					row = &other;
+				}
+			}
+			if (!row) {
+				rows.push_back(Row {box.y0, box.y1, box.y0 - shift, box.y1 - shift});
+				row = &rows.back();
+			}
+			row->cells++;
+			row->y0 = box.y0;
+			row->y1 = box.y1;
+			box.y0 = row->level_y0;
+			box.y1 = row->level_y1;
+		}
+	}
+
+	// The top of the first row that most columns have: the names of the columns are above it.
+	double Top() const {
+		double top = 0;
+		for (auto &row : rows) {
+			if (2 * row.cells >= columns) {
+				top = std::max(top, row.level_y1);
+			}
+		}
+		return top;
+	}
+
+	// The names of the rows, in front of the first column that was read again.
+	void AddLabel(Word &word) const {
+		auto &box = word.upright;
+		const Row *row = nullptr;
+		double most = 0.5 * (box.y1 - box.y0);
+		for (auto &other : rows) {
+			const double height = other.level_y1 - other.level_y0;
+			const double shared = std::min(box.y1, other.level_y1) - std::max(box.y0, other.level_y0);
+			if (shared > most && box.y1 - box.y0 < 2 * height) {
+				most = shared;
+				row = &other;
+			}
+		}
+		if (row) {
+			box.y0 = row->level_y0;
+			box.y1 = row->level_y1;
+		}
+	}
+
+private:
+	struct Row {
+		double y0, y1; // where the last column has it
+		double level_y0, level_y1;
+		size_t cells = 0;
+	};
+	std::vector<Row> rows;
+	size_t columns = 0;
+
+	double MeanShift() const {
+		double sum = 0;
+		for (auto &row : rows) {
+			sum += row.y0 - row.level_y0;
+		}
+		return rows.empty() ? 0 : sum / static_cast<double>(rows.size());
+	}
+};
+
+using CellLines = std::vector<std::pair<Word, std::vector<Four>>>;
+
+struct ReadColumn {
+	CellLines lines;
+	Box area; // upright, from rule to rule
+
+	bool Holds(const Word &word) const {
+		const double x = 0.5 * (word.upright.x0 + word.upright.x1), y = 0.5 * (word.upright.y0 + word.upright.y1);
+		return x > area.x0 && x < area.x1 && y > area.y0 && y < area.y1;
+	}
+};
+
+// Whether most lines of a column are numbers of two digits or more. The axis of a graph, a logo or
+// a formula between two lines of a drawing can look like a tight column too.
+bool HoldsNumbers(const CellLines &lines) {
+	size_t numbers = 0;
+	for (auto &line : lines) {
+		size_t digits = 0, letters = 0;
+		for (const unsigned char c : line.first.text) {
+			digits += std::isdigit(c) ? 1 : 0;
+			letters += std::isalpha(c) ? 1 : 0;
+		}
+		numbers += digits >= 2 && letters == 0;
+	}
+	return 10 * numbers >= 7 * lines.size() && numbers > 0;
+}
+
+// Reads the columns of numbers of one drawn table whose lines stand too close for the page reader
+// again, each line alone. Adds the place of the table, if it is one, to `tables`. False when no such
+// column is left to look at. The API has lost the page after that.
+bool RereadTightTable(tesseract::TessBaseAPI &api, Pix *page, Pix *ink, const std::vector<DownRule> &rules,
+                      std::vector<bool> &is_done, const ReadFrame &frame, int page_dpi, WordsResult &out,
+                      std::vector<Box> &tables) {
+	const double points = 72.0 / (page_dpi > 0 ? page_dpi : 300);
+	const int dpi = static_cast<int>((page_dpi > 0 ? page_dpi : 300) * frame.scale);
+	// Another table on the page, above or below the one at hand, gets a turn of its own.
+	const auto are_beside = [](const DownRule &a, const DownRule &b) {
+		return std::min(a.bottom, b.bottom) - std::max(a.top, b.top) > std::min(a.bottom - a.top, b.bottom - b.top) / 2;
+	};
+	std::vector<ReadColumn> columns;
+	std::vector<size_t> around; // the rules in front of those columns
+	const int narrow = dpi / 8; // two rules closer than this are one double rule
+	for (size_t i = 0; i < rules.size(); i++) {
+		if (is_done[i] || (!around.empty() && !are_beside(rules[i], rules[around.front()]))) {
+			continue;
+		}
+		is_done[i] = true;
+		size_t next = i + 1;
+		while (next < rules.size() &&
+		       (rules[next].Middle() - rules[i].Middle() < narrow ||
+		        std::min(rules[i].bottom, rules[next].bottom) - std::max(rules[i].top, rules[next].top) < dpi)) {
+			next++;
+		}
+		if (IsHalfOfDoubleRule(rules, rules[i], narrow) || next == rules.size() ||
+		    rules[next].Middle() - rules[i].Middle() > 3 * dpi) {
+			continue;
+		}
+		TightColumn column;
+		column.left_rule = rules[i];
+		column.right_rule = rules[next];
+		column.area = PixelBox {static_cast<int>(std::min(rules[i].x_top, rules[i].x_bottom)),
+		                        std::max(rules[i].top, rules[next].top),
+		                        static_cast<int>(std::max(rules[next].x_top, rules[next].x_bottom)) + 1,
+		                        std::min(rules[i].bottom, rules[next].bottom)};
+		if (FindTightLines(ink, dpi, column)) {
+			ReadColumn read;
+			double sum = 0;
+			for (auto &line : column.lines) {
+				static constexpr int SURE = 90;
+				LineRead best;
+				for (const int soften : {1, 2, 3}) {
+					auto next_read = ReadCellLine(api, page, column, line, soften);
+					if (next_read.confidence > best.confidence) {
+						best = std::move(next_read);
+					}
+					if (best.confidence >= SURE) {
+						break;
+					}
+				}
+				if (best.confidence < 0) {
+					continue;
+				}
+				sum += best.confidence;
+				const PixelBox box {column.area.left + line.box.left, column.area.top + line.box.top,
+				                    column.area.left + line.box.right, column.area.top + line.box.bottom};
+				read.lines.emplace_back(
+				    WordOnPage(frame, points, std::move(best.text), static_cast<float>(best.confidence), box),
+				    std::move(best.fours));
+			}
+			double before = 0, count = 0;
+			read.area = WordOnPage(frame, points, "", 0,
+			                       PixelBox {column.area.left, column.area.top + column.lines.front().box.top,
+			                                 column.area.right, column.area.top + column.lines.back().box.bottom})
+			                .upright;
+			for (auto &word : out.words) {
+				if (read.Holds(word)) {
+					before += word.confidence;
+					count++;
+				}
+			}
+			if (HoldsNumbers(read.lines) && sum * count >= before * static_cast<double>(read.lines.size())) {
+				around.push_back(i);
+				columns.push_back(std::move(read));
+			}
+		}
+		pixaDestroy(&column.marks);
+	}
+	if (around.empty()) {
+		return false;
+	}
+	if (columns.size() < 2) {
+		return true; // no table, but another one may follow
+	}
+	CellLines cells;
+	RowLevels levels;
+	for (auto &column : columns) {
+		out.words.erase(
+		    std::remove_if(out.words.begin(), out.words.end(), [&](const Word &word) { return column.Holds(word); }),
+		    out.words.end());
+		std::vector<Word *> lines;
+		for (auto &line : column.lines) {
+			lines.push_back(&line.first);
+		}
+		levels.Add(lines);
+		std::move(column.lines.begin(), column.lines.end(), std::back_inserter(cells));
+	}
+	// The rules of this table, and its upright box.
+	const DownRule first = rules[around.front()];
+	Box table {cells.front().first.upright};
+	for (auto &cell : cells) {
+		const auto &box = cell.first.upright;
+		table = Box {std::min(table.x0, box.x0), std::min(table.y0, box.y0), std::max(table.x1, box.x1),
+		             std::max(table.y1, box.y1)};
+	}
+	for (auto &rule : rules) {
+		if (!IsHalfOfDoubleRule(rules, rule, narrow) && are_beside(rule, first)) {
+			const int x = static_cast<int>(std::lround(rule.Middle()));
+			const auto box = WordOnPage(frame, points, "", 0, PixelBox {x, rule.top, x, rule.bottom}).upright;
+			out.rules.push_back({box.x0, box.y0, box.x0, box.y1});
+			table.x0 = std::min(table.x0, box.x0);
+			table.x1 = std::max(table.x1, box.x0);
+		}
+	}
+	// Its edges, which tie the columns of names to those of numbers: a rule across that leans is not found.
+	for (const double edge : {levels.Top() + 1, table.y0 - 1}) {
+		out.rules.push_back({table.x0, edge, table.x1, edge});
+	}
+	// What the page reader made of the rules themselves.
+	const auto is_mark = [&](const Word &word) {
+		const double x = 0.5 * (word.upright.x0 + word.upright.x1), y = 0.5 * (word.upright.y0 + word.upright.y1);
+		return word.text.find_first_not_of("|[]{}()!") == std::string::npos && x > table.x0 - 2 && x < table.x1 + 2 &&
+		       y > table.y0 - 2 && y < table.y1 + 2;
+	};
+	out.words.erase(std::remove_if(out.words.begin(), out.words.end(), is_mark), out.words.end());
+	for (auto &word : out.words) {
+		if (word.upright.x1 < cells.front().first.upright.x1) {
+			levels.AddLabel(word);
+		}
+	}
+	CorrectFours(cells);
+	for (auto &cell : cells) {
+		CorrectNumber(cell.first.text);
+		out.words.push_back(std::move(cell.first));
+	}
+	tables.push_back(Box {table.x0, table.y0, table.x1, levels.Top()});
+	return true;
+}
+
+// The same for all such tables on the page. Returns where they are.
+std::vector<Box> RereadTightTables(tesseract::TessBaseAPI &api, Pix *page, const ReadFrame &frame, int page_dpi,
+                                   WordsResult &out) {
+	std::vector<Box> tables;
+	Pix *ink = pixThresholdToBinary(page, 150);
+	if (!ink) {
+		return tables;
+	}
+	const auto rules = TakeOutDownRules(ink, static_cast<int>((page_dpi > 0 ? page_dpi : 300) * frame.scale));
+	std::vector<bool> is_done(rules.size(), false);
+	const auto mode = api.GetPageSegMode();
+	api.SetPageSegMode(tesseract::PSM_SINGLE_LINE);
+	while (RereadTightTable(api, page, ink, rules, is_done, frame, page_dpi, out, tables)) {
+	}
+	api.SetPageSegMode(mode);
+	pixDestroy(&ink);
+	return tables;
+}
+
 static constexpr int RECOVER_CONFIDENCE = 70;
 
 // The words on the image the API holds, with their boxes on the page of `frame`. Given that
@@ -1849,22 +2591,7 @@ bool ReadWordsFromApi(tesseract::TessBaseAPI &api, ReadFrame &frame, int page_dp
 		if (!HasGlyphs(text)) {
 			return;
 		}
-		// Boxes read on a straightened or turned image go back to the page as
-		// rendered, so a word box still marks the same spot on the page
-		// (citations, redaction) whichever way the scan was fed.
-		const Box page = frame.OnPage(box.left, box.top, box.right, box.bottom);
-		const Box upright = frame.Upright(box.left, box.top, box.right, box.bottom);
-		Word word;
-		word.text = std::move(text);
-		// Convert tesseract top-left pixel coords → PDF points, origin bottom-left.
-		word.x0 = page.x0 * points;
-		word.x1 = page.x1 * points;
-		word.y0 = (frame.height - page.y1) * points;
-		word.y1 = (frame.height - page.y0) * points;
-		word.upright = Box {upright.x0 * points, (frame.height - upright.y1) * points, upright.x1 * points,
-		                    (frame.height - upright.y0) * points};
-		word.confidence = confidence;
-		out.words.push_back(std::move(word));
+		out.words.push_back(WordOnPage(frame, points, std::move(text), confidence, box));
 	};
 	do {
 		char *text = words->Empty(tesseract::RIL_WORD) ? nullptr : words->GetUTF8Text(tesseract::RIL_WORD);
@@ -1903,13 +2630,21 @@ bool ReadWordsFromApi(tesseract::TessBaseAPI &api, ReadFrame &frame, int page_dp
 }
 
 // The lines drawn on the image that Tesseract read, where its words have their upright boxes.
-void AddRules(Pix *processed, const ReadFrame &frame, int page_dpi, WordsResult &read) {
+void AddRules(Pix *processed, const ReadFrame &frame, int page_dpi, const std::vector<Box> &known, WordsResult &read) {
 	const double points = 72.0 / (page_dpi > 0 ? page_dpi : 300);
 	for (const Box &rule : FindRules(processed, static_cast<int>((page_dpi > 0 ? page_dpi : 300) * frame.scale))) {
 		const Box box = frame.Upright(static_cast<int>(rule.x0), static_cast<int>(rule.y0), static_cast<int>(rule.x1),
 		                              static_cast<int>(rule.y1));
-		read.rules.push_back(
-		    {box.x0 * points, (frame.height - box.y1) * points, box.x1 * points, (frame.height - box.y0) * points});
+		const Box line {box.x0 * points, (frame.height - box.y1) * points, box.x1 * points,
+		                (frame.height - box.y0) * points};
+		// In a table that was read again its rules are known already.
+		const double middle = 0.5 * (line.y0 + line.y1);
+		if (std::any_of(known.begin(), known.end(), [&](const Box &table) {
+			    return line.x0 > table.x0 - 2 && line.x1 < table.x1 + 2 && middle > table.y0 && middle < table.y1;
+		    })) {
+			continue;
+		}
+		read.rules.push_back(line);
 	}
 }
 
@@ -1962,7 +2697,11 @@ WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int he
 		}
 	}
 	if (processed && !out.words.empty()) {
-		AddRules(processed, frame, opt.dpi, out);
+		std::vector<Box> tables;
+		if (recover && is_read && frame.lean == 0) {
+			tables = RereadTightTables(api, processed, frame, opt.dpi, out);
+		}
+		AddRules(processed, frame, opt.dpi, tables, out);
 	}
 	api.Clear();
 	DestroyPixPair(processed, base);
