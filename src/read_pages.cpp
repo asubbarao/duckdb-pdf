@@ -126,7 +126,7 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 			// discard readable embedded text. Image-only pages still get the
 			// loud missing-model error under force_ocr.
 			const bool best_effort = !bind.opt.force_ocr || has_text_layer;
-			auto ocr = OcrPageResult(page.get(), bind.opt, best_effort, &ocr_dpi_used);
+			auto ocr = OcrPageResult(page, bind.opt, best_effort, &ocr_dpi_used);
 			has_ocr_dpi_used = true;
 			if (compare_layer) {
 				layer_agreement = LayerAgreement(text, ocr.text);

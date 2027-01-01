@@ -99,6 +99,7 @@ public:
 		if (drawing.strings.empty()) {
 			return;
 		}
+		drawing.has_visible_text |= (state->getRender() & 3) != 3;
 		DrawnGlyph glyph;
 		glyph.bytes = bytes;
 		glyph.has_character = length > 0 && characters[0] >= 0x20;
@@ -135,25 +136,25 @@ public:
 	void eoFill(GfxState *state) override {
 		AddPath(*state);
 	}
-	void drawImageMask(GfxState *state, Object *, Stream *, int, int, bool, bool, bool) override {
-		AddImage(*state);
+	void drawImageMask(GfxState *state, Object *, Stream *, int width, int height, bool, bool, bool) override {
+		AddImage(*state, width, height);
 	}
-	SoftMaskResult setSoftMaskFromImageMask(GfxState *state, Object *, Stream *, int, int, bool, bool,
+	SoftMaskResult setSoftMaskFromImageMask(GfxState *state, Object *, Stream *, int width, int height, bool, bool,
 	                                        SoftMaskMatrix) override {
-		AddImage(*state);
+		AddImage(*state, width, height);
 		return SoftMaskResult();
 	}
-	void drawImage(GfxState *state, Object *, Stream *, int, int, GfxImageColorMap *, bool, const int *,
+	void drawImage(GfxState *state, Object *, Stream *, int width, int height, GfxImageColorMap *, bool, const int *,
 	               bool) override {
-		AddImage(*state);
+		AddImage(*state, width, height);
 	}
-	void drawMaskedImage(GfxState *state, Object *, Stream *, int, int, GfxImageColorMap *, bool, Stream *, int, int,
-	                     bool, bool) override {
-		AddImage(*state);
+	void drawMaskedImage(GfxState *state, Object *, Stream *, int width, int height, GfxImageColorMap *, bool, Stream *,
+	                     int, int, bool, bool) override {
+		AddImage(*state, width, height);
 	}
-	void drawSoftMaskedImage(GfxState *state, Object *, Stream *, int, int, GfxImageColorMap *, bool, Stream *, int,
-	                         int, GfxImageColorMap *, bool) override {
-		AddImage(*state);
+	void drawSoftMaskedImage(GfxState *state, Object *, Stream *, int width, int height, GfxImageColorMap *, bool,
+	                         Stream *, int, int, GfxImageColorMap *, bool) override {
+		AddImage(*state, width, height);
 	}
 
 	PageDrawing drawing;
@@ -183,8 +184,12 @@ private:
 		}
 		return area;
 	}
-	void AddImage(const GfxState &state) {
-		drawing.shapes.push_back({AreaOf(state, {{0, 0}, {0, 1}, {1, 0}, {1, 1}}), false});
+	// A picture fills the unit square of its own space, which the matrix lays on the page.
+	void AddImage(const GfxState &state, int width, int height) {
+		const auto &m = state.getCTM();
+		const double wide = std::hypot(m[0], m[1]), high = std::hypot(m[2], m[3]);
+		const double density = wide > 0 && high > 0 ? std::max(width / wide, height / high) : 0.0;
+		drawing.shapes.push_back({AreaOf(state, {{0, 0}, {0, 1}, {1, 0}, {1, 1}}), false, 72.0 * density});
 	}
 	void AddPath(const GfxState &state) {
 		const GfxPath *path = state.getPath();
@@ -224,6 +229,20 @@ bool ShowsMoreThanText(PDFDoc &doc, int page) {
 		       return std::any_of(string.glyphs.begin(), string.glyphs.end(),
 		                          [](const DrawnGlyph &glyph) { return !glyph.has_character; });
 	       });
+}
+
+double ScanDotsPerInch(PDFDoc &doc, int page) {
+	DrawingOutput output;
+	doc.displayPageSlice(&output, page + 1, 72, 72, /*rotate=*/0, /*useMediaBox=*/false, /*crop=*/true,
+	                     /*printing=*/false, -1, -1, -1, -1);
+	double dots_per_inch = 0.0;
+	for (const auto &shape : output.drawing.shapes) {
+		if (!shape.is_simple && shape.dots_per_inch <= 0) {
+			return 0.0; // a drawing has no dots
+		}
+		dots_per_inch = std::max(dots_per_inch, shape.dots_per_inch);
+	}
+	return output.drawing.has_visible_text ? 0.0 : dots_per_inch;
 }
 
 std::vector<PageDrawing> ReadPageDrawings(const std::string &pdf_bytes, const std::string &password,

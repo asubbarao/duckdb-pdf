@@ -52,10 +52,16 @@ size_t ReadableGlyphCount(const string &s);
 bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<pdf_page::Word> &boxes,
                       pdf_ocr::WordsResult &ocr);
 
+// The resolution to read the page at when the options name none: 300, and less for a large scan
+// that has less itself, such as a photo that was made a page of 66 inches.
+int32_t OcrDpi(const PdfPage &page, const PdfOptions &po);
+
 template <class Result, class Recognize>
-std::pair<Result, int32_t> OcrAtCandidateDpis(const PdfOptions &po, Recognize recognize) {
-	if (!po.ocr_dpi_was_list)
-		return {recognize(po.ocr_dpi), po.ocr_dpi};
+std::pair<Result, int32_t> OcrAtCandidateDpis(const PdfPage &page, const PdfOptions &po, Recognize recognize) {
+	if (!po.ocr_dpi_was_list) {
+		const int32_t dpi = OcrDpi(page, po);
+		return {recognize(dpi), dpi};
+	}
 
 	Result best;
 	int best_confidence = -1;
@@ -71,7 +77,7 @@ std::pair<Result, int32_t> OcrAtCandidateDpis(const PdfOptions &po, Recognize re
 	return {std::move(best), best_dpi};
 }
 
-pdf_ocr::TextResult OcrPageResult(poppler::page *page, const PdfOptions &po, bool best_effort,
+pdf_ocr::TextResult OcrPageResult(const PdfPage &page, const PdfOptions &po, bool best_effort,
                                   int32_t *dpi_used = nullptr);
 
 vector<string> AlphanumericTokens(const string &text);
@@ -84,7 +90,7 @@ std::vector<pdf_page::Rule> RulesOnScan(const pdf_ocr::WordsResult &read);
 // Word-level OCR with the same preprocessing + confidence-retry semantics as
 // OcrPage. On retry the higher-confidence pass wins, so the returned words carry
 // the confidences of whichever attempt was kept.
-pdf_ocr::WordsResult OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort,
+pdf_ocr::WordsResult OcrPageWords(const PdfPage &page, const PdfOptions &po, bool best_effort,
                                   int32_t *dpi_used = nullptr);
 
 } // namespace pdf

@@ -904,6 +904,11 @@ bool PageReader::ShowsMoreThanText(int page_index) {
 	return !doc.isOk() || pdf_page::ShowsMoreThanText(doc, page_index);
 }
 
+double PageReader::ScanDotsPerInch(int page_index) {
+	auto &doc = Open().doc;
+	return doc.isOk() ? pdf_page::ScanDotsPerInch(doc, page_index) : 0.0;
+}
+
 // Poppler asks this while it works through a page. An exception must not pass through it.
 static bool IsInterrupted(void *) {
 	try {

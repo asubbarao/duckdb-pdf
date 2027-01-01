@@ -561,7 +561,7 @@ A model that is not installed is an error that names the package to install.
 | Option | Default | Meaning |
 |---|---|---|
 | `ocr_language` | `'eng'` | Model, or several joined with `+`. |
-| `ocr_dpi` | 300 | Resolution for reading a page, 1 to 2400. A list of up to five tries each and keeps the best. |
+| `ocr_dpi` | 300 | Resolution for reading a page, 1 to 2400. A list of up to five tries each and keeps the best. Without it, a scan of more than 17 inches is read at its own resolution when that is lower. |
 | `ocr_retry` | true | Read a page again at twice the resolution when the confidence is under 55. |
 | `ocr_psm`, `ocr_oem` | 3, 3 | Tesseract's page segmentation mode and engine mode. |
 | `ocr_preprocess` | true | Turn the page upright, straighten it, even out its light and enlarge small print first. |

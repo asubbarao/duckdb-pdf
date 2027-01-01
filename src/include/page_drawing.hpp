@@ -40,12 +40,14 @@ struct DrawnString {
 // Anything painted that is not text.
 struct DrawnShape {
 	Area area;
-	bool is_simple = false; // one line or box, which can hold no writing
+	bool is_simple = false;     // one line or box, which can hold no writing
+	double dots_per_inch = 0.0; // of a picture
 };
 
 struct PageDrawing {
 	std::vector<DrawnString> strings;
 	std::vector<DrawnShape> shapes;
+	bool has_visible_text = false;
 };
 
 // Reads the given pages (from 0), without their annotations. It borrows `pdf_bytes` for
@@ -56,6 +58,10 @@ std::vector<PageDrawing> ReadPageDrawings(const std::string &pdf_bytes, const st
 // Whether the page shows anything besides text that can be read from it: a picture, a
 // drawing, or letters whose font does not name them. Annotations count.
 bool ShowsMoreThanText(PDFDoc &doc, int page);
+
+// The dots per inch of the pictures of a scan: a page of pictures and nothing else that can
+// be seen, apart from lines and boxes. 0 for other pages.
+double ScanDotsPerInch(PDFDoc &doc, int page);
 
 } // namespace pdf_page
 } // namespace duckdb

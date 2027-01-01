@@ -46,6 +46,22 @@ poppler::image RenderPageForOcr(poppler::page *page, int dpi) {
 	return renderer.render_page(page, dpi, dpi);
 }
 
+int32_t OcrDpi(const PdfPage &page, const PdfOptions &po) {
+	// The longer side of an 11 by 17 inch page at 300 dpi. A page up to that size is always read at it.
+	constexpr double ENOUGH_PIXELS = 5100;
+	PopplerDocGuard poppler_guard;
+	const auto rect = page->page_rect();
+	const double inches = std::max(rect.width(), rect.height()) / 72.0;
+	if (po.ocr_dpi_was_given || inches * po.ocr_dpi <= ENOUGH_PIXELS) {
+		return po.ocr_dpi;
+	}
+	const double scan_dpi = page.ScanDotsPerInch();
+	if (scan_dpi <= 0) {
+		return po.ocr_dpi;
+	}
+	return std::min(po.ocr_dpi, static_cast<int32_t>(std::ceil(std::max(scan_dpi, ENOUGH_PIXELS / inches))));
+}
+
 // A scanned page stamped with a page number or Bates label ("Page 50 of 209")
 // carries a text layer that holds only the stamp. Asking "does the page have
 // any glyphs?" then answers yes, and auto_ocr skips the scan underneath: on a
@@ -345,7 +361,7 @@ bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<pd
 		// (loud missing-model error under explicit ocr:=true).
 		boxes = MergeSpacelessBoxes(page.Words());
 		const bool has_native = !boxes.empty();
-		ocr = OcrPageWords(page.get(), opt, /*best_effort=*/has_native);
+		ocr = OcrPageWords(page, opt, /*best_effort=*/has_native);
 		if (!ocr.words.empty()) {
 			boxes.clear();
 			return true;
@@ -356,7 +372,7 @@ bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<pd
 	if (!opt.auto_ocr || !AutoOcrWantsPage(page, boxes)) {
 		return false;
 	}
-	ocr = OcrPageWords(page.get(), opt, /*best_effort=*/true);
+	ocr = OcrPageWords(page, opt, /*best_effort=*/true);
 	// Over a stamp, OCR wins only when it read more than the stamp itself.
 	if (ocr.words.size() <= ReadableWordCount(boxes)) {
 		ocr.words.clear();
@@ -498,7 +514,7 @@ static string TextWithDrawnRows(const std::vector<LayoutWord> &words, const std:
 // rules into columns: every description of an invoice first, and the amounts at the end.
 // Vision's does the same, but it tells columns of text apart better than their boxes do. So it
 // stays, unless its lines are the cells of rows.
-static pdf_ocr::TextResult OcrPageLaidOut(poppler::page *page, const PdfOptions &po, bool best_effort,
+static pdf_ocr::TextResult OcrPageLaidOut(const PdfPage &page, const PdfOptions &po, bool best_effort,
                                           int32_t *dpi_used) {
 	const auto read = OcrPageWords(page, po, best_effort, dpi_used);
 	std::vector<LayoutWord> words;
@@ -541,7 +557,7 @@ static pdf_ocr::TextResult OcrPageLaidOut(poppler::page *page, const PdfOptions 
 	return out;
 }
 
-pdf_ocr::TextResult OcrPageResult(poppler::page *page, const PdfOptions &po, bool best_effort, int32_t *dpi_used) {
+pdf_ocr::TextResult OcrPageResult(const PdfPage &page, const PdfOptions &po, bool best_effort, int32_t *dpi_used) {
 	auto opt = MakeOcrOptions(po, best_effort);
 	// Chinese and Japanese have no spaces to tell the columns of a page from its text by. The
 	// second pair of names is Vision's.
@@ -552,10 +568,10 @@ pdf_ocr::TextResult OcrPageResult(poppler::page *page, const PdfOptions &po, boo
 	if (opt.backend != pdf_ocr::Backend::External && LayoutIsAuto(po.layout) && has_spaces) {
 		return OcrPageLaidOut(page, po, best_effort, dpi_used);
 	}
-	auto [first, dpi] = OcrAtCandidateDpis<pdf_ocr::TextResult>(po, [&](int32_t candidate_dpi) {
+	auto [first, dpi] = OcrAtCandidateDpis<pdf_ocr::TextResult>(page, po, [&](int32_t candidate_dpi) {
 		auto dpi_opt = opt;
 		dpi_opt.dpi = candidate_dpi;
-		return OcrBitmapText(RenderPageForOcr(page, candidate_dpi), dpi_opt);
+		return OcrBitmapText(RenderPageForOcr(page.get(), candidate_dpi), dpi_opt);
 	});
 	if (dpi_used)
 		*dpi_used = dpi;
@@ -564,7 +580,7 @@ pdf_ocr::TextResult OcrPageResult(poppler::page *page, const PdfOptions &po, boo
 	if (RetryAtDoubleDpi(po, opt, first.confidence)) {
 		auto opt2 = opt;
 		opt2.dpi = dpi * 2;
-		poppler::image img2 = RenderPageForOcr(page, dpi * 2);
+		poppler::image img2 = RenderPageForOcr(page.get(), dpi * 2);
 		pdf_ocr::TextResult second = OcrBitmapText(img2, opt2);
 		if (second.confidence > first.confidence) {
 			if (dpi_used)
@@ -625,7 +641,7 @@ double LayerAgreement(const string &layer, const string &ocr) {
 	return layer_tokens.empty() ? 1.0 : static_cast<double>(matched) / layer_tokens.size();
 }
 
-static string OcrPage(poppler::page *page, const PdfOptions &po, bool best_effort) {
+static string OcrPage(const PdfPage &page, const PdfOptions &po, bool best_effort) {
 	return OcrPageResult(page, po, best_effort).text;
 }
 
@@ -669,13 +685,13 @@ static void MarkRightToLeft(std::vector<pdf_ocr::Word> &words) {
 	}
 }
 
-pdf_ocr::WordsResult OcrPageWords(poppler::page *page, const PdfOptions &po, bool best_effort, int32_t *dpi_used) {
+pdf_ocr::WordsResult OcrPageWords(const PdfPage &page, const PdfOptions &po, bool best_effort, int32_t *dpi_used) {
 	auto opt = MakeOcrOptions(po, best_effort);
 	std::vector<std::pair<int32_t, double>> raster_heights;
-	auto [first, dpi] = OcrAtCandidateDpis<pdf_ocr::WordsResult>(po, [&](int32_t candidate_dpi) {
+	auto [first, dpi] = OcrAtCandidateDpis<pdf_ocr::WordsResult>(page, po, [&](int32_t candidate_dpi) {
 		auto dpi_opt = opt;
 		dpi_opt.dpi = candidate_dpi;
-		auto image = RenderPageForOcr(page, candidate_dpi);
+		auto image = RenderPageForOcr(page.get(), candidate_dpi);
 		raster_heights.emplace_back(candidate_dpi, image.height() * 72.0 / candidate_dpi);
 		return OcrBitmapWords(image, dpi_opt);
 	});
@@ -689,7 +705,7 @@ pdf_ocr::WordsResult OcrPageWords(poppler::page *page, const PdfOptions &po, boo
 	if (!po.ocr_dpi_was_list && RetryAtDoubleDpi(po, opt, first.confidence)) {
 		auto opt2 = opt;
 		opt2.dpi = dpi * 2;
-		poppler::image img2 = RenderPageForOcr(page, dpi * 2);
+		poppler::image img2 = RenderPageForOcr(page.get(), dpi * 2);
 		pdf_ocr::WordsResult second = OcrBitmapWords(img2, opt2);
 		if (second.confidence > first.confidence) {
 			first = std::move(second);

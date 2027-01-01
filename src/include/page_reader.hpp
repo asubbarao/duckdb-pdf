@@ -89,6 +89,8 @@ public:
 	const std::vector<Dot> &Dots(int page_index);
 	// Whether the page shows anything besides text that can be read from it, such as a scan.
 	bool ShowsMoreThanText(int page_index);
+	// The dots per inch of a page that is only pictures, or 0.
+	double ScanDotsPerInch(int page_index);
 	// Whether the document names its pages (a /PageLabels entry in its catalog).
 	bool HasPageLabels();
 
