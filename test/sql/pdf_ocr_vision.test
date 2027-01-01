@@ -259,3 +259,18 @@ query I
 SELECT regexp_extract(ocr_image(pdf_render('test/data/scan_last_words.pdf', 1, {dpi: 200}), {backend: 'vision'}), 'MSC-\S+');
 ----
 MSC-07684
+
+# A table drawn with lines comes row by row, in lines and as a table.
+query I
+SELECT text FROM read_pdf('test/data/scan_invoice_ruled.pdf', grain := 'line', ocr_backend := 'vision')
+WHERE text LIKE 'HX-2040%';
+----
+HX-2040 Hex bolt M8 x 40, zinc 250 0.18 45.00
+
+query I
+SELECT row FROM (SELECT unnest(cells) AS row
+                 FROM read_pdf('test/data/scan_invoice_ruled.pdf', grain := 'table', ocr_backend := 'vision'))
+WHERE row[1] IN ('HX-2040', 'FR-GRND');
+----
+[HX-2040, 'Hex bolt M8 x 40, zinc', 250, 0.18, 45.00]
+[FR-GRND, 'Freight, ground', 1, 64.20, 64.20]

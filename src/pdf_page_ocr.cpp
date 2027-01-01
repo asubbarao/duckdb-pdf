@@ -3,6 +3,7 @@
 #include "logical_order.hpp"
 #include "pdf_layout.hpp"
 #include "pdf_options.hpp"
+#include "pdf_table_grid.hpp"
 
 namespace duckdb {
 namespace pdf {
@@ -376,6 +377,122 @@ static bool RetryAtDoubleDpi(const PdfOptions &po, const pdf_ocr::Options &opt, 
 	return po.ocr_retry && opt.backend == pdf_ocr::Backend::Tesseract && confidence < 55 && po.ocr_dpi < 400;
 }
 
+std::vector<pdf_page::Rule> RulesOnScan(const pdf_ocr::WordsResult &read) {
+	std::vector<pdf_page::Rule> rules;
+	for (const auto &box : read.rules) {
+		pdf_page::Rule rule;
+		rule.x0 = box.x0;
+		rule.y0 = box.y0;
+		rule.x1 = box.x1;
+		rule.y1 = box.y1;
+		rules.push_back(rule);
+	}
+	return rules;
+}
+
+// The tables drawn with lines on a scan, each a row per line of text. `table_of` gets the
+// table of each word, or -1.
+static std::vector<LayoutWord> DrawnTables(const std::vector<LayoutWord> &words,
+                                           const std::vector<pdf_page::Rule> &rules, std::vector<int> &table_of) {
+	std::vector<LayoutWord> tables;
+	table_of.assign(words.size(), -1);
+	for (const auto &table : ReconstructTableGrids(words, rules)) {
+		if (!table.is_ruled || table.cells.empty() || table.cells.front().size() < 2) {
+			continue;
+		}
+		LayoutWord block;
+		block.is_table = true;
+		block.x0 = table.x0;
+		block.y0 = table.y0;
+		block.x1 = table.x1;
+		block.y1 = table.y1;
+		for (const auto &row : table.cells) {
+			string line;
+			for (auto cell : row) {
+				std::replace(cell.begin(), cell.end(), '\n', ' ');
+				line += (line.empty() || cell.empty() ? "" : " ") + cell;
+			}
+			block.text += (line.empty() || block.text.empty() ? "" : "\n") + line;
+		}
+		for (size_t i = 0; i < words.size(); i++) {
+			if (table_of[i] < 0 && table.Contains(words[i].x0, words[i].y0, words[i].x1, words[i].y1)) {
+				table_of[i] = static_cast<int>(tables.size());
+			}
+		}
+		tables.push_back(std::move(block));
+	}
+	return tables;
+}
+
+// The text in the order an engine read it, but for what lines on the page tie together: the
+// cells of a drawn table come row by row, each row a line, and what is written on a line comes
+// after the label in front of that line.
+static string TextWithDrawnRows(const std::vector<LayoutWord> &words, const std::vector<int> &line_of,
+                                const std::vector<pdf_page::Rule> &rules) {
+	std::vector<int> table_of;
+	const auto tables = DrawnTables(words, rules, table_of);
+	std::vector<bool> is_written(tables.size(), false);
+
+	// The lines, with the box of each.
+	struct Line {
+		string text;
+		double x0, y0, x1, y1;
+		int table, answer = -1;
+		bool is_answer = false;
+	};
+	std::vector<Line> lines;
+	for (size_t i = 0; i < words.size(); i++) {
+		const auto &word = words[i];
+		if (i == 0 || line_of[i] != line_of[i - 1] || table_of[i] != table_of[i - 1]) {
+			lines.push_back({word.text, word.x0, word.y0, word.x1, word.y1, table_of[i]});
+			continue;
+		}
+		auto &line = lines.back();
+		line.text += " " + word.text;
+		line.x0 = MinValue(line.x0, word.x0);
+		line.y0 = MinValue(line.y0, word.y0);
+		line.x1 = MaxValue(line.x1, word.x1);
+		line.y1 = MaxValue(line.y1, word.y1);
+	}
+	for (const auto &rule : rules) {
+		if (!rule.Horizontal()) {
+			continue;
+		}
+		// What stands on the rule, and the nearest thing before its start at that height.
+		int answer = -1, label = -1;
+		for (size_t i = 0; i < lines.size(); i++) {
+			const auto &line = lines[i];
+			const double height = line.y1 - line.y0;
+			if (line.table >= 0 || line.y1 < rule.y0 - 0.6 * height || line.y0 > rule.y0 - 0.5 * height) {
+				continue;
+			}
+			if (line.x0 >= rule.x0 - 0.5 * height && line.x1 <= rule.x1 + 0.5 * height) {
+				answer = answer < 0 ? static_cast<int>(i) : -2; // two things on a rule are no answer
+			} else if (line.x1 <= rule.x0 + 0.5 * height && (label < 0 || line.x1 > lines[label].x1)) {
+				label = static_cast<int>(i);
+			}
+		}
+		if (answer >= 0 && label >= 0 && !lines[answer].is_answer && lines[label].answer < 0) {
+			lines[label].answer = answer;
+			lines[answer].is_answer = true;
+		}
+	}
+	string text;
+	for (const auto &line : lines) {
+		if (line.table >= 0) {
+			text += is_written[line.table] ? "" : tables[line.table].text + "\n";
+			is_written[line.table] = true;
+		} else if (!line.is_answer) {
+			text += line.text;
+			for (int next = line.answer; next >= 0; next = lines[next].answer) {
+				text += " " + lines[next].text;
+			}
+			text += "\n";
+		}
+	}
+	return text;
+}
+
 // The words of a scan, put into lines and columns the way the words of a text page are.
 // Tesseract's own text follows the blocks it cut the page into, which splits a table without
 // rules into columns: every description of an invoice first, and the amounts at the end.
@@ -397,13 +514,21 @@ static pdf_ocr::TextResult OcrPageLaidOut(poppler::page *page, const PdfOptions 
 	}
 	if (!words.empty() && line_of.size() == words.size() && !LayoutScanHasRows(words, line_of)) {
 		pdf_ocr::TextResult out;
-		for (size_t i = 0; i < words.size(); i++) {
-			out.text += (i == 0 ? "" : line_of[i] == line_of[i - 1] ? " " : "\n") + words[i].text;
-		}
-		out.text += "\n";
+		out.text = TextWithDrawnRows(words, line_of, RulesOnScan(read));
 		out.confidence = read.confidence;
 		out.backend_used = read.backend_used;
 		return out;
+	}
+	// The layout looks for columns of text and would part a drawn table between its own.
+	std::vector<int> table_of;
+	auto tables = DrawnTables(words, RulesOnScan(read), table_of);
+	if (!tables.empty()) {
+		for (size_t i = 0; i < words.size(); i++) {
+			if (table_of[i] < 0) {
+				tables.push_back(std::move(words[i]));
+			}
+		}
+		words = std::move(tables);
 	}
 	auto size = PageDisplayDimensions(*page);
 	if (read.rotation % 180 != 0) {
@@ -584,6 +709,9 @@ pdf_ocr::WordsResult OcrPageWords(poppler::page *page, const PdfOptions &po, boo
 	for (auto &word : first.words) {
 		flip(word.y0, word.y1);
 		flip(word.upright.y0, word.upright.y1);
+	}
+	for (auto &rule : first.rules) {
+		flip(rule.y0, rule.y1);
 	}
 	MarkRightToLeft(first.words);
 	return std::move(first);

@@ -1806,8 +1806,8 @@ bool LayoutScanHasRows(const std::vector<LayoutWord> &words, const std::vector<i
 		piece.y1 = Median(std::move(bottoms));
 		pieces.push_back(piece);
 	}
-	size_t rows = 0, level = 0, out_of_step = 0;
-	double first = 0, last = 0;
+	size_t rows = 0, level = 0, out_of_step = 0, alone = 0;
+	double first = 0, last = 0, right_half = width; // where the other halves of rows start
 	for (auto &piece : pieces) {
 		bool has_left = false;
 		for (const auto &other : pieces) {
@@ -1828,6 +1828,7 @@ bool LayoutScanHasRows(const std::vector<LayoutWord> &words, const std::vector<i
 			last = level ? MaxValue(last, piece.Middle()) : piece.Middle();
 			level++;
 			rows += !has_left;
+			right_half = has_left ? MinValue(right_half, piece.x0) : right_half;
 		}
 	}
 	if (rows < 3) {
@@ -1847,10 +1848,17 @@ bool LayoutScanHasRows(const std::vector<LayoutWord> &words, const std::vector<i
 		}
 		const bool in_a_cell =
 		    above > 0 && below > 0 && MaxValue(above, below) >= LAYOUT_CELL_LINE_MIN_GAP_RATIO * MinValue(above, below);
+		if (!piece.is_astride && !in_a_cell && piece.x1 <= right_half) {
+			alone++; // perhaps the label of an empty field
+			continue;
+		}
 		out_of_step += piece.is_astride || !in_a_cell;
 	}
 	// One in ten may be out of step: a stamp, or a mark that was read as a word.
-	if (10 * out_of_step > level) {
+	// In a form some labels have no value, but each value has its label. Lists that stand side by
+	// side by chance, with one line in step with every second or third of the other, leave at
+	// least half of the closer one alone.
+	if (10 * out_of_step > level || 2 * alone > rows) {
 		return false;
 	}
 	const double letter = letters > 0 ? width / letters : 0;

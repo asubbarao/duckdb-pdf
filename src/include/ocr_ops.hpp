@@ -159,6 +159,9 @@ struct WordsResult {
 	// upright, as the engine read it. Word boxes are mapped back to the image as
 	// given, so they stay in the page's frame; their `upright` boxes do not.
 	int rotation = 0;
+	// The lines drawn on the page, such as those of a table or a form, in the frame of the
+	// `upright` boxes, with no width or no height. External plugins do not give any.
+	std::vector<Box> rules;
 };
 
 struct PdfResult {

@@ -1126,13 +1126,64 @@ struct ReadFrame {
 	}
 };
 
+// The straight lines drawn on a page with clean paper, in pixels from its top left corner. A
+// line is long, thin and unbroken, which letters are not. One that is a little askew is a stair
+// of shorter pieces.
+std::vector<Box> FindRules(Pix *grey, int dpi) {
+	std::vector<Box> rules;
+	Pix *ink = nullptr;
+	if (pixOtsuAdaptiveThreshold(grey, pixGetWidth(grey), pixGetHeight(grey), 0, 0, 0.1f, nullptr, &ink) != 0) {
+		return rules;
+	}
+	const int length = std::max(8, dpi * 3 / 10), gap = std::max(1, dpi / 50), thick = std::max(3, dpi / 18);
+	for (const bool across : {true, false}) {
+		// Close the gaps of a worn line, and keep what runs on for a third of an inch.
+		Pix *closed = across ? pixCloseSafeBrick(nullptr, ink, gap, 1) : pixCloseSafeBrick(nullptr, ink, 1, gap);
+		Pix *runs = closed ? pixOpenBrick(nullptr, closed, across ? length : 1, across ? 1 : length) : nullptr;
+		Pix *joined = runs ? pixDilateBrick(nullptr, runs, across ? gap : 3, across ? 3 : gap) : nullptr;
+		Boxa *boxes = joined ? pixConnCompBB(joined, 8) : nullptr;
+		for (int i = 0; boxes && i < boxaGetCount(boxes); i++) {
+			l_int32 x = 0, y = 0, w = 0, h = 0;
+			boxaGetBoxGeometry(boxes, i, &x, &y, &w, &h);
+			if ((across ? h : w) > thick || (across ? w : h) < 4 * (across ? h : w)) {
+				continue; // a bar, a picture or a stamp
+			}
+			const double right = x + w, bottom = y + h, middle_x = x + 0.5 * w, middle_y = y + 0.5 * h;
+			rules.push_back(across ? Box {double(x), middle_y, right, middle_y}
+			                       : Box {middle_x, double(y), middle_x, bottom});
+		}
+		boxaDestroy(&boxes);
+		pixDestroy(&joined);
+		pixDestroy(&runs);
+		pixDestroy(&closed);
+	}
+	pixDestroy(&ink);
+	return rules;
+}
+
 // Vision reads a tilted page as it is. Turn the middle of each word's box about the
-// middle of the page, and take off what the tilt added to its width and height.
-void StraightenWords(std::vector<Word> &words, const unsigned char *data, int width, int height, int bytes_per_row,
+// middle of the page, and take off what the tilt added to its width and height. The lines
+// drawn on the page are found on the straight picture.
+void StraightenWords(WordsResult &read, const unsigned char *data, int width, int height, int bytes_per_row,
                      ImageFormat format, int dpi) {
 	Pix *page = BufferToPix(data, width, height, bytes_per_row, format);
 	Pix *grey = page ? pixConvertRGBToGray(page, 0.0f, 0.0f, 0.0f) : nullptr;
 	const double tilt = grey ? FindTilt(grey) : 0.0;
+	if (grey && tilt != 0.0) {
+		if (Pix *straight =
+		        pixRotate(grey, static_cast<l_float32>(tilt * RADIANS), L_ROTATE_AREA_MAP, L_BRING_IN_WHITE, 0, 0)) {
+			pixDestroy(&grey);
+			grey = straight;
+		}
+	}
+	if (grey) {
+		grey = EvenPaper(grey);
+		const double points = 72.0 / dpi, page_height = height * points;
+		for (const Box &rule : FindRules(grey, dpi)) {
+			read.rules.push_back(
+			    {rule.x0 * points, page_height - rule.y1 * points, rule.x1 * points, page_height - rule.y0 * points});
+		}
+	}
 	pixDestroy(&grey);
 	pixDestroy(&page);
 	if (tilt == 0.0) {
@@ -1140,7 +1191,7 @@ void StraightenWords(std::vector<Word> &words, const unsigned char *data, int wi
 	}
 	const double c = std::cos(tilt * RADIANS), s = std::sin(tilt * RADIANS);
 	const double middle_x = width * 36.0 / dpi, middle_y = height * 36.0 / dpi;
-	for (auto &word : words) {
+	for (auto &word : read.words) {
 		const double w = word.x1 - word.x0, h = word.y1 - word.y0;
 		const double narrow = c * c - s * s;
 		const double straight_w = std::max(0.5 * w, (w * c - h * std::fabs(s)) / narrow);
@@ -1152,24 +1203,18 @@ void StraightenWords(std::vector<Word> &words, const unsigned char *data, int wi
 	}
 }
 
-// Puts the upright boxes of words read on a sideways or upside-down page the way a turn
-// by `turn` clockwise degrees leaves them. The page size is in points.
-void TurnWords(std::vector<Word> &words, int turn, double width, double height) {
-	for (auto &word : words) {
-		const Box box = word.upright;
-		const double top = height - box.y1, bottom = height - box.y0; // y goes down from here
-		if (turn == 90) {
-			word.upright = Box {height - bottom, box.x0, height - top, box.x1};
-		} else if (turn == 180) {
-			word.upright = Box {width - box.x1, height - bottom, width - box.x0, height - top};
-		} else if (turn == 270) {
-			word.upright = Box {top, width - box.x1, bottom, width - box.x0};
-		} else {
-			return;
-		}
-		const double turned_top = word.upright.y0;
-		word.upright.y0 = height - word.upright.y1;
-		word.upright.y1 = height - turned_top;
+// Puts the upright box of a word or a line on a sideways or upside-down page the way a turn
+// by `turn` clockwise degrees leaves it. The page size is in points.
+Box TurnBox(const Box &box, int turn, double width, double height) {
+	switch (turn) { // y goes up from `height` below the top, before and after
+	case 90:
+		return Box {box.y0, height - box.x1, box.y1, height - box.x0};
+	case 180:
+		return Box {width - box.x1, height - box.y1, width - box.x0, height - box.y0};
+	case 270:
+		return Box {height - box.y1, height - width + box.x0, height - box.y0, height - width + box.x1};
+	default:
+		return box;
 	}
 }
 
@@ -1615,6 +1660,17 @@ bool ReadWordsFromApi(tesseract::TessBaseAPI &api, ReadFrame &frame, int page_dp
 	return true;
 }
 
+// The lines drawn on the image that Tesseract read, where its words have their upright boxes.
+void AddRules(Pix *processed, const ReadFrame &frame, int page_dpi, WordsResult &read) {
+	const double points = 72.0 / (page_dpi > 0 ? page_dpi : 300);
+	for (const Box &rule : FindRules(processed, static_cast<int>((page_dpi > 0 ? page_dpi : 300) * frame.scale))) {
+		const Box box = frame.Upright(static_cast<int>(rule.x0), static_cast<int>(rule.y0), static_cast<int>(rule.x1),
+		                              static_cast<int>(rule.y1));
+		read.rules.push_back(
+		    {box.x0 * points, (frame.height - box.y1) * points, box.x1 * points, (frame.height - box.y0) * points});
+	}
+}
+
 WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int height, int bytes_per_row,
                                     ImageFormat format, const Options &opt) {
 	WordsResult out;
@@ -1662,6 +1718,9 @@ WordsResult RecognizeTesseractWords(const unsigned char *data, int width, int he
 				out = std::move(turned);
 			}
 		}
+	}
+	if (processed && !out.words.empty()) {
+		AddRules(processed, frame, opt.dpi, out);
 	}
 	api.Clear();
 	DestroyPixPair(processed, base);
@@ -1763,9 +1822,14 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 		}
 		const int dpi = opt.dpi > 0 ? opt.dpi : 300;
 		if (opt.preprocess && !read.words.empty()) {
-			StraightenWords(read.words, data, width, height, bytes_per_row, format, dpi);
+			StraightenWords(read, data, width, height, bytes_per_row, format, dpi);
 		}
-		TurnWords(read.words, read.rotation, width * 72.0 / dpi, height * 72.0 / dpi);
+		for (auto &word : read.words) {
+			word.upright = TurnBox(word.upright, read.rotation, width * 72.0 / dpi, height * 72.0 / dpi);
+		}
+		for (auto &rule : read.rules) {
+			rule = TurnBox(rule, read.rotation, width * 72.0 / dpi, height * 72.0 / dpi);
+		}
 		LevelLines(read.words);
 		return read;
 	}

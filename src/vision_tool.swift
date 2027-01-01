@@ -47,6 +47,7 @@ struct Page {
 	var image: CGImage
 	let width: Double, height: Double
 	var turned = 0.0  // radians, counterclockwise around the middle
+	var corners: [CGPoint]?  // where a page cut out of a photo lay, normalized: bottom left, bottom right, top right, top left
 
 	init(_ image: CGImage) {
 		self.image = image
@@ -79,12 +80,32 @@ struct Page {
 	func box(_ rect: CGRect) -> [Double] {
 		var xs = [Double](), ys = [Double]()
 		for (x, y) in [(rect.minX, rect.minY), (rect.maxX, rect.minY), (rect.minX, rect.maxY), (rect.maxX, rect.maxY)] {
+			if let corners {
+				let place = inPhoto(x, y, corners)
+				xs.append(place.x * width)
+				ys.append((1 - place.y) * height)
+				continue
+			}
 			let right = (x - 0.5) * width, up = (y - 0.5) * height
 			xs.append(width / 2 + right * cos(turned) + up * sin(turned))
 			ys.append(height / 2 - (up * cos(turned) - right * sin(turned)))
 		}
 		return [xs.min()!, ys.min()!, xs.max()!, ys.max()!]
 	}
+}
+
+// Where a point of a page seen from straight above lies in the photo: the projection that maps
+// the unit square to the four corners (Heckbert, 1989).
+func inPhoto(_ u: Double, _ v: Double, _ corners: [CGPoint]) -> CGPoint {
+	let (p00, p10, p11, p01) = (corners[0], corners[1], corners[2], corners[3])
+	let dx1 = p10.x - p11.x, dx2 = p01.x - p11.x, sx = p00.x - p10.x + p11.x - p01.x
+	let dy1 = p10.y - p11.y, dy2 = p01.y - p11.y, sy = p00.y - p10.y + p11.y - p01.y
+	let area = dx1 * dy2 - dx2 * dy1
+	let g = area == 0 ? 0 : (sx * dy2 - dx2 * sy) / area, h = area == 0 ? 0 : (dx1 * sy - sx * dy1) / area
+	let depth = g * u + h * v + 1
+	return CGPoint(
+		x: ((p10.x - p00.x + g * p10.x) * u + (p01.x - p00.x + h * p01.x) * v + p00.x) / depth,
+		y: ((p10.y - p00.y + g * p10.y) * u + (p01.y - p00.y + h * p01.y) * v + p00.y) / depth)
 }
 
 func perform(_ request: VNImageBasedRequest, on image: CGImage) throws {
@@ -136,21 +157,30 @@ func embedding(of image: CGImage) throws -> [Double] {
 	return print.data.withUnsafeBytes { $0.bindMemory(to: Float.self).prefix(print.elementCount).map(Double.init) }
 }
 
-// The page in a photo, cut out and seen from straight above, as a PNG; empty without one.
-func straightenedPage(in image: CGImage) throws -> Data {
+// The page in a photo, cut out and seen from straight above. Nil without one.
+func flatPage(in image: CGImage) throws -> Page? {
 	let request = VNDetectDocumentSegmentationRequest()
 	try perform(request, on: image)
-	guard let page = request.results?.first, page.confidence >= 0.5 else { return Data() }
+	guard let found = request.results?.first, found.confidence >= 0.5 else { return nil }
 	func corner(_ point: CGPoint) -> CIVector {
 		CIVector(x: point.x * CGFloat(image.width), y: point.y * CGFloat(image.height))
 	}
 	let flat = CIImage(cgImage: image).applyingFilter(
 		"CIPerspectiveCorrection",
 		parameters: [
-			"inputTopLeft": corner(page.topLeft), "inputTopRight": corner(page.topRight),
-			"inputBottomLeft": corner(page.bottomLeft), "inputBottomRight": corner(page.bottomRight),
+			"inputTopLeft": corner(found.topLeft), "inputTopRight": corner(found.topRight),
+			"inputBottomLeft": corner(found.bottomLeft), "inputBottomRight": corner(found.bottomRight),
 		])
-	guard let png = CIContext().pngRepresentation(of: flat, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+	guard let picture = CIContext().createCGImage(flat, from: flat.extent) else { return nil }
+	var page = Page(image)
+	page.image = picture
+	page.corners = [found.bottomLeft, found.bottomRight, found.topRight, found.topLeft]
+	return page
+}
+
+func png(_ image: CGImage) throws -> Data {
+	let space = CGColorSpace(name: CGColorSpace.sRGB)!
+	guard let png = CIContext().pngRepresentation(of: CIImage(cgImage: image), format: .RGBA8, colorSpace: space)
 	else { throw Failure(reason: "could not write the page as a PNG") }
 	return png
 }
@@ -179,6 +209,24 @@ func described(_ details: DataDetector.Match.SemanticDetails) -> (kind: String, 
 	}
 }
 
+// Vision leaves a cell with a single digit empty, although it read the digit. Such a cell gets
+// the line of text that stands in its row, between the columns on both sides, and in no cell.
+func fillGaps(_ rows: inout [[String]], _ places: [[CGRect?]], _ lines: [(text: String, box: CGRect)]) {
+	let filled = places.joined().compactMap { $0 }
+	for (r, row) in rows.enumerated() {
+		guard let height = places[r].compactMap({ $0 }).first(where: { $0.height > 0 }) else { continue }
+		for c in row.indices where row[c].isEmpty {
+			let left = places.compactMap { c > 0 ? $0[c - 1]?.maxX : nil }.max() ?? 0
+			let right = places.compactMap { c + 1 < $0.count ? $0[c + 1]?.minX : nil }.min() ?? 1
+			let here = lines.filter { line in
+				line.box.midX > left && line.box.midX < right && line.box.midY > height.minY && line.box.midY < height.maxY
+					&& !filled.contains { $0.contains(CGPoint(x: line.box.midX, y: line.box.midY)) }
+			}
+			if here.count == 1 { rows[r][c] = here[0].text }
+		}
+	}
+}
+
 @available(macOS 26.0, *)
 func document(on page: Page, languages: [String]?, words: [String]) async throws -> [String: Any] {
 	var request = RecognizeDocumentsRequest()
@@ -193,14 +241,23 @@ func document(on page: Page, languages: [String]?, words: [String]) async throws
 	var reply: [String: Any] = ["text": found.text.transcript]
 	if let title = found.title?.transcript { reply["title"] = title }
 	reply["paragraphs"] = found.paragraphs.map { ["text": $0.transcript, "box": box($0.boundingRegion)] }
+	let lines = found.text.lines.compactMap { line in
+		line.topCandidates(1).first.map { (text: $0.string, box: line.boundingBox.cgRect) }
+	}
 	reply["tables"] = found.tables.map { table in
 		// A merged cell stands in the first of the cells it covers, as in read_pdf.
 		let cells = table.rows.joined()
 		let columns = (cells.map { $0.columnRange.upperBound }.max() ?? -1) + 1
 		var rows = Array(repeating: Array(repeating: "", count: columns), count: table.rows.count)
+		var places = [[CGRect?]](repeating: Array(repeating: nil, count: columns), count: table.rows.count)
 		for cell in cells where cell.rowRange.lowerBound < rows.count {
-			rows[cell.rowRange.lowerBound][cell.columnRange.lowerBound] = cell.content.text.transcript
+			let text = cell.content.text.transcript
+			rows[cell.rowRange.lowerBound][cell.columnRange.lowerBound] = text
+			if !text.isEmpty {
+				places[cell.rowRange.lowerBound][cell.columnRange.lowerBound] = cell.content.boundingRegion.boundingBox.cgRect
+			}
 		}
+		fillGaps(&rows, places, lines)
 		return ["rows": rows, "box": box(table.boundingRegion)]
 	}
 	reply["lists"] = found.lists.map { list in
@@ -227,13 +284,19 @@ func answer(_ query: [String: Any], _ bytes: Data) async throws -> ([String: Any
 	switch query["task"] as? String {
 	case "objects": return (["objects": try objects(query["kind"] as? String ?? "", on: Page(image))], Data())
 	case "embedding": return (["embedding": try embedding(of: image)], Data())
-	case "straighten": return ([:], try straightenedPage(in: image))
+	case "straighten": return ([:], try flatPage(in: image).map { try png($0.image) } ?? Data())
 	case "document":
 		#if compiler(>=6.2)
 		if #available(macOS 26.0, *) {
+			let languages = query["languages"] as? [String], words = query["words"] as? [String] ?? []
 			let page = Page(image).straightened(by: query["tilt"] as? Double ?? 0)
-			let words = query["words"] as? [String] ?? []
-			return (try await document(on: page, languages: query["languages"] as? [String], words: words), Data())
+			let read = try await document(on: page, languages: languages, words: words)
+			// In a photo taken at an angle the rows and columns of a table do not line up.
+			if (read["tables"] as? [Any] ?? []).isEmpty, let flat = try? flatPage(in: image) {
+				let again = try await document(on: flat, languages: languages, words: words)
+				if !(again["tables"] as? [Any] ?? []).isEmpty { return (again, Data()) }
+			}
+			return (read, Data())
 		}
 		throw Failure(reason: "reading a document needs macOS 26 or later")
 		#else

@@ -54,15 +54,25 @@ static std::vector<LayoutWord> TableWordsFromOcr(const std::vector<pdf_ocr::Word
 	return words;
 }
 
-static std::vector<LayoutWord> TableWords(const PdfPage &page, const PdfOptions &opt) {
+static std::vector<LayoutWord> TableWords(const PdfPage &page, const PdfOptions &opt,
+                                          std::vector<pdf_page::Rule> &rules) {
+	rules = page.Rules();
 	if (opt.force_ocr) {
 		// Prefer OCR; fall back to native when the raster is blank.
-		auto words = TableWordsFromOcr(OcrPageWords(page.get(), opt, /*best_effort=*/true).words);
+		const auto read = OcrPageWords(page.get(), opt, /*best_effort=*/true);
+		auto words = TableWordsFromOcr(read.words);
+		const auto drawn = RulesOnScan(read);
+		rules.insert(rules.end(), drawn.begin(), drawn.end());
 		return words.empty() ? TableWordsFromBoxes(MergeSpacelessBoxes(page.Words())) : words;
 	}
 	std::vector<pdf_page::Word> boxes;
 	pdf_ocr::WordsResult ocr;
-	return LoadWordsForPage(page, opt, boxes, ocr) ? TableWordsFromOcr(ocr.words) : TableWordsFromBoxes(boxes);
+	if (!LoadWordsForPage(page, opt, boxes, ocr)) {
+		return TableWordsFromBoxes(boxes);
+	}
+	const auto drawn = RulesOnScan(ocr);
+	rules.insert(rules.end(), drawn.begin(), drawn.end());
+	return TableWordsFromOcr(ocr.words);
 }
 
 static void ReadPdfTablesDecode(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
@@ -72,8 +82,9 @@ static void ReadPdfTablesDecode(ClientContext &context, TableFunctionInput &data
 	if (!lane.started) {
 		lane.started = true;
 		g.ReadPages(context, [&](const PdfPage &page, int page_idx) {
-			auto words = TableWords(page, bind.opt);
-			return ReconstructTableGrids(std::move(words), page.Rules(), bind.opt.force_tables);
+			std::vector<pdf_page::Rule> rules;
+			auto words = TableWords(page, bind.opt, rules);
+			return ReconstructTableGrids(std::move(words), rules, bind.opt.force_tables);
 		});
 		if (lane.lane == 0) {
 			int page_number = g.FirstPage();
