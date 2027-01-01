@@ -2042,6 +2042,33 @@ static void AddNamesAbove(std::vector<std::vector<string>> &grid, std::vector<La
 	}
 }
 
+// The dates and numbers at the head of an invoice stand in two columns above its items, so that
+// both look like one table. The names of a wider table below a clear space begin another one.
+// Returns where, or `end`.
+static size_t StartOfWiderTable(const std::vector<std::vector<ProvCell>> &rows, size_t start, size_t end,
+                                double clear_gap_tol, double line_height) {
+	std::vector<double> pitches;
+	for (size_t r = start + 1; r < end; r++) {
+		pitches.push_back(rows[r].front().y0 - rows[r - 1].front().y0);
+	}
+	const double clear_space = std::max(1.8 * Median(pitches), 2.2 * line_height);
+	size_t widest = rows[start].size();
+	for (size_t r = start + 1; r + 2 < end; r++) {
+		const size_t wide = widest + 2;
+		const bool is_wide_below =
+		    rows[r + 1].size() >= wide &&
+		    std::count_if(rows.begin() + static_cast<std::ptrdiff_t>(r),
+		                  rows.begin() + static_cast<std::ptrdiff_t>(end),
+		                  [&](const std::vector<ProvCell> &row) { return row.size() >= wide; }) >= 3;
+		if (rows[r].size() >= wide && is_wide_below && IsTabularRow(rows[r], clear_gap_tol) &&
+		    rows[r].front().y0 - rows[r - 1].front().y0 > clear_space) {
+			return r;
+		}
+		widest = std::max(widest, rows[r].size());
+	}
+	return end;
+}
+
 // Tables without rules: runs of rows whose cells stand apart.
 static std::vector<PageTable> FindWhitespaceTables(std::vector<LayoutWord> page_words, bool force) {
 	std::vector<PageTable> tables;
@@ -2094,6 +2121,7 @@ static std::vector<PageTable> FindWhitespaceTables(std::vector<LayoutWord> page_
 			}
 			break;
 		}
+		end = StartOfWiderTable(row_cells, start, end, clear_gap_tol, metrics.line_height);
 		// The running head of the page has two parts as well, but stands far above the table.
 		if (end - start >= 4) {
 			std::vector<double> pitches;

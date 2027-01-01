@@ -198,7 +198,7 @@ double ImageTilt(const unsigned char *data, size_t size);
 struct ImageQuality {
 	int width = 0, height = 0;
 	// 0 to 1: the part of the steps between neighbouring pixels that goes away when the picture is
-	// blurred (Crete and others, 2007). Blurred on purpose, 20 test pages lost most of their words
+	// blurred (Crete and others, 2007). Blurred on purpose, 21 test pages lost most of their words
 	// below 0.45, whether they were invoices, forms, faxes or photos. -1 when it is too small.
 	double sharpness = -1;
 	double tilt = 0; // as ImageTilt

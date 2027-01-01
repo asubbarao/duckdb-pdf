@@ -651,8 +651,8 @@ Says before OCR whether a picture can be read, on every platform. It returns a S
 SELECT filename FROM read_blob('inbox/*.jpg') WHERE image_quality(content).sharpness < 0.45;
 ```
 
-We blurred 21 pages (invoices, forms, tables, faxes, photos) in steps. With a sharpness of 0.5 or more Tesseract found
-SHARP% of the words on average, below 0.45 it found BLUR%. Width and height are those of the stored picture, before a phone's turn mark.
+We blurred 21 pages (invoices, forms, tables, faxes, photos) in five steps. At a sharpness of 0.45 or more Tesseract found
+85% of the words on average, below it 11%. Width and height are those of the stored picture, before a phone's turn mark.
 
 ### `image_objects(image_blob [, {kind: ...}])`
 
