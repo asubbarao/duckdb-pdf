@@ -102,6 +102,9 @@ public:
 	bool ShowsMoreThanText() const {
 		return reader->ShowsMoreThanText(index);
 	}
+	double ScanDotsPerInch() const {
+		return reader->ScanDotsPerInch(index);
+	}
 
 private:
 	unique_ptr<poppler::page> page;

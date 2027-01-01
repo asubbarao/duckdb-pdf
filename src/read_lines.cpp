@@ -54,7 +54,7 @@ static void LinesLoadPage(const PdfPageScan &g, const PdfOptions &opt, ReadPdfLi
 	string text = LayoutAwarePageText(lane.page, auto_layout, layout, dimensions.first, dimensions.second);
 	bool has_native = pdf_ocr::HasGlyphs(text);
 	if (opt.force_ocr || (opt.auto_ocr && AutoOcrWantsPageText(lane.page, text))) {
-		auto recognized = OcrPageResult(lane.page.get(), opt, !opt.force_ocr || has_native);
+		auto recognized = OcrPageResult(lane.page, opt, !opt.force_ocr || has_native);
 		const bool ocr_adds = opt.force_ocr || !has_native || GlyphCount(recognized.text) > ReadableGlyphCount(text);
 		if (ocr_adds && pdf_ocr::HasGlyphs(recognized.text))
 			text = std::move(recognized.text);

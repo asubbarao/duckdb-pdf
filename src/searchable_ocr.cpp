@@ -121,11 +121,11 @@ static void OcrOnePage(const PdfDocument &doc, int page_idx, const PdfOptions &p
 		attempt_paths.emplace_back(dpi, path);
 		return RenderOcrLayer(page.get(), po, dpi, base);
 	};
-	auto [chosen, chosen_dpi] = OcrAtCandidateDpis<pdf_ocr::PdfResult>(po, render_layer);
+	auto [chosen, chosen_dpi] = OcrAtCandidateDpis<pdf_ocr::PdfResult>(page, po, render_layer);
 	if (!po.ocr_dpi_was_list && po.ocr_retry && chosen.confidence < 55 && po.ocr_dpi < 400) {
-		auto second = render_layer(po.ocr_dpi * 2);
+		auto second = render_layer(chosen_dpi * 2);
 		if (second.confidence > chosen.confidence) {
-			chosen_dpi = po.ocr_dpi * 2;
+			chosen_dpi = chosen_dpi * 2;
 			chosen = second;
 		}
 	}

@@ -561,7 +561,7 @@ A model that is not installed is an error that names the package to install.
 | Option | Default | Meaning |
 |---|---|---|
 | `ocr_language` | `'eng'` | Model, or several joined with `+`. |
-| `ocr_dpi` | 300 | Resolution for reading a page, 1 to 2400. A list of up to five tries each and keeps the best. |
+| `ocr_dpi` | 300 | Resolution for reading a page, 1 to 2400. A list of up to five tries each and keeps the best. Without it, a scan of more than 17 inches is read at its own resolution when that is lower. |
 | `ocr_retry` | true | Read a page again at twice the resolution when the confidence is under 55. |
 | `ocr_psm`, `ocr_oem` | 3, 3 | Tesseract's page segmentation mode and engine mode. |
 | `ocr_preprocess` | true | Turn the page upright, straighten it, even out its light and enlarge small print first. |
@@ -640,7 +640,8 @@ SELECT text FROM read_pdf('scan.pdf', first_page := 7, last_page := 7, ocr := tr
 Such a model is slow and can write what is not there, so give it the pages that the fast reader fails on. Markdown and
 HTML tables come as the model writes them; words have no boxes. Without `ocr_dpi` a page has 300 dots per inch, more than
 most small models take: 140 makes the longer side of a letter page 1540 pixels. `ocr_vars` takes `prompt`, `model` and
-`max_tokens`. A page that the server does not finish is an error, not a shorter text.
+`max_tokens`. A page that the server does not finish is an error, not a shorter text. Start `llama-server` with
+`--cache-ram 0`: it keeps past pages in memory otherwise, up to 8 GB of them.
 
 ## Pictures (macOS)
 

@@ -59,7 +59,7 @@ static std::vector<LayoutWord> TableWords(const PdfPage &page, const PdfOptions 
 	rules = page.Rules();
 	if (opt.force_ocr) {
 		// Prefer OCR; fall back to native when the raster is blank.
-		const auto read = OcrPageWords(page.get(), opt, /*best_effort=*/true);
+		const auto read = OcrPageWords(page, opt, /*best_effort=*/true);
 		auto words = TableWordsFromOcr(read.words);
 		const auto drawn = RulesOnScan(read);
 		rules.insert(rules.end(), drawn.begin(), drawn.end());
