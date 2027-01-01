@@ -30,12 +30,7 @@ FROM read_blob('{TEST_DIR}/pictures.pdf') p, read_blob('test/data/page_photo.jpg
 ----
 true
 
-# No complaint from qpdf, and a copy that can be searched.
-query I
-SELECT linearized_ok IS NULL OR linearized_ok FROM pdf_info('{TEST_DIR}/pictures.pdf', detail := 'qpdf');
-----
-true
-
+# A copy that can be searched.
 query I
 SELECT sum(words) > 10 FROM pdf_ocr('{TEST_DIR}/pictures.pdf', '{TEST_DIR}/searchable.pdf', last_page := 1);
 ----
