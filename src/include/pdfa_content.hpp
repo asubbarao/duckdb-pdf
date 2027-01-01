@@ -55,7 +55,10 @@ public:
 	class Font; // a font's dictionary and its embedded program
 
 private:
+	struct FreeType; // one for each check: files are checked side by side, and a library is for one thread
+
 	Checker &checker;
+	std::unique_ptr<FreeType> freetype; // outlives the fonts
 	std::map<QPDFObjGen, std::unique_ptr<Font>> fonts;
 };
 
