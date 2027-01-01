@@ -1,0 +1,29 @@
+# name: test/sql/ocr_tight_table.test
+# description: OCR reads a drawn table whose lines touch, each number alone
+# group: [sql]
+
+require pdf
+
+# Table 5 on page 10 of https://archive.org/details/nasa_techdoc_19740006721: 16 columns between rules, 21 lines in
+# small bold type with hardly any paper between them. Tesseract read two lines as one and the 1 as a 4.
+statement ok
+CREATE TABLE lines AS
+SELECT regexp_replace(unnest(string_split(text, chr(10))), '[|\]]', '', 'g') AS line FROM read_pdf('test/data/scan_tight_table.pdf', ocr := true);
+
+query I
+SELECT count(*) > 290
+FROM (SELECT unnest(regexp_split_to_array(line, '\s+')) AS word FROM lines)
+WHERE regexp_full_match(word, '[^0-9]?[0-9]+[.,][0-9]+');
+----
+true
+
+# Each line of the table is a line of the text, though its right half stands higher.
+query II
+SELECT count(*) FILTER (contains(line, '0,215 0,159 0,117 0,101 172,4 143,7')), count(*) FILTER (contains(line, '2,424 2,376 2,655 2,588 22,82 22,02')) FROM lines;
+----
+1	1
+
+query I
+SELECT count(*) FROM lines WHERE contains(line, '0,769 0,766 0,148 0,109 6,5 10,3 9,6 7,2 0,503 0,289 0,104 0,096 1,21 0,97 0,3 0,2');
+----
+1
