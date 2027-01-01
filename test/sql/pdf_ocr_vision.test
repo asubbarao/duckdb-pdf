@@ -57,14 +57,16 @@ ORDER BY row_index LIMIT 1 OFFSET 4;
 endloop
 
 # The text of a page keeps the rows of a table on one line each, as it does through
-# Tesseract. Vision's own text gives one column after the other.
+# Tesseract. Vision's own text gives one column after the other. Vision of macOS 15 does not
+# read the single 1, that of macOS 27 does.
 query I
-SELECT text FROM read_pdf('test/data/scan_invoice.pdf', ocr_backend := 'vision', grain := 'line')
+SELECT replace(text, 'hand blown 1 ', 'hand blown ')
+FROM read_pdf('test/data/scan_invoice.pdf', ocr_backend := 'vision', grain := 'line')
 WHERE contains(text, '$');
 ----
 Clock oil, 50 ml bottle 12 $4.25 $51.00
 Brass pendulum rod 2 $38.50 $77.00
-Glass dome, hand blown 1 $145.00 $145.00
+Glass dome, hand blown $145.00 $145.00
 Labour, hours 6.5 $60.00 $390.00
 
 query I

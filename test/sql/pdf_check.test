@@ -77,3 +77,11 @@ statement error
 SELECT * FROM pdf_check('test/data/text_as_pdf.pdf');
 ----
 pdf_check
+
+# Many files side by side. They shared one FreeType library, which is made for one thread: now and then a good font
+# 'could not be read'.
+query I
+SELECT count(*)
+FROM pdf_check(list_transform(range(600), lambda i: 'test/data/pdf_check_' || ['2u', '3b'][i % 2 + 1] || '.pdf'));
+----
+0
