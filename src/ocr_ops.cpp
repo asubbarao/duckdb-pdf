@@ -2940,9 +2940,24 @@ static bool DropWordsAcross(WordsResult &read) {
 	const auto is_across = [](const Word &word) {
 		return word.text.size() >= 3 && word.upright.y1 - word.upright.y0 > 2.5 * (word.upright.x1 - word.upright.x0);
 	};
-	const auto kept = std::remove_if(read.words.begin(), read.words.end(), is_across);
-	const bool any = kept != read.words.end();
-	read.words.erase(kept, read.words.end());
+	std::vector<Box> strips;
+	for (const auto &word : read.words) {
+		if (is_across(word)) {
+			const double length = word.upright.y1 - word.upright.y0;
+			strips.push_back({word.upright.x0, word.upright.y0 - length, word.upright.x1, word.upright.y1 + length});
+		}
+	}
+	// The scraps beside them are of the same writing.
+	const auto is_scrap = [&](const Word &word) {
+		static constexpr size_t SHORT = 4;
+		const double x = 0.5 * (word.upright.x0 + word.upright.x1), y = 0.5 * (word.upright.y0 + word.upright.y1);
+		return is_across(word) ||
+		       (word.text.size() <= SHORT && std::any_of(strips.begin(), strips.end(), [&](const Box &strip) {
+			        return x > strip.x0 && x < strip.x1 && y > strip.y0 && y < strip.y1;
+		        }));
+	};
+	const bool any = !strips.empty();
+	read.words.erase(std::remove_if(read.words.begin(), read.words.end(), is_scrap), read.words.end());
 	return any;
 }
 
