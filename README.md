@@ -640,7 +640,8 @@ SELECT text FROM read_pdf('scan.pdf', first_page := 7, last_page := 7, ocr := tr
 Such a model is slow and can write what is not there, so give it the pages that the fast reader fails on. Markdown and
 HTML tables come as the model writes them; words have no boxes. Without `ocr_dpi` a page has 300 dots per inch, more than
 most small models take: 140 makes the longer side of a letter page 1540 pixels. `ocr_vars` takes `prompt`, `model` and
-`max_tokens`. A page that the server does not finish is an error, not a shorter text.
+`max_tokens`. A page that the server does not finish is an error, not a shorter text. Start `llama-server` with
+`--cache-ram 0`: it keeps past pages in memory otherwise, up to 8 GB of them.
 
 ## Pictures (macOS)
 
