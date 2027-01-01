@@ -164,6 +164,16 @@ SELECT ends_with(pdf_rewrite('__TEST_DIR__/full_multi.pdf', '__TEST_DIR__/full_r
 ----
 true
 
+# A file without a table of objects and without /Size, which every trailer needs: the repaired one has both.
+statement ok
+SELECT pdf_rewrite('test/data/no_size.pdf', '__TEST_DIR__/full_sized.pdf', {mode: 'repair'});
+
+query II
+SELECT contains(hex(content), hex('/Size'::BLOB)), contains(hex(content), hex('xref'::BLOB))
+FROM read_blob('__TEST_DIR__/full_sized.pdf');
+----
+true	true
+
 query I
 SELECT page_count FROM pdf_info('__TEST_DIR__/full_repaired.pdf', detail := 'qpdf');
 ----
