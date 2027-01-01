@@ -21,6 +21,7 @@ struct PdfOptions {
 	vector<int32_t> ocr_dpis;
 	bool ocr_dpi_was_list = false;
 	bool ocr_dpi_was_given = false;
+	bool ocr_language_was_given = false;
 	bool ocr_verify_layer = false;
 	double ocr_layer_agreement = DEFAULT_OCR_LAYER_AGREEMENT;
 	double ocr_smooth = 0.0;    // tenths of a pixel at 300 DPI; 0 disables descreening
@@ -42,7 +43,7 @@ struct PdfOptions {
 	int32_t last_page = -1; // -1 => through end
 	// OCR backend: "tesseract" (linked default) or "external" (plugin C ABI or
 	// SQL pdf_render → llm pipeline). See ocr_ops.hpp.
-	string ocr_backend = "tesseract";
+	string ocr_backend = "auto";
 	string ocr_plugin;                                           // path to shared lib for external backend
 	string ocr_endpoint;                                         // a server with a vision model, see ocr_endpoint.hpp
 	std::function<std::string(const std::string &png)> read_png; // asks it

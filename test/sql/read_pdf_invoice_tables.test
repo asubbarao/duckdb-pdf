@@ -30,13 +30,13 @@ WHERE cells[1] LIKE 'P-%' ORDER BY cells[1];
 
 # The scan: each row whole, and its amounts beside its name in the text as well.
 query I
-SELECT cells FROM read_pdf('test/data/scan_invoice_ruled.pdf', grain := 'table')
+SELECT cells FROM read_pdf('test/data/scan_invoice_ruled.pdf', grain := 'table', ocr_backend := 'tesseract')
 WHERE cells[1] IN ('HX-2040', 'GL-NTR9');
 ----
 [HX-2040, 'Hex bolt M8 x 40, zinc', 250, 0.18, 45.00]
 [GL-NTR9, 'Nitrile gloves, size 9', 12, 11.95, 143.40]
 
 query I
-SELECT text FROM read_pdf('test/data/scan_invoice_ruled.pdf', grain := 'line') WHERE text LIKE 'HX-2040%';
+SELECT text FROM read_pdf('test/data/scan_invoice_ruled.pdf', grain := 'line', ocr_backend := 'tesseract') WHERE text LIKE 'HX-2040%';
 ----
 HX-2040 Hex bolt M8 x 40, zinc 250 0.18 45.00

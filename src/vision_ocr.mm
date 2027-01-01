@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -184,10 +185,7 @@ std::string ParseSettings(const Options &opt, Settings &settings) {
 	return std::string();
 }
 
-// The accurate request, performed by the helper process.
-std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation orientation,
-                                   VNRecognizeTextRequest *request, bool detect_language, std::vector<Line> &lines)
-    API_AVAILABLE(macos(10.15)) {
+NSData *EncodeTiff(CGImageRef image) {
 	NSMutableData *encoded = [NSMutableData data];
 	CGImageDestinationRef destination =
 	    CGImageDestinationCreateWithData((__bridge CFMutableDataRef)encoded, CFSTR("public.tiff"), 1, nullptr);
@@ -197,7 +195,28 @@ std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation 
 		written = CGImageDestinationFinalize(destination);
 		CFRelease(destination);
 	}
-	if (!written) {
+	return written ? encoded : nil;
+}
+
+// Where the helper process sees text; none when it fails.
+std::vector<CGRect> PlacesInHelper(CGImageRef image) {
+	std::vector<CGRect> places;
+	std::string error;
+	NSData *encoded = EncodeTiff(image);
+	NSArray *found = encoded ? RecognizeInVisionHelper(encoded, @{@"places" : @YES}, error) : nil;
+	for (NSArray *box in found) {
+		places.push_back(CGRectMake([box[0] doubleValue], [box[1] doubleValue], [box[2] doubleValue],
+		                            [box[3] doubleValue]));
+	}
+	return places;
+}
+
+// The accurate request, performed by the helper process.
+std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation orientation,
+                                   VNRecognizeTextRequest *request, bool detect_language, std::vector<Line> &lines)
+    API_AVAILABLE(macos(10.15)) {
+	NSData *encoded = EncodeTiff(image);
+	if (!encoded) {
 		return "recognition failed: could not hand the image to the helper process";
 	}
 	NSMutableDictionary *query = [@{
@@ -236,7 +255,7 @@ std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation 
 // versions hung with six threads waiting for the text recognizer. So each kind gets one at a time.
 // Vision can also wait without an end for a part of macOS that is busy or has died, and then keeps the
 // thread that asked. So it is asked on a thread of its own, and given up after this time; the helper
-// process, which can be stopped, reads the page instead, and all later ones.
+// process, which can be stopped, reads the page instead, and the later ones until Vision answers.
 constexpr int64_t LONGEST_WAIT_SECONDS = 60;
 // What is still asked of a Vision that hung, such as a page that was already waiting.
 constexpr int64_t LONGEST_WAIT_SECONDS_WHEN_STUCK = 5;
@@ -250,15 +269,23 @@ std::string PerformInTime(VNImageRequestHandler *handler, VNRequest *request, st
 	dispatch_semaphore_t done = dispatch_semaphore_create(0);
 	__block BOOL performed = NO;
 	__block NSError *failure = nil;
+	const auto is_late = std::make_shared<std::atomic<bool>>(false);
 	// The block holds on to the picture, which has its own copy of the pixels.
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
 	  NSError *reason = nil;
 	  performed = [handler performRequests:@[ request ] error:&reason];
 	  failure = reason;
 	  dispatch_semaphore_signal(done);
+	  if (*is_late) {
+		  vision_is_stuck = false; // it was slow, such as on a busy Mac that had to compile the models
+	  }
 	});
 	if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, seconds * NSEC_PER_SEC)) != 0) {
+		*is_late = true;
 		vision_is_stuck = true;
+		if (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW) == 0) {
+			vision_is_stuck = false; // it ended just now
+		}
 		[request cancel];
 		return "Vision gave no answer in " + std::to_string(seconds) + " seconds";
 	}
@@ -675,14 +702,21 @@ void AddMissedLines(CGImageRef image, const Options &opt, std::vector<Line> &lin
 	if (lines.empty() || 2 * upright <= lines.size()) {
 		return; // the finder expects upright text
 	}
-	VNDetectTextRectanglesRequest *finder = [[VNDetectTextRectanglesRequest alloc] init];
-	VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
-	if (vision_is_stuck || !PerformInTime(handler, finder, finding_text).empty()) {
-		return;
+	std::vector<CGRect> places;
+	bool is_found = false;
+	if (!vision_is_stuck) {
+		VNDetectTextRectanglesRequest *finder = [[VNDetectTextRectanglesRequest alloc] init];
+		VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
+		is_found = PerformInTime(handler, finder, finding_text).empty();
+		for (VNTextObservation *seen in finder.results) {
+			places.push_back(seen.boundingBox);
+		}
+	}
+	if (!is_found) {
+		places = PlacesInHelper(image);
 	}
 	size_t tries = 0;
-	for (VNTextObservation *seen in finder.results) {
-		const CGRect box = seen.boundingBox;
+	for (const CGRect box : places) {
 		double covered = 0;
 		for (const auto &line : lines) {
 			const CGRect shared = CGRectIntersection(box, line.box);
@@ -990,6 +1024,37 @@ bool VisionAvailable() {
 		return true;
 	}
 	return false;
+}
+
+bool VisionReads(const std::string &language) {
+	if (@available(macOS 13.0, *)) {
+		static std::mutex lock;
+		static std::map<std::string, bool> known;
+		const std::lock_guard<std::mutex> guard(lock);
+		const auto found = known.find(language);
+		if (found != known.end()) {
+			return found->second;
+		}
+		@autoreleasepool {
+			std::string error;
+			VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc] init];
+			const bool reads = language == "auto" || VisionLanguages(request, language, error) != nil;
+			known[language] = reads;
+			return reads;
+		}
+	}
+	return false;
+}
+
+bool AreVisionSettings(const std::vector<std::pair<std::string, std::string>> &vars) {
+	return std::all_of(vars.begin(), vars.end(), [](const std::pair<std::string, std::string> &setting) {
+		for (const char *key : {"recognition_level", "language_correction", "custom_words", "minimum_text_height"}) {
+			if (setting.first == key) {
+				return true;
+			}
+		}
+		return false;
+	});
 }
 
 TextResult RecognizeVisionText(const unsigned char *data, int width, int height, int bytes_per_row,

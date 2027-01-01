@@ -23,12 +23,12 @@ FROM read_pdf('__TEST_DIR__/ocr_scanned.pdf', auto_ocr := false);
 true	false	true
 
 query I
-SELECT count(*) > 0 FROM read_pdf('__TEST_DIR__/ocr_scanned.pdf', grain := 'element');
+SELECT count(*) > 0 FROM read_pdf('__TEST_DIR__/ocr_scanned.pdf', grain := 'element', ocr_backend := 'tesseract');
 ----
 true
 
 query I
-SELECT count(*) > 0 FROM read_pdf('__TEST_DIR__/ocr_scanned.pdf', grain := 'chunk');
+SELECT count(*) > 0 FROM read_pdf('__TEST_DIR__/ocr_scanned.pdf', grain := 'chunk', ocr_backend := 'tesseract');
 ----
 true
 
@@ -37,7 +37,7 @@ true
 query I
 WITH src AS (
   SELECT row_number() OVER (ORDER BY round(x0, 1), y0, word) AS rn, word, x0, y0
-  FROM read_pdf_words('test/data/scanned.pdf', ocr := true, ocr_retry := false)
+  FROM read_pdf_words('test/data/scanned.pdf', ocr := true, ocr_retry := false, ocr_backend := 'tesseract')
 ), dst AS (
   SELECT row_number() OVER (ORDER BY round(x0, 1), y0, word) AS rn, word, x0, y0, source
   FROM read_pdf_words('__TEST_DIR__/ocr_scanned.pdf', auto_ocr := false)
@@ -144,7 +144,7 @@ SELECT * FROM pdf_ocr('test/data/ocr_cropped_90.pdf', '__TEST_DIR__/ocr_cropped_
 
 query I
 WITH src AS (
- SELECT word, x0, y0 FROM read_pdf_words('test/data/ocr_cropped_90.pdf', ocr := true, ocr_retry := false)
+ SELECT word, x0, y0 FROM read_pdf_words('test/data/ocr_cropped_90.pdf', ocr := true, ocr_retry := false, ocr_backend := 'tesseract')
 ), dst AS (
  SELECT word, x0, y0 FROM read_pdf_words('__TEST_DIR__/ocr_cropped_90.pdf', auto_ocr := false)
 )
