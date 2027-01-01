@@ -8,6 +8,7 @@
 #include "ocr_ops.hpp"
 #include "ocr_renderer.hpp"
 #include "pdf_interrupt.hpp"
+#include "png_writer.hpp"
 #include "vision_ocr.hpp"
 
 #include <tesseract/baseapi.h>
@@ -151,23 +152,21 @@ TextResult RecognizeExternal(const unsigned char *data, int width, int height, i
 	if (!data || width <= 0 || height <= 0) {
 		return out;
 	}
+	if (opt.external_plugin.empty() && opt.read_png) {
+		pdf_interrupt::Check();
+		out.text = opt.read_png(
+		    pdf_png::Encode({reinterpret_cast<const char *>(data), width, height, static_cast<size_t>(bytes_per_row),
+		                     format == ImageFormat::RGB24 ? pdf_png::Format::RGB : pdf_png::Format::BGRX, opt.dpi}));
+		return out;
+	}
 	if (opt.external_plugin.empty()) {
-		// No plugin, no shell: the SQL pipeline is the supported path.
-		// Message is actionable — points at pdf_render + llm.
 		if (opt.best_effort) {
 			return out;
 		}
-		std::string msg = "external OCR: no plugin loaded. Either (a) pass "
-		                  "ocr_plugin := '/path/to/libyour_ocr.so' implementing the "
-		                  "pdf_ocr_plugin_recognize C ABI (see ocr_ops.hpp), or (b) render "
-		                  "pages with pdf_render and send the PNG BLOB to a "
-		                  "vision-LLM via the DuckDB llm/ai extension (SOTA path without "
-		                  "recompiling the extension).";
-		if (!opt.external_endpoint.empty()) {
-			msg += " Note: ocr_endpoint was set but in-process HTTP is not wired "
-			       "(no shell-out); use the SQL image pipeline instead.";
-		}
-		throw std::runtime_error(msg);
+		throw std::runtime_error(
+		    "external OCR: give ocr_endpoint := 'http://127.0.0.1:8080/v1/chat/completions', the "
+		    "address of a server with a vision model, or ocr_plugin := '/path/to/libyour_ocr.so', a "
+		    "library with the C interface of ocr_ops.hpp");
 	}
 	std::lock_guard<std::mutex> guard(PluginMutex());
 	PluginHandle plugin = LoadPlugin(opt.external_plugin);

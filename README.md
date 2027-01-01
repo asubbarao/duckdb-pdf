@@ -562,10 +562,9 @@ A model that is not installed is an error that names the package to install.
 | `ocr_config` | | A Tesseract config file, or the name of one in the model directory. `ocr_vars` win over it. |
 | `ocr_verify_layer` | false | Page grain only: read pages with a text layer too, and replace a layer that does not match. |
 | `ocr_layer_agreement` | 0.5 | Page grain only: the share of words, 0 to 1, that has to match for the layer to stay. |
-| `ocr_backend` | `'tesseract'` | `'vision'` for Apple Vision, or `'external'` with `ocr_plugin`. |
+| `ocr_backend` | `'tesseract'` | `'vision'` for Apple Vision, or `'external'` with `ocr_endpoint` or `ocr_plugin`. |
+| `ocr_endpoint` | | The address of a server with a vision model. See [below](#a-vision-model-on-your-own-machine). |
 | `ocr_plugin` | | A shared library with the C interface in `src/include/ocr_ops.hpp`. |
-
-`ocr_endpoint` is accepted and does nothing.
 
 **`ocr_image`** takes a picture as a BLOB, such as PNG, JPEG or TIFF. In `SELECT` it returns the text. In `FROM` it takes
 one constant picture and returns `text`, `confidence` and `format`. The options are those above, with or
@@ -614,6 +613,22 @@ on 15. Both read about equally well: Vision found 97% of the words and Tesseract
 On macOS 27 Vision can leave out a last line of one word, and close the last word of a line with Polish letters that are not
 there (`$130,081.42` as `$130,081.4ąśą`). The `accurate` level looks for both and reads those places again. This
 finds most of them, not all: a page drawn at 150 dpi instead of 300 can hold a word more.
+
+### A vision model on your own machine
+
+With `ocr_backend := 'external'` and `ocr_endpoint`, each page goes as a picture to a server that speaks OpenAI's chat
+format, such as `llama-server` of llama.cpp. Its answer is the text of the page, with the temperature at 0. It needs the
+`httpfs` extension. Nothing else of the page leaves the process, and a model on `127.0.0.1` keeps it on your machine.
+
+```sql
+SELECT text FROM read_pdf('scan.pdf', first_page := 7, last_page := 7, ocr := true, ocr_dpi := 140,
+                          ocr_backend := 'external', ocr_endpoint := 'http://127.0.0.1:8080/v1/chat/completions');
+```
+
+Such a model is slow and can write what is not there, so give it the pages that the fast reader fails on. Markdown and
+HTML tables come as the model writes them; words have no boxes. Without `ocr_dpi` a page has 300 dots per inch, more than
+most small models take: 140 makes the longer side of a letter page 1540 pixels. `ocr_vars` takes `prompt`, `model` and
+`max_tokens`. A page that the server does not finish is an error, not a shorter text.
 
 ## Pictures (macOS)
 

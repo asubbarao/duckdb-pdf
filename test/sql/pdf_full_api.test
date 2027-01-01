@@ -202,6 +202,18 @@ SELECT * FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_backend := 'ext
 ----
 external
 
+# A server that is not there is an error, also where OCR is only a fallback: a page without its text
+# would look like an empty one.
+statement error
+SELECT * FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'external', ocr_endpoint := 'http://127.0.0.1:9/v1/chat/completions');
+----
+ocr_endpoint
+
+statement error
+SELECT * FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'external', ocr_endpoint := 'http://127.0.0.1:9/v1', ocr_vars := MAP {'temperature': '1'});
+----
+unknown ocr_vars key 'temperature'
+
 # external + auto_ocr on image-only is best-effort empty (no plugin, no crash)
 query I
 SELECT text = '' AND used_ocr = false

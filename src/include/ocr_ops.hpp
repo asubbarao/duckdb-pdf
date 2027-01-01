@@ -36,9 +36,8 @@
 //        shared library and call the C ABI below (pdf_ocr_plugin_recognize).
 //        This is how a Paddle/Surya/custom vision model plugs in without
 //        recompiling read_pdf.
-//     2. Otherwise return an empty result (best_effort) or throw with a
-//        message pointing at table/scalar pdf_render + the DuckDB llm/ai
-//        extension as the SQL pipeline for vision-LLM OCR.
+//     2. Otherwise Options::read_png, which asks a model behind ocr_endpoint.
+//     3. Otherwise return an empty result (best_effort) or throw.
 //
 // External plugin C ABI (stable, C linkage):
 //   extern "C" int pdf_ocr_plugin_recognize(
@@ -57,6 +56,7 @@
 //===--------------------------------------------------------------------===//
 #pragma once
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -91,11 +91,9 @@ struct Options {
 	// Absolute/relative path to a shared library implementing the C ABI above.
 	// Only consulted when backend == External.
 	std::string external_plugin;
-	// Reserved for a future in-process HTTP client. Currently never contacted
-	// from this TU (no shell, no network). Callers that set it get a clearer
-	// error message pointing at the SQL pdf_render → llm pipeline instead
-	// of a silent empty OCR result when no plugin is loaded.
-	std::string external_endpoint;
+	// Reads a page, given as a PNG, through a model behind an HTTP endpoint (ocr_endpoint.cpp).
+	// Consulted when backend == External and there is no plugin.
+	std::function<std::string(const std::string &png)> read_png;
 	// Tess SetVariable key/value pairs applied after Init (and after config).
 	// Same surface as the Tesseract CLI `-c name=value` / config-file params
 	// (e.g. tessedit_char_whitelist, classify_bln_numeric_mode).

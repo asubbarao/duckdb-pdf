@@ -1,6 +1,7 @@
 // Named parameters shared by the readers.
 #include "pdf_options.hpp"
 #include "pdf_input.hpp"
+#include "ocr_endpoint.hpp"
 
 namespace duckdb {
 namespace pdf {
@@ -35,7 +36,10 @@ void ParseStringMapValueStd(const Value &v, std::vector<std::pair<std::string, s
 	}
 }
 
-void PdfCheckOcrPaths(ClientContext &context, const PdfOptions &opt) {
+void PdfCheckOcrPaths(ClientContext &context, PdfOptions &opt) {
+	if (!opt.ocr_endpoint.empty() && opt.ocr_plugin.empty()) {
+		opt.read_png = OcrThroughEndpoint(context, opt);
+	}
 	if (!opt.ocr_plugin.empty()) {
 		PdfCheckProcessAccess(context);
 		PdfCheckAccess(context, opt.ocr_plugin);
