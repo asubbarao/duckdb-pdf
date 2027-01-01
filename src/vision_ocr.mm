@@ -237,8 +237,11 @@ std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation 
 constexpr int64_t LONGEST_WAIT_SECONDS = 60;
 std::atomic<bool> vision_is_stuck {false};
 
-// Performs the request. False when it failed or did not end in time.
+// Performs the request. False when it failed or did not end in time. Vision reads one page at a time
+// anyway, and hung with many waiting, so that only two are handed to it at once.
 bool PerformInTime(VNImageRequestHandler *handler, VNRequest *request) {
+	static dispatch_semaphore_t places = dispatch_semaphore_create(2);
+	dispatch_semaphore_wait(places, DISPATCH_TIME_FOREVER);
 	dispatch_semaphore_t done = dispatch_semaphore_create(0);
 	__block BOOL performed = NO;
 	// The block holds on to the picture, which has its own copy of the pixels.
@@ -246,11 +249,14 @@ bool PerformInTime(VNImageRequestHandler *handler, VNRequest *request) {
 	  performed = [handler performRequests:@[ request ] error:nil];
 	  dispatch_semaphore_signal(done);
 	});
-	if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, LONGEST_WAIT_SECONDS * NSEC_PER_SEC)) != 0) {
+	const bool has_ended =
+	    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, LONGEST_WAIT_SECONDS * NSEC_PER_SEC)) == 0;
+	if (!has_ended) {
 		vision_is_stuck = true;
-		return false;
+		[request cancel];
 	}
-	return performed;
+	dispatch_semaphore_signal(places);
+	return has_ended && performed;
 }
 
 // One recognition pass with the request configured from `opt`. Returns an
