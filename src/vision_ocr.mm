@@ -16,6 +16,7 @@
 #import <Vision/Vision.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -230,6 +231,28 @@ std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation 
 	return std::string();
 }
 
+// Vision can wait without an end for a part of macOS that is busy or has died, and then keeps the
+// thread that asked. So it is asked on a thread of its own, and given up after this time; the
+// helper process, which can be stopped, reads the page instead, and all later ones.
+constexpr int64_t LONGEST_WAIT_SECONDS = 60;
+std::atomic<bool> vision_is_stuck {false};
+
+// Performs the request. False when it failed or did not end in time.
+bool PerformInTime(VNImageRequestHandler *handler, VNRequest *request) {
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	__block BOOL performed = NO;
+	// The block holds on to the picture, which has its own copy of the pixels.
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+	  performed = [handler performRequests:@[ request ] error:nil];
+	  dispatch_semaphore_signal(done);
+	});
+	if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, LONGEST_WAIT_SECONDS * NSEC_PER_SEC)) != 0) {
+		vision_is_stuck = true;
+		return false;
+	}
+	return performed;
+}
+
 // One recognition pass with the request configured from `opt`. Returns an
 // error message, or an empty string on success.
 std::string ReadOnce(CGImageRef image, CGImagePropertyOrientation orientation, const Options &opt,
@@ -272,14 +295,14 @@ std::string ReadOnce(CGImageRef image, CGImagePropertyOrientation orientation, c
 			if (@available(macOS 27.0, *)) {
 				in_helper = !settings.fast && VisionModelsMissing();
 			}
+			in_helper = in_helper || (!settings.fast && vision_is_stuck);
 			if (!in_helper) {
 				VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image
 				                                                                    orientation:orientation
 				                                                                        options:@{}];
-				NSError *failure = nil;
-				if (![handler performRequests:@[ request ] error:&failure]) {
+				if (!PerformInTime(handler, request)) {
 					if (settings.fast) {
-						return "recognition failed: " + FromNSString(failure.localizedDescription);
+						return std::string("recognition failed");
 					}
 					in_helper = true;
 				}
@@ -530,7 +553,7 @@ void AddMissedLines(CGImageRef image, const Options &opt, std::vector<Line> &lin
 	}
 	VNDetectTextRectanglesRequest *finder = [[VNDetectTextRectanglesRequest alloc] init];
 	VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
-	if (![handler performRequests:@[ finder ] error:nil]) {
+	if (vision_is_stuck || !PerformInTime(handler, finder)) {
 		return;
 	}
 	size_t tries = 0;
@@ -594,8 +617,12 @@ std::string RecognizeLines(CGImageRef image, const Options &opt, bool want_token
 
 CGImageRef CreateImage(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format) {
 	const bool rgb24 = format == ImageFormat::RGB24;
-	CGDataProviderRef provider = CGDataProviderCreateWithData(
-	    nullptr, data, static_cast<size_t>(bytes_per_row) * static_cast<size_t>(height), nullptr);
+	// A copy, since a request that hangs keeps the picture.
+	CFDataRef pixels = CFDataCreate(nullptr, data, static_cast<CFIndex>(bytes_per_row) * height);
+	CGDataProviderRef provider = pixels ? CGDataProviderCreateWithCFData(pixels) : nullptr;
+	if (pixels) {
+		CFRelease(pixels);
+	}
 	if (!provider) {
 		return nullptr;
 	}
@@ -614,7 +641,7 @@ CGImageRef CreateImage(const unsigned char *data, int width, int height, int byt
 // Decodes with ImageIO and reads the EXIF orientation so photos come out upright.
 CGImageRef DecodeImage(const unsigned char *data, size_t size, CGImagePropertyOrientation &orientation) {
 	orientation = kCGImagePropertyOrientationUp;
-	CFDataRef bytes = CFDataCreateWithBytesNoCopy(nullptr, data, static_cast<CFIndex>(size), kCFAllocatorNull);
+	CFDataRef bytes = CFDataCreate(nullptr, data, static_cast<CFIndex>(size));
 	CGImageSourceRef source = bytes ? CGImageSourceCreateWithData(bytes, nullptr) : nullptr;
 	CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, nullptr) : nullptr;
 	if (image) {
