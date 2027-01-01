@@ -614,7 +614,7 @@ void MendEndings(CGImageRef image, const Options &opt, std::vector<Line> &lines)
 }
 
 // Vision now and then reads a few lines once more as a single slanted one, much taller than the
-// others, whose words are a mix of theirs. Takes it out.
+// others, whose words are mostly theirs. Takes it out.
 void DropSlantedDoubles(std::vector<Line> &lines) {
 	std::vector<double> heights;
 	for (const auto &line : lines) {
@@ -626,20 +626,31 @@ void DropSlantedDoubles(std::vector<Line> &lines) {
 	std::nth_element(heights.begin(), heights.begin() + static_cast<std::ptrdiff_t>(heights.size() / 2), heights.end());
 	const double usual = heights[heights.size() / 2];
 	const std::vector<Line> all = lines;
-	lines.erase(std::remove_if(lines.begin(), lines.end(),
-	                           [&](const Line &line) {
-		                           size_t inside = 0;
-		                           for (const auto &other : all) {
-			                           inside += other.box.size.height < 0.7 * line.box.size.height &&
-			                                     other.box.size.width > 0.5 * line.box.size.width &&
-			                                     CGRectGetMidY(other.box) > CGRectGetMinY(line.box) &&
-			                                     CGRectGetMidY(other.box) < CGRectGetMaxY(line.box) &&
-			                                     CGRectGetMinX(other.box) < CGRectGetMidX(line.box) &&
-			                                     CGRectGetMaxX(other.box) > CGRectGetMidX(line.box);
-		                           }
-		                           return line.box.size.height > 2 * usual && inside >= 2;
-	                           }),
-	            lines.end());
+	const auto is_double = [&](const Line &line) {
+		std::string covered = " ";
+		size_t inside = 0;
+		for (const auto &other : all) {
+			if (other.box.size.height < 0.7 * line.box.size.height && other.box.size.width > 0.5 * line.box.size.width &&
+			    CGRectGetMidY(other.box) > CGRectGetMinY(line.box) && CGRectGetMidY(other.box) < CGRectGetMaxY(line.box) &&
+			    CGRectGetMinX(other.box) < CGRectGetMidX(line.box) && CGRectGetMaxX(other.box) > CGRectGetMidX(line.box)) {
+				inside++;
+				covered += other.text + " ";
+			}
+		}
+		if (line.box.size.height <= 2 * usual || inside < 2) {
+			return false;
+		}
+		// A stamp is slanted and tall too, but its words are its own.
+		size_t words = 0, known = 0;
+		for (size_t from = 0; from < line.text.size();) {
+			const size_t end = std::min(line.text.find(' ', from), line.text.size());
+			words++;
+			known += covered.find(" " + line.text.substr(from, end - from)) != std::string::npos; // or its start
+			from = end + 1;
+		}
+		return 2 * known >= words;
+	};
+	lines.erase(std::remove_if(lines.begin(), lines.end(), is_double), lines.end());
 }
 
 // Adds the lines that Vision sees on the page but did not read.
