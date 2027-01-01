@@ -351,17 +351,37 @@ static bool ElemInRunningBand(double y0, double page_h, bool &in_header, bool &i
 	return in_header || in_footer;
 }
 
-static void ElemDemoteRunningHeaders(std::vector<PdfElementRow> &rows, const std::map<int, double> &page_h) {
+// The bands belong to the page as it is read, but a row's box is on the page as it is
+// displayed: on a page turned a quarter, the top of the text is at the left or right edge.
+static bool ElemRowInRunningBand(const PdfElementRow &row, const std::map<int, const PdfElementPage *> &pages,
+                                 bool &in_header, bool &in_footer) {
+	auto it = pages.find(row.page_number);
+	if (it == pages.end()) {
+		return ElemInRunningBand(row.y0, 0.0, in_header, in_footer);
+	}
+	auto &page = *it->second;
+	switch (page.rotation) {
+	case 1:
+		return ElemInRunningBand(page.width - row.x1, page.width, in_header, in_footer);
+	case 2:
+		return ElemInRunningBand(page.height - row.y1, page.height, in_header, in_footer);
+	case 3:
+		return ElemInRunningBand(row.x0, page.width, in_header, in_footer);
+	default:
+		return ElemInRunningBand(row.y0, page.height, in_header, in_footer);
+	}
+}
+
+static void ElemDemoteRunningHeaders(std::vector<PdfElementRow> &rows,
+                                     const std::map<int, const PdfElementPage *> &pages) {
 	std::map<string, std::set<int>> header_pages;
 	std::map<string, std::set<int>> footer_pages;
 	for (auto &row : rows) {
 		if (row.element_type != "heading") {
 			continue;
 		}
-		auto it = page_h.find(row.page_number);
-		double ph = it == page_h.end() ? 0.0 : it->second;
 		bool in_header = false, in_footer = false;
-		ElemInRunningBand(row.y0, ph, in_header, in_footer);
+		ElemRowInRunningBand(row, pages, in_header, in_footer);
 		if (in_header) {
 			header_pages[row.text].insert(row.page_number);
 		}
@@ -373,10 +393,8 @@ static void ElemDemoteRunningHeaders(std::vector<PdfElementRow> &rows, const std
 		if (row.element_type != "heading") {
 			continue;
 		}
-		auto it = page_h.find(row.page_number);
-		double ph = it == page_h.end() ? 0.0 : it->second;
 		bool in_header = false, in_footer = false;
-		if (!ElemInRunningBand(row.y0, ph, in_header, in_footer)) {
+		if (!ElemRowInRunningBand(row, pages, in_header, in_footer)) {
 			continue;
 		}
 		int n = 0;
@@ -895,6 +913,7 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 	auto dimensions = PageDisplayDimensions(*page);
 	out.page_number = page_idx + 1;
 	out.height = dimensions.second;
+	out.width = dimensions.first;
 	std::vector<pdf_page::Word> boxes;
 	pdf_ocr::WordsResult ocr;
 	out.is_ocr = LoadWordsForPage(page, opt, boxes, ocr);
@@ -938,6 +957,10 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 		ElemFindDrawnBullets(words, page.Dots());
 	}
 	if (!words.empty()) {
+		const int rotation = words.front().rotation & 3;
+		if (std::all_of(words.begin(), words.end(), [&](const ElemWord &w) { return (w.rotation & 3) == rotation; })) {
+			out.rotation = rotation;
+		}
 		out.lines = ElemBuildLines(std::move(words), dimensions.first, dimensions.second);
 	}
 	return out;
@@ -955,9 +978,9 @@ double DocumentBodySize(const std::vector<PdfElementPage> &pages) {
 
 std::vector<PdfElementRow> ClassifyElements(const std::vector<PdfElementPage> &pages) {
 	std::vector<PdfElementRow> rows;
-	std::map<int, double> page_h; // 1-based page -> display height
+	std::map<int, const PdfElementPage *> pages_by_number;
 	for (auto &page : pages) {
-		page_h[page.page_number] = page.height;
+		pages_by_number[page.page_number] = &page;
 	}
 	const double body_size = DocumentBodySize(pages);
 	for (auto &page : pages) {
@@ -972,7 +995,7 @@ std::vector<PdfElementRow> ClassifyElements(const std::vector<PdfElementPage> &p
 		}
 		ElemEmitPageBlocks(page.lines, page.page_number, page_body_size, rows);
 	}
-	ElemDemoteRunningHeaders(rows, page_h);
+	ElemDemoteRunningHeaders(rows, pages_by_number);
 	return rows;
 }
 

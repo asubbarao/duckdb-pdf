@@ -410,6 +410,22 @@ WHERE element_type = 'heading' AND text = 'RUNNING HEADER';
 ----
 1
 
+# The same pages turned: the bands are where the text is read, not where it is displayed.
+
+foreach turn 90 180 270
+
+statement ok
+SELECT pdf_pages('test/data/running_header.pdf', '__TEST_DIR__/running_header_${turn}.pdf', {rotate: ${turn}});
+
+query II
+SELECT element_type, COUNT(*) FROM read_pdf('__TEST_DIR__/running_header_${turn}.pdf', grain := 'element')
+WHERE text = 'RUNNING HEADER' GROUP BY element_type ORDER BY element_type;
+----
+heading	1
+other	6
+
+endloop
+
 # ── error handling ────────────────────────────────────────────────────────────
 
 # Native filesystem errors may normalize this to an absolute Windows path.
