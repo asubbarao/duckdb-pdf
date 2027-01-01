@@ -12,8 +12,19 @@ namespace pdf_ocr {
 // letters to an engine, and a page can come out empty because of them. Leaves a dark band with writing on it alone.
 void ClearBed(Pix *grey, int dpi);
 
-// The share, 0 to 1, of the letter-sized marks on the page that are in none of the words. 0 when there are hardly any.
-double UnreadShare(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format, int dpi,
-                   const std::vector<Word> &words);
+// The picture in grey, 8 bits. Null when there is no memory. The caller frees it.
+Pix *GreyPicture(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format);
+
+// The letter-sized marks on the page, in the units of Word. Takes a grey page whose bed is cleared.
+std::vector<Box> LetterMarks(Pix *grey, int dpi);
+
+// The share, 0 to 1, of the marks that are in none of the words. 0 when there are hardly any marks.
+double UnreadShare(const std::vector<Box> &marks, const std::vector<Word> &words);
+
+// The areas where several unread marks stand together, the one with the most first.
+std::vector<Box> UnreadAreas(const std::vector<Box> &marks, const std::vector<Word> &words);
+
+// Whether the lines of text in the picture run up and down.
+bool LinesRunDown(Pix *grey);
 
 } // namespace pdf_ocr

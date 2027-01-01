@@ -2770,13 +2770,10 @@ const char *BackendName(Backend b) {
 
 // Reads the page in a photo from its flat picture, and puts the words back where they stand in
 // the photo. Their upright boxes stay those of the flat page, at the top left of the photo.
-static WordsResult ReadWords(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
-                             const Options &opt);
-
 static WordsResult ReadFlatPage(const FlatPage &flat, int height, const Options &opt) {
 	const int flat_width = pixGetWidth(flat.pix), flat_height = pixGetHeight(flat.pix);
 	const auto pixels = RgbBytes(flat.pix);
-	auto read = ReadWords(pixels.data(), flat_width, flat_height, flat_width * 3, ImageFormat::RGB24, opt);
+	auto read = RecognizeWords(pixels.data(), flat_width, flat_height, flat_width * 3, ImageFormat::RGB24, opt);
 	const double points = 72.0 / (opt.dpi > 0 ? opt.dpi : 300), lower = (height - flat_height) * points;
 	for (auto &word : read.words) {
 		const Box box = flat.InPhoto(
@@ -2833,7 +2830,11 @@ TextResult RecognizeText(const unsigned char *data, int width, int height, int b
 	                ? RecognizeVisionText(data, width, height, bytes_per_row, format, opt)
 	                : RecognizeTesseractText(data, width, height, bytes_per_row, format, opt);
 	if (!HasGlyphs(read.text)) {
-		read.unread = UnreadShare(data, width, height, bytes_per_row, format, opt.dpi, {});
+		if (Pix *grey = GreyPicture(data, width, height, bytes_per_row, format)) {
+			ClearBed(grey, opt.dpi);
+			read.unread = UnreadShare(LetterMarks(grey, opt.dpi), {});
+			pixDestroy(&grey);
+		}
 	}
 	return read;
 }
@@ -2861,10 +2862,6 @@ static WordsResult ReadWords(const unsigned char *data, int width, int height, i
 			wr.words.push_back(std::move(w));
 		}
 		return wr;
-	}
-	FlatPage flat;
-	if (FindFlatPage(data, width, height, bytes_per_row, format, opt, flat)) {
-		return ReadFlatPage(flat, height, opt);
 	}
 	if (opt.backend == Backend::Vision) {
 		auto read = RecognizeVisionWords(data, width, height, bytes_per_row, format, opt);
@@ -2897,32 +2894,216 @@ static size_t CountLetters(const WordsResult &read) {
 	return letters;
 }
 
+// What one engine makes of a part of the page that was cut out, in points of the page.
+struct PartRead {
+	std::vector<Word> words;
+	double score = 0; // letters, weighed with the confidence
+};
+
+static PartRead ReadPart(Pix *part, int quads, double left, double lower, double points, const Options &opt) {
+	static constexpr int LEAST_SURE_VISION = 45, LEAST_SURE_TESSERACT = 65;
+	PartRead out;
+	Pix *turned = quads ? pixRotateOrth(part, quads) : pixClone(part);
+	if (!turned) {
+		return out;
+	}
+	const int width = pixGetWidth(turned), height = pixGetHeight(turned);
+	std::vector<unsigned char> pixels(static_cast<size_t>(width) * height * 3);
+	for (int y = 0; y < height; y++) {
+		const l_uint32 *line = pixGetData(turned) + static_cast<size_t>(y) * pixGetWpl(turned);
+		for (int x = 0; x < width; x++) {
+			std::fill_n(&pixels[(static_cast<size_t>(y) * width + x) * 3], 3,
+			            static_cast<unsigned char>(GET_DATA_BYTE(line, x)));
+		}
+	}
+	pixDestroy(&turned);
+	auto read = ReadWords(pixels.data(), width, height, width * 3, ImageFormat::RGB24, opt);
+	if (read.confidence < (read.backend_used == Backend::Vision ? LEAST_SURE_VISION : LEAST_SURE_TESSERACT)) {
+		return out;
+	}
+	out.score = static_cast<double>(CountLetters(read)) * read.confidence;
+	const double scale = (opt.dpi > 0 ? opt.dpi : 300) / 72.0;
+	for (auto &word : read.words) {
+		int x0 = static_cast<int>(word.x0 * scale), x1 = static_cast<int>(word.x1 * scale);
+		int y0 = height - static_cast<int>(word.y1 * scale), y1 = height - static_cast<int>(word.y0 * scale);
+		UnturnBox(90 * quads, pixGetWidth(part), pixGetHeight(part), x0, y0, x1, y1);
+		word.x0 = left + x0 * points;
+		word.x1 = left + x1 * points;
+		word.y0 = lower + (pixGetHeight(part) - y1) * points;
+		word.y1 = lower + (pixGetHeight(part) - y0) * points;
+		out.words.push_back(std::move(word));
+	}
+	return out;
+}
+
+// Reads the parts of the page again whose ink no word covers: each cut out, larger, without what was read already, and
+// turned when its lines run up or down. Adds words and changes none.
+static void ReadLeftovers(Pix *grey, const std::vector<Box> &marks, const Options &first, WordsResult &read) {
+	static constexpr size_t MOST_PARTS = 5;
+	static constexpr double MARGIN = 6;              // points
+	static constexpr int SMALL = 36, LONGEST = 6000; // pixels
+	const int dpi = first.dpi > 0 ? first.dpi : 300, width = pixGetWidth(grey), height = pixGetHeight(grey);
+	const double scale = dpi / 72.0;
+	auto areas = UnreadAreas(marks, read.words);
+	if (areas.size() > MOST_PARTS) {
+		areas.resize(MOST_PARTS);
+	}
+	if (areas.empty()) {
+		return;
+	}
+	Pix *page = pixCopy(nullptr, grey);
+	for (const auto &word : read.words) {
+		BOX *box = boxCreate(static_cast<int>(word.x0 * scale), static_cast<int>(height - word.y1 * scale),
+		                     static_cast<int>((word.x1 - word.x0) * scale) + 1,
+		                     static_cast<int>((word.y1 - word.y0) * scale) + 1);
+		pixSetInRectArbitrary(page, box, 255);
+		boxDestroy(&box);
+	}
+	int line = -1;
+	for (const auto &word : read.words) {
+		line = std::max(line, word.line);
+	}
+	double below = 0; // parts that stand another way than the page come after it
+	for (const auto &area : areas) {
+		pdf_interrupt::Check();
+		const int x0 = std::max(0, static_cast<int>((area.x0 - MARGIN) * scale)),
+		          x1 = std::min(width, static_cast<int>((area.x1 + MARGIN) * scale));
+		const int y0 = std::max(0, static_cast<int>(height - (area.y1 + MARGIN) * scale)),
+		          y1 = std::min(height, static_cast<int>(height - (area.y0 - MARGIN) * scale));
+		BOX *box = boxCreate(x0, y0, x1 - x0, y1 - y0);
+		Pix *part = pixClipRectangle(page, box, nullptr);
+		boxDestroy(&box);
+		if (!part) {
+			continue;
+		}
+		std::vector<double> heights;
+		for (const auto &mark : marks) {
+			if (mark.x0 >= area.x0 && mark.x1 <= area.x1 && mark.y0 >= area.y0 && mark.y1 <= area.y1) {
+				heights.push_back((mark.y1 - mark.y0) * scale);
+			}
+		}
+		std::nth_element(heights.begin(), heights.begin() + heights.size() / 2, heights.end());
+		double larger = 1;
+		if (heights[heights.size() / 2] < SMALL && 2 * std::max(x1 - x0, y1 - y0) < LONGEST) {
+			if (Pix *twice = pixScaleGrayLI(part, 2.0f, 2.0f)) {
+				pixDestroy(&part);
+				part = twice;
+				larger = 2;
+			}
+		}
+		Options opt = first;
+		opt.dpi = static_cast<int>(dpi * larger);
+		opt.best_effort = true;
+		const double points = 1.0 / (scale * larger), left = x0 / scale, lower = (height - y1) / scale;
+		PartRead best;
+		int turn = 0;
+		const auto consider = [&](int quads, const Options &options, double better) {
+			auto other = ReadPart(part, quads, left, lower, points, options);
+			if (other.score > better * best.score) {
+				best = std::move(other);
+				turn = 90 * quads;
+			}
+		};
+		const bool is_sideways = LinesRunDown(part);
+		for (const int quads : is_sideways ? std::vector<int> {1, 3} : std::vector<int> {0}) {
+			consider(quads, opt, 1.0);
+		}
+		// As any language, and with the other engine.
+		if (opt.backend == Backend::Vision) {
+			if (opt.any_language) {
+				Options any = opt;
+				any.language = "auto";
+				consider(turn / 90, any, 1.2);
+			}
+			Options other = opt;
+			other.backend = Backend::Tesseract;
+			other.vars.clear();
+			consider(turn / 90, other, 1.2);
+		}
+		pixDestroy(&part);
+		// A part whose ink is still not in words is a picture or a drawing.
+		size_t inside = 0, covered = 0;
+		for (const auto &mark : marks) {
+			if (mark.x0 >= area.x0 && mark.x1 <= area.x1 && mark.y0 >= area.y0 && mark.y1 <= area.y1) {
+				inside++;
+				covered += UnreadShare(std::vector<Box>(15, mark), best.words) == 0;
+			}
+		}
+		if (best.words.empty() || 3 * covered < inside) {
+			continue;
+		}
+		const double page_width = width / scale, page_height = height / scale;
+		const int base = line + 1;
+		const double top = below - 20;
+		for (auto &word : best.words) {
+			word.line = word.line < 0 ? -1 : base + word.line;
+			line = std::max(line, word.line);
+			const Box here {word.x0, word.y0, word.x1, word.y1};
+			if (turn == read.rotation) {
+				word.upright = TurnBox(here, turn, page_width, page_height);
+			} else {
+				const Box stands = TurnBox(here, turn, page_width, page_height);
+				const double tall = turn % 180 == 0 ? page_height : page_width;
+				word.upright = Box {stands.x0, top + stands.y0 - tall, stands.x1, top + stands.y1 - tall};
+				below = std::min(below, word.upright.y0);
+			}
+			read.words.push_back(std::move(word));
+		}
+	}
+	pixDestroy(&page);
+}
+
 WordsResult RecognizeWords(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
                            const Options &opt) {
+	if (opt.backend == Backend::External) {
+		return ReadWords(data, width, height, bytes_per_row, format, opt);
+	}
+	FlatPage flat;
+	if (FindFlatPage(data, width, height, bytes_per_row, format, opt, flat)) {
+		return ReadFlatPage(flat, height, opt);
+	}
+	Pix *grey = data && width > 0 && height > 0 ? GreyPicture(data, width, height, bytes_per_row, format) : nullptr;
+	std::vector<Box> marks;
+	if (grey) {
+		ClearBed(grey, opt.dpi);
+		marks = LetterMarks(grey, opt.dpi);
+	}
+	struct FreeGrey {
+		Pix *&pix;
+		~FreeGrey() {
+			pixDestroy(&pix);
+		}
+	} free_grey {grey};
 	const auto read_with = [&](const Options &options) {
 		auto read = ReadWords(data, width, height, bytes_per_row, format, options);
-		read.unread = UnreadShare(data, width, height, bytes_per_row, format, options.dpi, read.words);
+		read.unread = UnreadShare(marks, read.words);
 		return read;
 	};
 	if (opt.backend != Backend::Auto) {
 		return read_with(opt);
 	}
+	// What may stay unread, and how much more the other engine has to offer. Found on pages whose text is known.
+	static constexpr double LITTLE = 0.1, MORE = 1.1;
+	static constexpr int SURE_ENOUGH = 70;
 	const Options first = FirstReader(opt);
 	WordsResult best = read_with(first);
-	// How much may stay unread, and what the other engine has to offer. Found on pages whose text is known.
-	static constexpr double LITTLE = 0.15, MORE = 1.1;
-	static constexpr int SURE_ENOUGH = 70;
-	if (!opt.again || first.backend != Backend::Vision || (!best.words.empty() && best.unread <= LITTLE)) {
+	if (!opt.again || !grey || (best.unread <= LITTLE && !(best.words.empty() && !marks.empty()))) {
 		return best;
 	}
-	Options second = first;
-	second.backend = Backend::Tesseract;
-	second.best_effort = true;
-	second.vars.clear();
-	WordsResult other = read_with(second);
-	if (other.confidence >= SURE_ENOUGH &&
-	    static_cast<double>(CountLetters(other)) >= MORE * static_cast<double>(CountLetters(best))) {
-		best = std::move(other);
+	if (first.backend == Backend::Vision) {
+		Options second = first;
+		second.backend = Backend::Tesseract;
+		second.best_effort = true;
+		second.vars.clear();
+		WordsResult other = read_with(second);
+		if (other.confidence >= SURE_ENOUGH &&
+		    static_cast<double>(CountLetters(other)) >= MORE * static_cast<double>(CountLetters(best))) {
+			best = std::move(other);
+		}
+	}
+	if (best.unread > LITTLE) {
+		ReadLeftovers(grey, marks, first, best);
+		best.unread = UnreadShare(marks, best.words);
 	}
 	return best;
 }

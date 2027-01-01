@@ -81,14 +81,15 @@ const char *BackendName(Backend b);
 
 struct Options {
 	std::string language = "eng";
-	int dpi = 300;            // used for leptonica resolution + word PDF-point conversion
-	double smooth = 0.0;      // Gaussian-like descreen radius in tenths of a 300-dpi pixel
-	int psm = 3;              // PSM_AUTO
-	int oem = 3;              // OEM_DEFAULT
-	std::string tessdata_dir; // explicit model dir, or empty for auto-detect
-	bool preprocess = true;   // leptonica grayscale/deskew/binarize/despeckle
-	bool best_effort = false; // missing model / plugin -> empty result, don't throw
-	bool again = true;        // Auto: read a page again that is not read well
+	int dpi = 300;             // used for leptonica resolution + word PDF-point conversion
+	double smooth = 0.0;       // Gaussian-like descreen radius in tenths of a 300-dpi pixel
+	int psm = 3;               // PSM_AUTO
+	int oem = 3;               // OEM_DEFAULT
+	std::string tessdata_dir;  // explicit model dir, or empty for auto-detect
+	bool preprocess = true;    // leptonica grayscale/deskew/binarize/despeckle
+	bool best_effort = false;  // missing model / plugin -> empty result, don't throw
+	bool again = true;         // Auto: read a page again that is not read well
+	bool any_language = false; // Auto: `language` is only the default, so another one may be tried
 	Backend backend = Backend::Tesseract;
 	// Absolute/relative path to a shared library implementing the C ABI above.
 	// Only consulted when backend == External.

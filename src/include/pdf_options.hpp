@@ -21,6 +21,7 @@ struct PdfOptions {
 	vector<int32_t> ocr_dpis;
 	bool ocr_dpi_was_list = false;
 	bool ocr_dpi_was_given = false;
+	bool ocr_language_was_given = false;
 	bool ocr_verify_layer = false;
 	double ocr_layer_agreement = DEFAULT_OCR_LAYER_AGREEMENT;
 	double ocr_smooth = 0.0;    // tenths of a pixel at 300 DPI; 0 disables descreening

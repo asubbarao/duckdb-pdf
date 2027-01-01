@@ -30,6 +30,7 @@ pdf_ocr::Options MakeOcrOptions(const PdfOptions &po, bool best_effort) {
 	o.preprocess = po.ocr_preprocess;
 	o.best_effort = best_effort;
 	o.again = po.ocr_retry;
+	o.any_language = !po.ocr_language_was_given;
 	o.backend = pdf_ocr::BackendFromString(po.ocr_backend, po.function.c_str());
 	o.external_plugin = po.ocr_plugin;
 	o.read_png = po.read_png;
