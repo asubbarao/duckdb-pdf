@@ -8,7 +8,7 @@ require pdf
 # small bold type with hardly any paper between them. Tesseract read two lines as one and the 1 as a 4.
 statement ok
 CREATE TABLE lines AS
-SELECT regexp_replace(unnest(string_split(text, chr(10))), '[|\]]', '', 'g') AS line FROM read_pdf('test/data/scan_tight_table.pdf', ocr := true);
+SELECT regexp_replace(unnest(string_split(text, chr(10))), '[|\]]', '', 'g') AS line FROM read_pdf('test/data/scan_tight_table.pdf', ocr := true, ocr_backend := 'tesseract');
 
 query I
 SELECT count(*) > 290

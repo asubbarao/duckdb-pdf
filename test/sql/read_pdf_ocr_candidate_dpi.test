@@ -7,11 +7,11 @@ require pdf
 query I
 WITH candidates AS (
   SELECT page, ocr_confidence, ocr_dpi_used
-  FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_retry := false, ocr_dpi := [300, 200])
+  FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_retry := false, ocr_dpi := [300, 200], ocr_backend := 'tesseract')
 ), single_300 AS (
-  SELECT page, ocr_confidence FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_retry := false, ocr_dpi := 300)
+  SELECT page, ocr_confidence FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_retry := false, ocr_dpi := 300, ocr_backend := 'tesseract')
 ), single_200 AS (
-  SELECT page, ocr_confidence FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_retry := false, ocr_dpi := 200)
+  SELECT page, ocr_confidence FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_retry := false, ocr_dpi := 200, ocr_backend := 'tesseract')
 )
 SELECT bool_and(c.ocr_dpi_used IN (300, 200))
    AND bool_and(c.ocr_confidence = greatest(a.ocr_confidence, b.ocr_confidence))
@@ -32,21 +32,21 @@ true
 # 96, which gives 5,100 pixels. A letter page stays at 300.
 query III
 SELECT page, ocr_dpi_used, contains(lower(text), 'quick brown fox') AND contains(text, '12345')
-FROM read_pdf('test/data/huge_scan.pdf', ocr := true, ocr_retry := false) ORDER BY page;
+FROM read_pdf('test/data/huge_scan.pdf', ocr := true, ocr_retry := false, ocr_backend := 'tesseract') ORDER BY page;
 ----
 1	96	true
 2	300	true
 
 # A resolution that is asked for is used.
 query I
-SELECT ocr_dpi_used FROM read_pdf('test/data/huge_scan.pdf', ocr := true, ocr_retry := false, ocr_dpi := 110, last_page := 1);
+SELECT ocr_dpi_used FROM read_pdf('test/data/huge_scan.pdf', ocr := true, ocr_retry := false, ocr_dpi := 110, last_page := 1, ocr_backend := 'tesseract');
 ----
 110
 
 # The boxes of the words lie where they do at another resolution.
 query I
-WITH here AS (SELECT word, x0, y0 FROM read_pdf_words('test/data/huge_scan.pdf', ocr := true, ocr_retry := false, last_page := 1)),
-     there AS (SELECT word, x0, y0 FROM read_pdf_words('test/data/huge_scan.pdf', ocr := true, ocr_retry := false, last_page := 1, ocr_dpi := 110))
+WITH here AS (SELECT word, x0, y0 FROM read_pdf_words('test/data/huge_scan.pdf', ocr := true, ocr_retry := false, last_page := 1, ocr_backend := 'tesseract')),
+     there AS (SELECT word, x0, y0 FROM read_pdf_words('test/data/huge_scan.pdf', ocr := true, ocr_retry := false, last_page := 1, ocr_dpi := 110, ocr_backend := 'tesseract'))
 SELECT count(*) >= 9 AND bool_and(abs(here.x0 - there.x0) < 10 AND abs(here.y0 - there.y0) < 10) FROM here JOIN there USING (word);
 ----
 true

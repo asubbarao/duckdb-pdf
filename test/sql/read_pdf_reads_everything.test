@@ -48,3 +48,17 @@ query I
 SELECT DISTINCT ocr_engine FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_psm := 6);
 ----
 tesseract
+
+# A table of numbers that Vision reads half of is Tesseract's, whatever reads first.
+query I
+SELECT len(regexp_extract_all(text, '[0-9]+[.,][0-9]+')) > 290
+FROM read_pdf('test/data/scan_tight_table.pdf', ocr := true);
+----
+true
+
+# The lines of a text on its side are not tied together by the upright stamp beside it.
+query I
+SELECT contains(regexp_replace(text, '\s+', ' ', 'g'), 'of a gas mixture was found by changing the pressure of the mixture')
+FROM read_pdf('test/data/scanner_bed.pdf', ocr := true, first_page := 2, last_page := 2);
+----
+true

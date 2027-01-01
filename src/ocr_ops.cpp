@@ -2894,6 +2894,40 @@ static size_t CountLetters(const WordsResult &read) {
 	return letters;
 }
 
+// The share of the letters that Tesseract read on this thread that are in numbers and in words of its dictionary. On
+// handwriting and drawings it reads marks that are neither, and covers their ink all the same.
+static double ShareInWords(const WordsResult &read) {
+	auto &api = TlsTess().api;
+	double known = 0, all = 0;
+	for (const auto &word : read.words) {
+		const auto from = word.text.find_first_not_of("\"'([{-+$.,|"),
+		           to = word.text.find_last_not_of("\"')]}.,:;!?%|-");
+		if (from == std::string::npos || to == std::string::npos || to < from) {
+			all += static_cast<double>(word.text.size());
+			continue;
+		}
+		const std::string text = word.text.substr(from, to - from + 1);
+		const bool is_number = text.find_first_of("0123456789") != std::string::npos &&
+		                       text.find_first_not_of("0123456789.,:/-+%") == std::string::npos;
+		const auto letters = static_cast<double>(text.size());
+		all += letters;
+		known += is_number || (text.size() >= 3 && api.IsValidWord(text.c_str()) > 0) ? letters : 0;
+	}
+	return all > 0 ? known / all : 0;
+}
+
+// Takes out the words that Tesseract read across the lines of the page, such as an upright stamp on a page that was
+// turned. It reads nonsense there, and such tall boxes tie lines together. Returns whether there were any.
+static bool DropWordsAcross(WordsResult &read) {
+	const auto is_across = [](const Word &word) {
+		return word.text.size() >= 3 && word.upright.y1 - word.upright.y0 > 2.5 * (word.upright.x1 - word.upright.x0);
+	};
+	const auto kept = std::remove_if(read.words.begin(), read.words.end(), is_across);
+	const bool any = kept != read.words.end();
+	read.words.erase(kept, read.words.end());
+	return any;
+}
+
 // What one engine makes of a part of the page that was cut out, in points of the page.
 struct PartRead {
 	std::vector<Word> words;
@@ -3085,9 +3119,14 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 	// What may stay unread, and how much more the other engine has to offer. Found on pages whose text is known.
 	static constexpr double LITTLE = 0.1, MORE = 1.1;
 	static constexpr int SURE_ENOUGH = 70;
+	static constexpr double MOSTLY_WORDS = 0.7;
 	const Options first = FirstReader(opt);
 	WordsResult best = read_with(first);
-	if (!opt.again || !grey || (best.unread <= LITTLE && !(best.words.empty() && !marks.empty()))) {
+	if (!opt.again || !grey) {
+		return best;
+	}
+	const bool is_read = best.unread <= LITTLE && (!best.words.empty() || marks.empty());
+	if (is_read && first.backend == Backend::Vision) {
 		return best;
 	}
 	if (first.backend == Backend::Vision) {
@@ -3096,12 +3135,13 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 		second.best_effort = true;
 		second.vars.clear();
 		WordsResult other = read_with(second);
-		if (other.confidence >= SURE_ENOUGH &&
+		if ((other.confidence >= SURE_ENOUGH || ShareInWords(other) >= MOSTLY_WORDS) &&
 		    static_cast<double>(CountLetters(other)) >= MORE * static_cast<double>(CountLetters(best))) {
 			best = std::move(other);
 		}
 	}
-	if (best.unread > LITTLE) {
+	const bool is_across = best.backend_used == Backend::Tesseract && DropWordsAcross(best);
+	if (is_across || best.unread > LITTLE) {
 		ReadLeftovers(grey, marks, first, best);
 		best.unread = UnreadShare(marks, best.words);
 	}
