@@ -354,27 +354,46 @@ std::string ReadOnce(CGImageRef image, CGImagePropertyOrientation orientation, c
 //===--------------------------------------------------------------------===//
 // What the accurate level gets wrong on macOS 26 and 27, mended by reading a part of the
 // page again. A last line of one word can be missing without a sign, and the last word of a
-// line can lose its end to Polish or Romanian letters that are not there: "$130,081.42" as
+// line can lose its end to Polish, Romanian or Cyrillic letters that are not there: "$130,081.42" as
 // "$130,081.4ąśą" (https://github.com/asubbarao/duckdb-pdf/issues/47). Neither language, language
 // correction nor an older revision prevents it, but a cut-out at another size reads well.
 //===--------------------------------------------------------------------===//
 
-// How many bytes at the end of `text` are letters of Polish or Romanian, which are the ones that Vision adds.
-size_t PolishEnding(const std::string &text) {
-	static const char *const letters[] = {"ą", "ć", "ę", "ł", "ń", "ś", "ź", "ż", "Ą", "Ć", "Ę", "Ł", "Ń", "Ś",
-	                                      "Ź", "Ż", "ă", "â", "î", "ș", "ț", "ş", "ţ", "Ă", "Â", "Î", "Ș", "Ț"};
+// The letters that Vision puts where they do not belong: those of Latin Extended-A, as in Polish and
+// Czech, some of Romanian and Cyrillic ones. In UTF-8 each has two bytes.
+bool IsStrayLetter(unsigned char first, unsigned char second) {
+	const unsigned letter = (first & 0x1F) << 6 | (second & 0x3F);
+	return (first & 0xE0) == 0xC0 && (second & 0xC0) == 0x80 &&
+	       ((letter >= 0x100 && letter < 0x180) || (letter >= 0x218 && letter < 0x21C) ||
+	        (letter >= 0x400 && letter < 0x500) || letter == 0xC2 || letter == 0xCE || letter == 0xE2 || letter == 0xEE);
+}
+
+// How many bytes at the end of `text` are such letters.
+size_t StrayEnding(const std::string &text) {
 	size_t ending = 0;
-	while (ending + 2 <= text.size() &&
-	       std::any_of(std::begin(letters), std::end(letters),
-	                   [&](const char *letter) { return text.compare(text.size() - ending - 2, 2, letter) == 0; })) {
+	while (ending + 2 <= text.size() && IsStrayLetter(static_cast<unsigned char>(text[text.size() - ending - 2]),
+	                                                  static_cast<unsigned char>(text[text.size() - ending - 1]))) {
 		ending += 2;
 	}
 	return ending;
 }
 
-bool EndsInDigitAndPolish(const std::string &word) {
-	const size_t ending = PolishEnding(word);
-	return ending > 0 && ending < word.size() && std::isdigit(static_cast<unsigned char>(word[word.size() - ending - 1]));
+// Whether the page may be in a language with Cyrillic letters.
+bool ExpectsCyrillic(const std::string &language) {
+	for (const char *name : {"auto", "rus", "ukr", "ru-", "uk-"}) {
+		if (language.find(name) != std::string::npos) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Such letters after a number, or after its comma.
+bool EndsInDigitAndStray(const std::string &word) {
+	const size_t ending = StrayEnding(word);
+	size_t end = word.size() - ending;
+	end -= end >= 2 && (word[end - 1] == ',' || word[end - 1] == '.');
+	return ending > 0 && end > 0 && std::isdigit(static_cast<unsigned char>(word[end - 1]));
 }
 
 std::string LastWord(const std::string &text) {
@@ -440,24 +459,50 @@ std::vector<Line> ReadPart(CGImageRef image, CGRect part, double margin, double 
 	return lines;
 }
 
-// A line that closes with such letters, and what other readings of its last word say.
-struct FalseEnding {
-	Line &line;
-	std::string word;  // as it was first read
-	std::string start; // what is right in it: all before those letters, but for the last character
-	size_t spaces;     // in the line
-	std::map<std::string, int> votes;
+std::string WithoutSpaces(std::string text) {
+	text.erase(std::remove(text.begin(), text.end(), ' '), text.end());
+	return text;
+}
 
-	explicit FalseEnding(Line &garbled) : line(garbled), word(LastWord(garbled.text)) {
-		start = word.substr(0, word.size() - PolishEnding(word));
-		while (!start.empty() && (static_cast<unsigned char>(start.back()) & 0xC0) == 0x80) {
-			start.pop_back();
+// Whether a word of the text is nothing but such letters, as where a plus sign was read as a letter.
+bool HasStrayWord(const std::string &text) {
+	size_t from = 0;
+	while (from < text.size()) {
+		const size_t end = std::min(text.find(' ', from), text.size());
+		if (end > from && StrayEnding(text.substr(from, end - from)) == end - from) {
+			return true;
 		}
-		start = start.substr(0, start.empty() ? 0 : start.size() - 1);
+		from = end + 1;
+	}
+	return false;
+}
+
+// A line with such letters, and what other readings of it say: of its last word when that ends with
+// them, otherwise of the whole line.
+struct FalseLetters {
+	Line &line;
+	bool is_whole;
+	std::string word;   // as it was first read
+	std::string before; // the line before that word, without spaces
+	std::string start;  // what is right in the word: all before those letters, but for the last character
+	size_t spaces;      // in the line
+	std::map<std::string, int> votes;
+	std::map<std::string, std::vector<Token>> tokens; // of whole lines
+
+	FalseLetters(Line &garbled, bool whole)
+	    : line(garbled), is_whole(whole), word(whole ? garbled.text : LastWord(garbled.text)) {
+		before = WithoutSpaces(line.text.substr(0, line.text.size() - word.size()));
+		if (!is_whole) {
+			start = word.substr(0, word.size() - StrayEnding(word));
+			while (!start.empty() && (static_cast<unsigned char>(start.back()) & 0xC0) == 0x80) {
+				start.pop_back();
+			}
+			start = start.substr(0, start.empty() ? 0 : start.size() - 1);
+		}
 		spaces = std::count(line.text.begin(), line.text.end(), ' ');
-		// After a digit such letters are never right. Elsewhere the word as it was first read counts
-		// too: a real "Poznań" is read the same way again.
-		if (!EndsInDigitAndPolish(word)) {
+		// After a digit such letters are never right. Elsewhere what was first read counts too: a real
+		// "Poznań" is read the same way again.
+		if (!EndsInDigitAndStray(word)) {
 			votes[word]++;
 		}
 	}
@@ -465,19 +510,33 @@ struct FalseEnding {
 	// Counts the same line in another reading, which can hold parts of its neighbours too.
 	void Count(const std::vector<Line> &reading) {
 		for (const auto &other : reading) {
-			if (static_cast<size_t>(std::count(other.text.begin(), other.text.end(), ' ')) != spaces ||
-			    !CGRectContainsPoint(line.box, CGPointMake(CGRectGetMidX(other.box), CGRectGetMidY(other.box)))) {
+			if (!CGRectContainsPoint(line.box, CGPointMake(CGRectGetMidX(other.box), CGRectGetMidY(other.box)))) {
 				continue;
 			}
-			const std::string again = LastWord(other.text);
-			if (again.size() > start.size() && again.compare(0, start.size(), start) == 0 && !EndsInDigitAndPolish(again)) {
+			const std::string squeezed = WithoutSpaces(other.text);
+			std::string again;
+			if (is_whole) {
+				again = other.text;
+				tokens[again] = other.tokens;
+			} else if (squeezed.size() > before.size() && squeezed.compare(0, before.size(), before) == 0) {
+				again = squeezed.substr(before.size());
+			} else if (static_cast<size_t>(std::count(other.text.begin(), other.text.end(), ' ')) == spaces) {
+				again = LastWord(other.text);
+			}
+			// The comma of a number is easily taken for a point, and the reverse.
+			const bool is_same_start = again.size() > start.size() &&
+			                           std::equal(start.begin(), start.end(), again.begin(), [](char a, char b) {
+				                           return a == b || ((a == ',' || a == '.') && (b == ',' || b == '.'));
+			                           });
+			if (is_same_start && !EndsInDigitAndStray(again)) {
 				votes[again]++;
 			}
 		}
 	}
 
-	// Takes the word that at least `least` readings agree on, more than on any other.
-	bool Settle(int least) {
+	// Takes what at least `least` readings agree on, more than on anything else. With
+	// `or_first` a tie goes to one of them, where what was first read cannot be right.
+	bool Settle(int least, bool or_first = false) {
 		const std::pair<const std::string, int> *best = nullptr;
 		int second = 0;
 		for (const auto &vote : votes) {
@@ -488,35 +547,44 @@ struct FalseEnding {
 				second = std::max(second, vote.second);
 			}
 		}
-		if (!best || best->second < least || best->second == second) {
+		if (!best || best->second < least || (best->second == second && !or_first)) {
 			return false;
 		}
 		line.text = line.text.substr(0, line.text.size() - word.size()) + best->first;
-		if (!line.tokens.empty()) {
+		if (is_whole && best->first != word) {
+			line.tokens = tokens[best->first];
+		} else if (!is_whole && !line.tokens.empty()) {
 			line.tokens.back().text = best->first;
 		}
 		return true;
 	}
 };
 
-// Reads the lines again that close with letters Vision adds. Where there are many, as in a table of
+// Reads the lines again that hold letters Vision adds. Where there are many, as in a table of
 // numbers, the whole page at two other sizes settles most of them at once.
 void MendEndings(CGImageRef image, const Options &opt, std::vector<Line> &lines) {
-	std::vector<FalseEnding> open;
+	std::vector<FalseLetters> open;
+	const bool may_be_cyrillic = ExpectsCyrillic(opt.language);
 	for (auto &line : lines) {
-		if (PolishEnding(LastWord(line.text)) > 0) {
-			open.emplace_back(line);
+		const std::string word = LastWord(line.text);
+		const size_t ending = StrayEnding(word);
+		const bool is_cyrillic = ending > 0 && (static_cast<unsigned char>(word[word.size() - 2]) & 0xFC) == 0xD0;
+		// A page in Russian ends most of its words with Russian letters.
+		if (ending > 0 && ending < word.size() && !(may_be_cyrillic && is_cyrillic && !EndsInDigitAndStray(word))) {
+			open.emplace_back(line, false);
+		} else if (!may_be_cyrillic && HasStrayWord(line.text)) {
+			open.emplace_back(line, true);
 		}
 	}
 	const auto count = [&](const std::vector<Line> &reading) {
-		std::vector<FalseEnding> left;
+		std::vector<FalseLetters> left;
 		for (auto &ending : open) {
 			ending.Count(reading);
 			if (!ending.Settle(2)) {
 				left.push_back(ending);
 			}
 		}
-		std::vector<FalseEnding>().swap(open);
+		std::vector<FalseLetters>().swap(open);
 		for (auto &ending : left) {
 			open.push_back(ending);
 		}
@@ -526,20 +594,52 @@ void MendEndings(CGImageRef image, const Options &opt, std::vector<Line> &lines)
 			count(ReadPart(image, CGRectMake(0, 0, 1, 1), 0, scale, opt));
 		}
 	}
+	// Most are settled by the second cut-out. The limit keeps a page full of them from taking minutes.
+	constexpr size_t MOST_CUTOUTS = 40;
+	static const double CUTOUTS[][2] = {{0.5, 1.0}, {0.5, 0.5}, {1.0, 1.0}, {0.5, 2.0}, {1.0, 0.5}, {2.0, 1.0}};
+	size_t cutouts = 0;
 	for (auto &ending : open) {
 		bool is_settled = false;
-		for (const double scale : {0.5, 1.0, 2.0}) {
-			for (const double margin : {1.0, 0.5, 2.0}) {
-				if (!is_settled) {
-					ending.Count(ReadPart(image, ending.line.box, margin, scale, opt));
-					is_settled = ending.Settle(2);
-				}
+		for (const auto &cutout : CUTOUTS) {
+			if (!is_settled && cutouts < MOST_CUTOUTS) {
+				cutouts++;
+				ending.Count(ReadPart(image, ending.line.box, cutout[1], cutout[0], opt));
+				is_settled = ending.Settle(2);
 			}
 		}
-		if (!is_settled && EndsInDigitAndPolish(ending.word)) {
-			ending.Settle(1);
+		if (!is_settled && EndsInDigitAndStray(ending.word)) {
+			ending.Settle(1, true);
 		}
 	}
+}
+
+// Vision now and then reads a few lines once more as a single slanted one, much taller than the
+// others, whose words are a mix of theirs. Takes it out.
+void DropSlantedDoubles(std::vector<Line> &lines) {
+	std::vector<double> heights;
+	for (const auto &line : lines) {
+		heights.push_back(line.box.size.height);
+	}
+	if (heights.size() < 5) {
+		return;
+	}
+	std::nth_element(heights.begin(), heights.begin() + static_cast<std::ptrdiff_t>(heights.size() / 2), heights.end());
+	const double usual = heights[heights.size() / 2];
+	const std::vector<Line> all = lines;
+	lines.erase(std::remove_if(lines.begin(), lines.end(),
+	                           [&](const Line &line) {
+		                           size_t inside = 0;
+		                           for (const auto &other : all) {
+			                           inside += other.box.size.height < 0.7 * line.box.size.height &&
+			                                     other.box.size.width > 0.5 * line.box.size.width &&
+			                                     CGRectGetMidY(other.box) > CGRectGetMinY(line.box) &&
+			                                     CGRectGetMidY(other.box) < CGRectGetMaxY(line.box) &&
+			                                     CGRectGetMinX(other.box) < CGRectGetMidX(line.box) &&
+			                                     CGRectGetMaxX(other.box) > CGRectGetMidX(line.box);
+		                           }
+		                           return line.box.size.height > 2 * usual && inside >= 2;
+	                           }),
+	            lines.end());
 }
 
 // Adds the lines that Vision sees on the page but did not read.
@@ -564,7 +664,7 @@ void AddMissedLines(CGImageRef image, const Options &opt, std::vector<Line> &lin
 			const CGRect shared = CGRectIntersection(box, line.box);
 			covered += CGRectIsNull(shared) ? 0 : shared.size.width * shared.size.height;
 		}
-		if (covered >= 0.3 * box.size.width * box.size.height || ++tries > 40) {
+		if (covered >= 0.3 * box.size.width * box.size.height || ++tries > 25) {
 			continue;
 		}
 		for (auto &line : ReadPart(image, box, 1.0, 1.0, opt)) {
@@ -605,6 +705,7 @@ std::string RecognizeLines(CGImageRef image, const Options &opt, bool want_token
 	}
 	if (@available(macOS 10.15, *)) {
 		@autoreleasepool {
+			DropSlantedDoubles(lines);
 			MendEndings(image, opt, lines);
 			// Small text that the caller wants to skip is not missing.
 			if (settings.minimum_text_height == 0) {
