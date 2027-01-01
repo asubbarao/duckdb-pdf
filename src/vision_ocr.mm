@@ -255,7 +255,7 @@ std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation 
 // versions hung with six threads waiting for the text recognizer. So each kind gets one at a time.
 // Vision can also wait without an end for a part of macOS that is busy or has died, and then keeps the
 // thread that asked. So it is asked on a thread of its own, and given up after this time; the helper
-// process, which can be stopped, reads the page instead, and all later ones.
+// process, which can be stopped, reads the page instead, and the later ones until Vision answers.
 constexpr int64_t LONGEST_WAIT_SECONDS = 60;
 // What is still asked of a Vision that hung, such as a page that was already waiting.
 constexpr int64_t LONGEST_WAIT_SECONDS_WHEN_STUCK = 5;

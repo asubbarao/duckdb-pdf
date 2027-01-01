@@ -7,14 +7,14 @@ require pdf
 statement error
 SELECT * FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_backend := 'nonsense');
 ----
-ocr_backend must be 'tesseract', 'vision' or 'external'
+ocr_backend must be 'auto', 'tesseract', 'vision' or 'external'
 
 statement error
 SELECT * FROM ocr_image('x'::BLOB, backend := 'nonsense');
 ----
-ocr_backend must be 'tesseract', 'vision' or 'external'
+ocr_backend must be 'auto', 'tesseract', 'vision' or 'external'
 
 statement error
 SELECT ocr_image('x'::BLOB, {backend: 'nonsense'});
 ----
-ocr_backend must be 'tesseract', 'vision' or 'external'
+ocr_backend must be 'auto', 'tesseract', 'vision' or 'external'

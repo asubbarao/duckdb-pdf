@@ -29,7 +29,7 @@ bool HoldsLightLetters(Pix *grey, Pix *piece, int left, int top, double scale, i
 		boxaGetBoxGeometry(marks, i, &x, &y, &w, &h);
 		l_uint32 is_dark = 0;
 		pixGetPixel(piece, static_cast<int>((x + w / 2) * scale), static_cast<int>((y + h / 2) * scale), &is_dark);
-		letters += is_dark && 20 * h > dpi && 2 * h < dpi && 2 * w < dpi && 50 * w > dpi;
+		letters += is_dark && 15 * h > dpi && 2 * h < dpi && 2 * w < dpi && 50 * w > dpi;
 	}
 	boxaDestroy(&marks);
 	pixDestroy(&light);
@@ -39,7 +39,7 @@ bool HoldsLightLetters(Pix *grey, Pix *piece, int left, int top, double scale, i
 } // namespace
 
 void ClearBed(Pix *grey, int dpi) {
-	static constexpr int LOOK_AT = 400;     // pixels of the longer side; specks and letters are gone then
+	static constexpr int LOOK_AT = 800;     // pixels of the longer side; letters are thin then
 	static constexpr int DARK = 110;        // the bed, with its light specks
 	static constexpr double LEAST = 0.01;   // of the page
 	static constexpr double NO_PAPER = 0.7; // light writing on a dark page
@@ -55,8 +55,17 @@ void ClearBed(Pix *grey, int dpi) {
 		return;
 	}
 	const int columns = pixGetWidth(dark), rows = pixGetHeight(dark);
-	Pix *bed = pixOpenBrick(nullptr, dark, 3, 3);
+	// Light specks belong to the bed. A label in it does not.
+	static constexpr int SPECK = 6, STROKE = 7;
+	pixInvert(dark, dark);
+	Pix *light = pixSelectBySize(dark, SPECK, SPECK, 8, L_SELECT_IF_EITHER, L_SELECT_IF_GT, nullptr);
 	pixDestroy(&dark);
+	if (!light) {
+		return;
+	}
+	pixInvert(light, light);
+	Pix *bed = pixOpenBrick(nullptr, light, STROKE, STROKE);
+	pixDestroy(&light);
 	l_int32 pixels = 0;
 	pixCountPixels(bed, &pixels, nullptr);
 	if (pixels < LEAST * columns * rows || pixels > NO_PAPER * columns * rows) {
@@ -73,7 +82,6 @@ void ClearBed(Pix *grey, int dpi) {
 		pixCountPixels(piece, &pixels, nullptr);
 		if (is_at_edge && pixels >= LEAST * columns * rows && !HoldsLightLetters(grey, piece, x, y, scale, dpi)) {
 			Pix *wide = pixAddBorder(piece, 2, 0);
-			pixDilateBrick(wide, wide, 3, 3);
 			const l_uint32 *mask = pixGetData(wide);
 			const int words = pixGetWpl(wide), line_words = pixGetWpl(grey);
 			l_uint32 *data = pixGetData(grey);

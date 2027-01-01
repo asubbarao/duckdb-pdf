@@ -1,0 +1,50 @@
+# name: test/sql/read_pdf_reads_everything.test
+# description: read_pdf(..., ocr := true) alone reads what the engines can, and says what it could not
+# group: [sql]
+
+require pdf
+
+# A typed card askew on the black bed of a scanner, a text on its side below an upright stamp, and a black page with a
+# white label. The first two came out with the stamp alone, or empty.
+query III
+SELECT page, regexp_matches(text, 'CIA.?RDP78'), contains(lower(text), 'instability')
+FROM read_pdf('test/data/scanner_bed.pdf', ocr := true) ORDER BY page;
+----
+1	true	true
+2	true	true
+3	true	false
+
+query II
+SELECT page, ocr_engine IN ('tesseract', 'vision') AND ocr_unread < 0.3
+FROM read_pdf('test/data/scanner_bed.pdf', ocr := true) ORDER BY page;
+----
+1	true
+2	true
+3	true
+
+# The boxes of a part that lies on its side are where it stands on the page.
+query I
+SELECT count(*) > 20 AND bool_and(x0 > 100 AND x1 < 450 AND y0 > 150 AND y1 < 620 AND y1 - y0 > x1 - x0)
+FROM read_pdf_words('test/data/scanner_bed.pdf', ocr := true, first_page := 2, last_page := 2)
+WHERE length(word) > 5 AND y0 > 100;
+----
+true
+
+# Without the second look a page that is not read says so.
+query I
+SELECT ocr_unread > 0.3 OR contains(lower(text), 'instability')
+FROM read_pdf('test/data/scanner_bed.pdf', ocr := true, ocr_retry := false, first_page := 2, last_page := 2);
+----
+true
+
+# No OCR, nothing to say.
+query II
+SELECT ocr_engine, ocr_unread FROM read_pdf('test/data/hello.pdf');
+----
+NULL	NULL
+
+# A setting of Tesseract means Tesseract.
+query I
+SELECT DISTINCT ocr_engine FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_psm := 6);
+----
+tesseract
