@@ -1107,6 +1107,17 @@ struct FlatPage {
 		y = ((p10[1] - p00[1] + g * p10[1]) * u + (p01[1] - p00[1] + h * p01[1]) * v + p00[1]) / depth;
 	}
 
+	// Whether a point of the photo is on the page.
+	bool Holds(double x, double y) const {
+		for (int c = 0; c < 4; c++) {
+			const auto &from = corners[c], &to = corners[(c + 1) % 4];
+			if ((to[0] - from[0]) * (y - from[1]) - (to[1] - from[1]) * (x - from[0]) < 0) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	// The box around a box of the flat page, in the photo.
 	Box InPhoto(const Box &box) const {
 		Box out {1e9, 1e9, -1e9, -1e9};
@@ -2984,8 +2995,9 @@ static void FreePix(Pix *pix) {
 }
 
 // Reads the parts of the page again whose ink no word covers: each cut out, larger, without what was read already, and
-// turned when its lines run up or down. Adds words and changes none.
-static void ReadLeftovers(Pix *grey, const std::vector<Box> &marks, const Options &first, WordsResult &read) {
+// turned when its lines run up or down. Adds words and changes none. With `is_apart` they come after all others.
+static void ReadLeftovers(Pix *grey, const std::vector<Box> &marks, const Options &first, bool is_apart,
+                          WordsResult &read) {
 	static constexpr size_t MOST_PARTS = 3;
 	static constexpr double MARGIN = 6;              // points
 	static constexpr int SMALL = 36, LONGEST = 6000; // pixels
@@ -3087,7 +3099,7 @@ static void ReadLeftovers(Pix *grey, const std::vector<Box> &marks, const Option
 			word.line = word.line < 0 ? -1 : base + word.line;
 			line = std::max(line, word.line);
 			const Box here {word.x0, word.y0, word.x1, word.y1};
-			if (turn == read.rotation) {
+			if (turn == read.rotation && !is_apart) {
 				word.upright = TurnBox(here, turn, page_width, page_height);
 			} else {
 				const Box stands = TurnBox(here, turn, page_width, page_height);
@@ -3105,16 +3117,28 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 	if (opt.backend == Backend::External) {
 		return ReadWords(data, width, height, bytes_per_row, format, opt);
 	}
-	FlatPage flat;
-	if (FindFlatPage(data, width, height, bytes_per_row, format, opt, flat)) {
-		return ReadFlatPage(flat, height, opt);
-	}
 	const PixHolder grey(
 	    data && width > 0 && height > 0 ? GreyPicture(data, width, height, bytes_per_row, format) : nullptr, FreePix);
 	std::vector<Box> marks;
 	if (grey) {
 		ClearBed(grey.get(), opt.dpi);
 		marks = LetterMarks(grey.get(), opt.dpi);
+	}
+	FlatPage flat;
+	if (FindFlatPage(data, width, height, bytes_per_row, format, opt, flat)) {
+		auto read = ReadFlatPage(flat, height, opt);
+		if (opt.backend == Backend::Auto && opt.again && grey) {
+			// What stands beside that page, such as a stamp on the black around it.
+			const double scale = (opt.dpi > 0 ? opt.dpi : 300) / 72.0;
+			marks.erase(std::remove_if(marks.begin(), marks.end(),
+			                           [&](const Box &mark) {
+				                           return flat.Holds(0.5 * (mark.x0 + mark.x1) * scale,
+				                                             height - 0.5 * (mark.y0 + mark.y1) * scale);
+			                           }),
+			            marks.end());
+			ReadLeftovers(grey.get(), marks, FirstReader(opt), true, read);
+		}
+		return read;
 	}
 	const auto read_with = [&](const Options &options) {
 		auto read = ReadWords(data, width, height, bytes_per_row, format, options);
@@ -3150,7 +3174,7 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 	}
 	const bool is_across = best.backend_used == Backend::Tesseract && DropWordsAcross(best);
 	if (is_across || best.unread > LITTLE) {
-		ReadLeftovers(grey.get(), marks, first, best);
+		ReadLeftovers(grey.get(), marks, first, false, best);
 		best.unread = UnreadShare(marks, best.words);
 	}
 	return best;

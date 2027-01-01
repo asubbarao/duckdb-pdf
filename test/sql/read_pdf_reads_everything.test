@@ -4,8 +4,8 @@
 
 require pdf
 
-# A typed card askew on the black bed of a scanner, a text on its side below an upright stamp, and a black page with a
-# white label. The first two came out with the stamp alone, or empty.
+# A typed card askew on the black bed of a scanner, a text on its side below an upright stamp, a black page with a white
+# label, and an empty sheet with such a label beside it. They came out with the stamp alone, or empty.
 query III
 SELECT page, regexp_matches(text, 'CIA.?RDP78'), contains(lower(text), 'instability')
 FROM read_pdf('test/data/scanner_bed.pdf', ocr := true) ORDER BY page;
@@ -13,6 +13,7 @@ FROM read_pdf('test/data/scanner_bed.pdf', ocr := true) ORDER BY page;
 1	true	true
 2	true	true
 3	true	false
+4	true	false
 
 query II
 SELECT page, ocr_engine IN ('tesseract', 'vision') AND ocr_unread < 0.3
@@ -21,6 +22,7 @@ FROM read_pdf('test/data/scanner_bed.pdf', ocr := true) ORDER BY page;
 1	true
 2	true
 3	true
+4	true
 
 # The boxes of a part that lies on its side are where it stands on the page.
 query I

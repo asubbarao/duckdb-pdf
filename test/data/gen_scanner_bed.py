@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Generate ``scanner_bed.pdf``, three scans that came out empty or without most of their text. Needs Pillow.
+"""Generate ``scanner_bed.pdf``, four scans that came out empty or without most of their text. Needs Pillow.
 
 1. A typed card that lies askew on the black, speckled bed of a scanner.
 2. A page with a stamp at the top, upright, and a text below it that lies on its side.
 3. A black page with a white label at its foot.
+4. An empty sheet on black, a little askew, with such a label beside it.
 
     python3 test/data/gen_scanner_bed.py
 """
@@ -61,5 +62,9 @@ ImageDraw.Draw(side).text((300, 200), STAMP, fill=0, font=ImageFont.truetype(FON
 label = bed(WIDTH, HEIGHT)
 label.paste(block([STAMP], 30, 6).resize((1250, 44)), (600, 3256))
 
-pages = [page.point(lambda v: 255 if v > 128 else 0).convert("1") for page in (card, side, label)]
+sheet = bed(WIDTH, HEIGHT)
+ImageDraw.Draw(sheet).polygon([(330, 300), (2200, 360), (2170, 2700), (300, 2640)], fill=255)
+sheet.paste(block([STAMP], 30, 6).resize((1250, 44)), (600, 3100))
+
+pages = [page.point(lambda v: 255 if v > 128 else 0).convert("1") for page in (card, side, label, sheet)]
 pages[0].save(os.path.join(HERE, "scanner_bed.pdf"), "PDF", resolution=300.0, save_all=True, append_images=pages[1:])
