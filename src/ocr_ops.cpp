@@ -2955,19 +2955,25 @@ static double SureLetters(const WordsResult &read) {
 	return letters;
 }
 
-// Takes out the words that Tesseract is not sure of, and what it read among them.
-static void DropScraps(const std::vector<Box> &marks, WordsResult &read) {
+static bool IsInside(const Word &word, const Box &area) {
+	const double x = 0.5 * (word.x0 + word.x1), y = 0.5 * (word.y0 + word.y1);
+	return x > area.x0 && x < area.x1 && y > area.y0 && y < area.y1;
+}
+
+// Takes out what Tesseract read where it was sure of little, and returns those words by the area they stood in.
+static std::vector<std::pair<Box, std::vector<Word>>> TakeScraps(const std::vector<Box> &marks, WordsResult &read) {
 	static constexpr float SURE = 80;
-	const auto drop = [&](const std::function<bool(const Word &)> &is_scrap) {
-		read.words.erase(std::remove_if(read.words.begin(), read.words.end(), is_scrap), read.words.end());
-	};
-	drop([](const Word &word) { return word.confidence < SURE; });
-	for (const auto &area : UnreadAreas(marks, read.words)) {
-		drop([&](const Word &word) {
-			const double x = 0.5 * (word.x0 + word.x1), y = 0.5 * (word.y0 + word.y1);
-			return x > area.x0 && x < area.x1 && y > area.y0 && y < area.y1;
-		});
+	std::vector<Word> sure;
+	std::copy_if(read.words.begin(), read.words.end(), std::back_inserter(sure),
+	             [](const Word &word) { return word.confidence >= SURE; });
+	std::vector<std::pair<Box, std::vector<Word>>> scraps;
+	for (const auto &area : UnreadAreas(marks, sure)) {
+		const auto from = std::stable_partition(read.words.begin(), read.words.end(),
+		                                        [&](const Word &word) { return !IsInside(word, area); });
+		scraps.emplace_back(area, std::vector<Word>(from, read.words.end()));
+		read.words.erase(from, read.words.end());
 	}
+	return scraps;
 }
 
 // What one engine makes of a part of the page that was cut out, in points of the page.
@@ -3206,9 +3212,18 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 	if (best.backend_used == Backend::Tesseract && best.unread > LITTLE) {
 		// A part that lies askew on the page comes out as scraps. Without them it is cut out whole, and read straight.
 		WordsResult sure = best;
-		DropScraps(marks, sure);
-		if (sure.words.size() < best.words.size()) {
+		auto scraps = TakeScraps(marks, sure);
+		const size_t kept = sure.words.size();
+		if (kept < best.words.size()) {
 			ReadLeftovers(grey.get(), marks, first, false, sure);
+			for (auto &part : scraps) {
+				const bool is_read_again =
+				    std::any_of(sure.words.begin() + static_cast<std::ptrdiff_t>(kept), sure.words.end(),
+				                [&](const Word &word) { return IsInside(word, part.first); });
+				if (!is_read_again) {
+					std::move(part.second.begin(), part.second.end(), std::back_inserter(sure.words));
+				}
+			}
 			if (SureLetters(sure) > MORE * SureLetters(best)) {
 				sure.unread = UnreadShare(marks, sure.words);
 				return sure;
