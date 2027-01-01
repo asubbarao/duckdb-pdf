@@ -32,9 +32,15 @@ namespace pdf {
 //          Japanese or Thai);
 //       b. FONT BREAK: the line's dominant font size differs from the
 //          previous line's by more than ELEM_FONT_CHANGE_RATIO
-//          (relative to the previous line's size);
+//          (relative to the smaller of the two sizes, so a step down
+//          counts the same as a step up);
 //       c. LIST BREAK: the line begins with a list marker (see rule 4)
 //          — every list item becomes its own block regardless of gaps.
+//       d. SENTENCE BREAK: on a page whose lines are set wider apart
+//          than the gap-break threshold (rule 2a), a gap alone cannot
+//          tell a paragraph break from a line break, so a line that ends
+//          a sentence ends its block — the next line starts a new one.
+//          Gated on wide spacing, so single-spaced pages are untouched.
 //  3. BODY SIZE: native pages use the document's modal font size weighted by
 //     character count; OCR pages use their median line height as the baseline.
 //
@@ -89,6 +95,8 @@ static constexpr double ELEM_BLOCK_EXTRA_GAP_RATIO = 0.25;
 static constexpr size_t ELEM_RUNNING_TEXT_MIN_LINES = 5;
 
 // Rule 2b: relative font-size change > this fraction starts a new block.
+// Measured against the smaller of the two sizes: a 14 pt heading over 12 pt
+// body is a 16.7% step either way, and must break in both directions.
 static constexpr double ELEM_FONT_CHANGE_RATIO = 0.15;
 
 // Rule 4: heading must be at least ELEM_HEADING_SIZE_RATIO times the body font size
@@ -507,6 +515,39 @@ static bool ElemIsProse(const ElemLine &line) {
 	return alphabetic >= 5 && alphabetic * 2 > words;
 }
 
+// A line that ends a sentence: its last visible character is sentence-final
+// punctuation, ignoring trailing closing quotes, parentheses or brackets.
+// Only consulted on wide-spaced pages (rule 2d), where it is the one signal
+// that separates one-line paragraphs from the lines of a paragraph.
+static bool ElemEndsSentence(const string &text) {
+	size_t last = text.size();
+	while (last > 0) {
+		const unsigned char c = static_cast<unsigned char>(text[last - 1]);
+		if (c == ' ' || c == '\t') {
+			last--;
+		} else {
+			break;
+		}
+	}
+	if (last == 0) {
+		return false;
+	}
+	// A closing quote or bracket after the stop belongs to the sentence.
+	static const char *kClosers = "\"')]}";
+	while (last > 0 && strchr(kClosers, text[last - 1]) != nullptr) {
+		last--;
+	}
+	if (last == 0) {
+		return false;
+	}
+	const char c = text[last - 1];
+	if (c == '.' || c == '!' || c == '?') {
+		return true;
+	}
+	// U+2026 HORIZONTAL ELLIPSIS, three UTF-8 bytes.
+	return last >= 3 && text.compare(last - 3, 3, "\xE2\x80\xA6") == 0;
+}
+
 // The gap between the lines of the page's running text, taken where a line runs to the end
 // of its column, or as far as the next one, and that goes on below. 0 when the page has too few such lines.
 static double ElemRunningTextGap(const std::vector<ElemLine> &lines) {
@@ -544,8 +585,14 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 		}
 	}
 	double median_height = Median(heights);
-	const double max_gap = MaxValue(ELEM_BLOCK_GAP_RATIO * median_height,
-	                                ElemRunningTextGap(lines) + ELEM_BLOCK_EXTRA_GAP_RATIO * median_height);
+	const double running_gap = ElemRunningTextGap(lines);
+	const double max_gap =
+	    MaxValue(ELEM_BLOCK_GAP_RATIO * median_height, running_gap + ELEM_BLOCK_EXTRA_GAP_RATIO * median_height);
+	// Rule 2d: when the running-text gap alone is wider than the gap-break
+	// threshold, a gap cannot separate paragraphs from lines — the paragraph
+	// gap IS the line gap (a page of one-line paragraphs set double-spaced).
+	// A sentence-final line is then the only paragraph signal left.
+	const bool wide_spacing = median_height > 0 && running_gap > ELEM_BLOCK_GAP_RATIO * median_height;
 
 	// Group line indices into blocks.
 	std::vector<std::vector<size_t>> blocks;
@@ -559,11 +606,15 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 			                               ? max_gap
 			                               : MaxValue(max_gap, ELEM_UNSPACED_BLOCK_GAP_RATIO * median_height);
 			bool gap_break = median_height > 0 && gap > cur_max_gap; // rule 2a
-			bool font_break =
-			    prev.size_signal > 0 && cur.size_signal > 0 &&
-			    std::fabs(cur.size_signal - prev.size_signal) > ELEM_FONT_CHANGE_RATIO * prev.size_signal; // rule 2b
-			bool list_break = ElemIsListMarkerLine(cur.text);                                              // rule 2c
-			start_new = gap_break || font_break || list_break || prev.table >= 0 || cur.table >= 0;
+			bool font_break = prev.size_signal > 0 && cur.size_signal > 0 &&
+			                  std::fabs(cur.size_signal - prev.size_signal) >
+			                      ELEM_FONT_CHANGE_RATIO * MinValue(prev.size_signal, cur.size_signal); // rule 2b
+			bool list_break = ElemIsListMarkerLine(cur.text);                                           // rule 2c
+			// A sentence that ends on a line of its own ends the paragraph
+			// with it; gap >= 0 keeps overlapping lines (superscripts, rules)
+			// from splitting on a stray stop.
+			bool sentence_break = wide_spacing && gap >= 0 && ElemEndsSentence(prev.text); // rule 2d
+			start_new = gap_break || font_break || list_break || sentence_break || prev.table >= 0 || cur.table >= 0;
 		}
 		if (start_new) {
 			blocks.emplace_back();
