@@ -2158,7 +2158,7 @@ void CorrectPoints(std::string &text, const TightColumn &column, const CellLine 
 	}
 	int first_digit = line.box.right;
 	size_t dots = 0, bars = 0;
-	std::vector<std::pair<int, bool>> small; // where it begins, and whether it is flat
+	std::vector<std::pair<int, bool>> specks; // where it begins, and whether it is flat
 	for (const int i : line.marks) {
 		l_int32 x = 0, width = 0, height = 0;
 		pixaGetBoxGeometry(column.marks, i, &x, nullptr, &width, &height);
@@ -2166,12 +2166,12 @@ void CorrectPoints(std::string &text, const TightColumn &column, const CellLine 
 			first_digit = std::min(first_digit, x);
 		} else {
 			const bool is_flat = 3 * height < line.box.Height() && 5 * width >= 8 * height;
-			small.emplace_back(x, is_flat);
+			specks.emplace_back(x, is_flat);
 			(is_flat ? bars : dots)++;
 		}
 	}
 	bool has_point = false, has_minus = false;
-	for (auto &mark : small) {
+	for (auto &mark : specks) {
 		if (mark.first < first_digit) {
 			(mark.second ? has_minus : has_point) = true;
 		}
