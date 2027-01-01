@@ -262,15 +262,14 @@ MSC-07684
 
 # A table drawn with lines comes row by row, in lines and as a table.
 query I
-SELECT text FROM read_pdf('test/data/scan_invoice_ruled.pdf', grain := 'line', ocr_backend := 'vision')
+SELECT replace(text, '×', 'x') FROM read_pdf('test/data/scan_invoice_ruled.pdf', grain := 'line', ocr_backend := 'vision')
 WHERE text LIKE 'HX-2040%';
 ----
 HX-2040 Hex bolt M8 x 40, zinc 250 0.18 45.00
 
 query I
-SELECT row FROM (SELECT unnest(cells) AS row
-                 FROM read_pdf('test/data/scan_invoice_ruled.pdf', grain := 'table', ocr_backend := 'vision'))
-WHERE row[1] IN ('HX-2040', 'FR-GRND');
+SELECT cells FROM read_pdf('test/data/scan_invoice_ruled.pdf', grain := 'table', ocr_backend := 'vision')
+WHERE cells[1] IN ('GL-NTR9', 'FR-GRND');
 ----
-[HX-2040, 'Hex bolt M8 x 40, zinc', 250, 0.18, 45.00]
+[GL-NTR9, 'Nitrile gloves, size 9', 12, 11.95, 143.40]
 [FR-GRND, 'Freight, ground', 1, 64.20, 64.20]

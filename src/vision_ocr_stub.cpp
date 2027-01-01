@@ -57,8 +57,8 @@ std::vector<float> VisionEmbedding(const unsigned char *, size_t) {
 	throw std::runtime_error(kNeedsMac);
 }
 
-std::string StraightenVisionPage(const unsigned char *, size_t) {
-	throw std::runtime_error(kNeedsMac);
+std::string StraightenVisionPage(const unsigned char *data, size_t size) {
+	return StraightenPhoto(data, size);
 }
 
 VisionDocument ReadVisionDocument(const unsigned char *, size_t, const std::string &,

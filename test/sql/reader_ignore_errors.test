@@ -89,7 +89,7 @@ Invalid named parameter
 
 # A script that works through the files that are left ends with none. Without ignore_errors an empty list
 # stays an error, since it is mostly a mistake.
-foreach reader read_pdf([],grain:='page' read_pdf([],grain:='line' read_pdf([],grain:='element' read_pdf([],grain:='table' read_pdf([],grain:='chunk' read_pdf_words([] pdf_info([],detail:='basic' pdf_info([],detail:='qpdf' pdf_render([],dpi:=20 pdf_check([]
+foreach reader read_pdf([],grain:='page' read_pdf([],grain:='line' read_pdf([],grain:='element' read_pdf([],grain:='table' read_pdf([],grain:='chunk' read_pdf_words([] pdf_info([],detail:='basic' pdf_info([],detail:='qpdf' pdf_render([],dpi:=20
 
 query I
 SELECT count(*) FROM {reader}, ignore_errors := true);

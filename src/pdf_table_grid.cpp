@@ -2051,7 +2051,7 @@ static size_t StartOfWiderTable(const std::vector<std::vector<ProvCell>> &rows, 
 	for (size_t r = start + 1; r < end; r++) {
 		pitches.push_back(rows[r].front().y0 - rows[r - 1].front().y0);
 	}
-	const double clear_space = std::max(1.8 * Median(pitches), 2.2 * line_height);
+	const double clear_space = std::max(1.5 * Median(pitches), 1.6 * line_height);
 	size_t widest = rows[start].size();
 	for (size_t r = start + 1; r + 2 < end; r++) {
 		const size_t wide = widest + 2;

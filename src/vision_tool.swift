@@ -209,9 +209,11 @@ func described(_ details: DataDetector.Match.SemanticDetails) -> (kind: String, 
 	}
 }
 
-// Vision leaves a cell with a single digit empty, although it read the digit. Such a cell gets
-// the line of text that stands in its row, between the columns on both sides, and in no cell.
-func fillGaps(_ rows: inout [[String]], _ places: [[CGRect?]], _ lines: [(text: String, box: CGRect)]) {
+// The document reader leaves out a cell with a single digit, which the plain text reader sees. Such a
+// cell gets the line of text that stands in its row, between the columns on both sides, and in no cell.
+func fillGaps(_ rows: inout [[String]], _ places: [[CGRect?]], _ lines: () -> [(text: String, box: CGRect)]) {
+	guard rows.joined().contains("") else { return }
+	let lines = lines()
 	let filled = places.joined().compactMap { $0 }
 	for (r, row) in rows.enumerated() {
 		guard let height = places[r].compactMap({ $0 }).first(where: { $0.height > 0 }) else { continue }
@@ -241,8 +243,18 @@ func document(on page: Page, languages: [String]?, words: [String]) async throws
 	var reply: [String: Any] = ["text": found.text.transcript]
 	if let title = found.title?.transcript { reply["title"] = title }
 	reply["paragraphs"] = found.paragraphs.map { ["text": $0.transcript, "box": box($0.boundingRegion)] }
-	let lines = found.text.lines.compactMap { line in
-		line.topCandidates(1).first.map { (text: $0.string, box: line.boundingBox.cgRect) }
+	// Read only when a table has an empty cell, and once for all tables.
+	var read: [(text: String, box: CGRect)]?
+	func lines() -> [(text: String, box: CGRect)] {
+		if let read { return read }
+		let plain = VNRecognizeTextRequest()
+		if let languages { plain.recognitionLanguages = languages } else { plain.automaticallyDetectsLanguage = true }
+		try? perform(plain, on: page.image)
+		let found = (plain.results ?? []).compactMap { line in
+			line.topCandidates(1).first.map { (text: $0.string, box: line.boundingBox) }
+		}
+		read = found
+		return found
 	}
 	reply["tables"] = found.tables.map { table in
 		// A merged cell stands in the first of the cells it covers, as in read_pdf.

@@ -197,6 +197,10 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 // does not decode, or no lines of text show which way it leans.
 double ImageTilt(const unsigned char *data, size_t size);
 
+// The page in a photo, cut out and seen from straight above, as a PNG; empty without one. Finds
+// bright paper on something darker. Throws std::runtime_error when the picture does not decode.
+std::string StraightenPhoto(const unsigned char *data, size_t size);
+
 // Whether a picture of a page can be read, before the time is spent on it.
 struct ImageQuality {
 	int width = 0, height = 0;

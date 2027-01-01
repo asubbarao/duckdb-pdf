@@ -1,0 +1,40 @@
+# name: test/sql/read_photo.test
+# description: a page photographed at an angle is flattened before OCR, on every platform
+# group: [sql]
+
+require pdf
+
+# photo_invoice.jpg is inv_a_photo.jpg of test/data/gen_sample_invoices.py in grey. Read as it is, its
+# rows slope and Tesseract gave neither quantities nor the total.
+query I
+SELECT line FROM (SELECT unnest(string_split(ocr_image(content), chr(10))) AS line FROM read_blob('test/data/photo_invoice.jpg'))
+WHERE line LIKE 'GL-NTR9%' OR line LIKE 'Total due%';
+----
+GL-NTR9 Nitrile gloves, size 9 12 11.95 143.40
+Total due $542.98
+
+# As a page of a PDF, its table comes row by row.
+query I
+SELECT cells FROM read_pdf('test/data/photo_invoice.pdf', grain := 'table') WHERE cells[1] IN ('GL-NTR9', 'SB-115');
+----
+[GL-NTR9, 'Nitrile gloves, size 9', 12, 11.95, 143.40]
+[SB-115, Saw blade 115 mm, 20, 3.75, 75.00]
+
+# The boxes of its words lie on the photo: the total stands lower and further right than the heading.
+query II
+SELECT word, CASE word WHEN 'INVOICE' THEN x0 < 150 AND y0 > 650 ELSE x0 > 400 AND y0 BETWEEN 300 AND 500 END
+FROM read_pdf_words('test/data/photo_invoice.pdf') WHERE word IN ('INVOICE', '$542.98');
+----
+INVOICE	true
+$542.98	true
+
+# A flat picture of the page, and nothing for a scan, whose paper fills the picture.
+query I
+SELECT image_quality(image_straighten(content)).width > 1000 FROM read_blob('test/data/photo_invoice.jpg');
+----
+true
+
+query I
+SELECT image_straighten(pdf_render('test/data/scan_invoice_ruled.pdf', 1)) IS NULL;
+----
+true
