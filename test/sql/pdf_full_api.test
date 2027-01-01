@@ -228,12 +228,15 @@ unknown ocr_vars key 'temperature'
 statement error
 SELECT ocr_image(pdf_render('test/data/scanned.pdf', 1), {backend: 'external', endpoint: 'http://127.0.0.1:9/v1/chat/completions'});
 ----
-did not read the page
+<REGEX>:^IO Error: ocr_image: ocr_endpoint .*
+
+statement ok
+SET VARIABLE photo = (SELECT content FROM read_blob('test/data/page_photo.jpg'));
 
 statement error
-FROM ocr_image((SELECT content FROM read_blob('test/data/page_photo.jpg')), backend := 'external', endpoint := 'http://127.0.0.1:9/v1');
+FROM ocr_image(getvariable('photo'), backend := 'external', endpoint := 'http://127.0.0.1:9/v1');
 ----
-did not read the page
+<REGEX>:^IO Error: ocr_image: ocr_endpoint .*
 
 statement error
 SELECT ocr_image('no picture'::BLOB, {backend: 'external', endpoint: 'http://127.0.0.1:9/v1'});

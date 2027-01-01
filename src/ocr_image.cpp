@@ -6,6 +6,8 @@
 #include "registry.hpp"
 #include "pdf_platform.hpp"
 
+#include "duckdb/common/error_data.hpp"
+
 extern const char PDF_LICENSES[];
 extern const size_t PDF_LICENSES_SIZE;
 
@@ -26,8 +28,8 @@ static void PopplerVersionFun(DataChunk &args, ExpressionState &state, Vector &r
 }
 
 void RethrowOcrImageError(const std::exception &e) {
-	pdf_interrupt::Check(); // a cancelled query looks like a failure
-	string msg = e.what();
+	pdf_interrupt::Check();                       // a cancelled query looks like a failure
+	const string msg = ErrorData(e).RawMessage(); // DuckDB's exceptions are JSON
 	if (StringUtil::StartsWith(msg, "ocr_image:")) {
 		throw IOException("%s", msg);
 	}
