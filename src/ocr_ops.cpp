@@ -1186,15 +1186,15 @@ bool FindFlatPage(Pix *photo, FlatPage &flat) {
 	}
 	const float scale = static_cast<float>(LOOK_AT) / static_cast<float>(std::max(width, height));
 	Pix *grey = pixConvertTo8(photo, 0);
-	Pix *small = grey ? pixScaleAreaMap(grey, scale, scale) : nullptr;
+	Pix *reduced = grey ? pixScaleAreaMap(grey, scale, scale) : nullptr;
 	Pix *dark = nullptr;
 	pixDestroy(&grey);
-	if (!small ||
-	    pixOtsuAdaptiveThreshold(small, pixGetWidth(small), pixGetHeight(small), 0, 0, 0.1f, nullptr, &dark) != 0) {
-		pixDestroy(&small);
+	if (!reduced || pixOtsuAdaptiveThreshold(reduced, pixGetWidth(reduced), pixGetHeight(reduced), 0, 0, 0.1f, nullptr,
+	                                         &dark) != 0) {
+		pixDestroy(&reduced);
 		return false;
 	}
-	const double small_width = pixGetWidth(small), small_height = pixGetHeight(small);
+	const double small_width = pixGetWidth(reduced), small_height = pixGetHeight(reduced);
 	// Close the letters and lines on the page, so that it is one piece.
 	pixInvert(dark, dark);
 	Pix *bright = pixCloseSafeBrick(nullptr, dark, 9, 9);
@@ -1255,7 +1255,7 @@ bool FindFlatPage(Pix *photo, FlatPage &flat) {
 		        quad > SMALLEST_SHARE * small_width * small_height && area > FULLEST * quad && quad > FULLEST * area &&
 		        skew > SKEWED;
 		if (found) {
-			TakeInDarkBands(small, corners);
+			TakeInDarkBands(reduced, corners);
 		}
 		for (int c = 0; c < 4; c++) {
 			flat.corners[c][0] = corners[c][0] / scale;
@@ -1264,7 +1264,7 @@ bool FindFlatPage(Pix *photo, FlatPage &flat) {
 	}
 	boxaDestroy(&boxes);
 	pixaDestroy(&pieces);
-	pixDestroy(&small);
+	pixDestroy(&reduced);
 	if (!found) {
 		return false;
 	}
