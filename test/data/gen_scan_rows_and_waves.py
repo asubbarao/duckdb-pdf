@@ -60,7 +60,8 @@ def main():
     draw = ImageDraw.Draw(page)
     letters = font(28)
     rows = [("Site", "Inspector", "Result", "Score", "Fee")] + [
-        (site, person, *result.split()) for site, person, result in zip(SITES.split(","), PEOPLE.split(","), RESULTS.split(","))
+        (site, person, *result.split())
+        for site, person, result in zip(SITES.split(","), PEOPLE.split(","), RESULTS.split(","))
     ]
     for i, (site, person, result, score, fee) in enumerate(rows):
         y = 220 + i * 66
@@ -76,7 +77,9 @@ def main():
     for i, line in enumerate(WAVES):
         x = 160
         for letter in line:
-            draw.text((x, 200 + i * 76 + 85 * math.sin((x - 160) / 1100 * math.pi + i * 0.2)), letter, fill=0, font=letters)
+            draw.text(
+                (x, 200 + i * 76 + 85 * math.sin((x - 160) / 1100 * math.pi + i * 0.2)), letter, fill=0, font=letters
+            )
             x += draw.textlength(letter, font=letters)
     save(page, "scan_wavy_lines.pdf")
 

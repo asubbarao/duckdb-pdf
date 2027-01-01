@@ -89,8 +89,8 @@ add_custom_command(
   DEPENDS ${CMAPS_SCRIPT} ${CMAPS_DATA}
   COMMENT "Embedding the CJK encodings into cmaps_embed.cpp"
   VERBATIM)
-# licenses_embed.cpp — generated: what pdf_licenses() returns. The licenses of these
-# fonts and data ask for their text to go with a binary.
+# licenses_embed.cpp — generated: what pdf_licenses() returns. The licenses of
+# these fonts and data ask for their text to go with a binary.
 set(LICENSES_GEN ${CMAKE_CURRENT_BINARY_DIR}/licenses_embed.cpp)
 set(LICENSES_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_licenses.py)
 set(LICENSES_FONTS ${BASE14_FONT_DIR}/LICENSE)
