@@ -122,10 +122,11 @@ Pix *GreyPicture(const unsigned char *data, int width, int height, int bytes_per
 	return grey;
 }
 
-std::vector<Box> LetterMarks(Pix *grey, int dpi) {
-	static constexpr int LOOK_AT = 150; // dpi
+std::vector<Box> LetterMarks(Pix *grey, int dpi, bool is_fine) {
+	const int look_at = is_fine ? 300 : 150; // dpi
+	const double shortest = is_fine ? 1.6 : 3.5, thinnest = is_fine ? 0.4 : 1.5;
 	dpi = dpi > 0 ? dpi : 300;
-	const float scale = std::min(1.0f, static_cast<float>(LOOK_AT) / static_cast<float>(dpi));
+	const float scale = std::min(1.0f, static_cast<float>(look_at) / static_cast<float>(dpi));
 	Pix *page = scale < 1.0f ? pixScaleAreaMap(grey, scale, scale) : pixClone(grey);
 	Pix *ink = nullptr;
 	if (page) {
@@ -142,7 +143,7 @@ std::vector<Box> LetterMarks(Pix *grey, int dpi) {
 		const double wide = w * points, high = h * points, longer = std::max(wide, high),
 		             shorter = std::min(wide, high);
 		// Letters of 5 to 40 points, and words written in one stroke. No dust, no rules, no pictures.
-		if (longer >= 3.5 && shorter >= 1.5 && shorter <= 30 && longer <= 110 && longer <= 12 * shorter) {
+		if (longer >= shortest && shorter >= thinnest && shorter <= 30 && longer <= 110 && longer <= 12 * shorter) {
 			marks.push_back({x * points, (page_height - y - h) * points, (x + w) * points, (page_height - y) * points});
 		}
 	}

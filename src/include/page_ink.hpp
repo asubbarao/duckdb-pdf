@@ -15,8 +15,9 @@ void ClearBed(Pix *grey, int dpi);
 // The picture in grey, 8 bits. Null when there is no memory. The caller frees it.
 Pix *GreyPicture(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format);
 
-// The letter-sized marks on the page, in the units of Word. Takes a grey page whose bed is cleared.
-std::vector<Box> LetterMarks(Pix *grey, int dpi);
+// The letter-sized marks on the page, in the units of Word. Takes a grey page whose bed is cleared. With `is_fine`
+// those of print below 5 points too, which dust looks like.
+std::vector<Box> LetterMarks(Pix *grey, int dpi, bool is_fine = false);
 
 // Whether the mark is in one of the words.
 bool IsRead(const Box &mark, const std::vector<Word> &words);

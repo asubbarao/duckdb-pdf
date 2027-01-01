@@ -2946,6 +2946,30 @@ static bool DropWordsAcross(WordsResult &read) {
 	return any;
 }
 
+// The letters that were read, each weighed with the confidence of its word.
+static double SureLetters(const WordsResult &read) {
+	double letters = 0;
+	for (const auto &word : read.words) {
+		letters += static_cast<double>(word.text.size()) * std::max(0.0F, word.confidence) / 100;
+	}
+	return letters;
+}
+
+// Takes out the words that Tesseract is not sure of, and what it read among them.
+static void DropScraps(const std::vector<Box> &marks, WordsResult &read) {
+	static constexpr float SURE = 80;
+	const auto drop = [&](const std::function<bool(const Word &)> &is_scrap) {
+		read.words.erase(std::remove_if(read.words.begin(), read.words.end(), is_scrap), read.words.end());
+	};
+	drop([](const Word &word) { return word.confidence < SURE; });
+	for (const auto &area : UnreadAreas(marks, read.words)) {
+		drop([&](const Word &word) {
+			const double x = 0.5 * (word.x0 + word.x1), y = 0.5 * (word.y0 + word.y1);
+			return x > area.x0 && x < area.x1 && y > area.y0 && y < area.y1;
+		});
+	}
+}
+
 // What one engine makes of a part of the page that was cut out, in points of the page.
 struct PartRead {
 	std::vector<Word> words;
@@ -3065,9 +3089,14 @@ static void ReadLeftovers(Pix *grey, const std::vector<Box> &marks, const Option
 				turn = 90 * quads;
 			}
 		};
+		// The lines of a part that lies askew run neither way, so that one is read both ways.
 		const bool is_sideways = LinesRunDown(part.get());
-		for (const int quads : is_sideways ? std::vector<int> {1, 3} : std::vector<int> {0}) {
-			consider(quads, opt, 1.0);
+		if (!is_sideways || FindTilt(part.get()) != 0.0) {
+			consider(0, opt, 1.0);
+		}
+		if (is_sideways) {
+			consider(1, opt, 1.0);
+			consider(3, opt, 1.0);
 		}
 		// As any language, and with the other engine, when there are fewer letters than marks.
 		if (opt.backend == Backend::Vision && best.score < 60.0 * static_cast<double>(heights.size())) {
@@ -3136,7 +3165,8 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 				                                             height - 0.5 * (mark.y0 + mark.y1) * scale);
 			                           }),
 			            marks.end());
-			ReadLeftovers(grey.get(), marks, FirstReader(opt), true, read);
+			ReadLeftovers(grey.get(), read.words.empty() ? LetterMarks(grey.get(), opt.dpi, true) : marks,
+			              FirstReader(opt), true, read);
 		}
 		return read;
 	}
@@ -3157,11 +3187,11 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 	if (!opt.again || !grey) {
 		return best;
 	}
-	const bool is_read = best.unread <= LITTLE && (!best.words.empty() || marks.empty());
+	const bool is_read = best.unread <= LITTLE && !best.words.empty();
 	if (is_read && first.backend == Backend::Vision) {
 		return best;
 	}
-	if (first.backend == Backend::Vision) {
+	if (first.backend == Backend::Vision && !marks.empty()) {
 		Options second = first;
 		second.backend = Backend::Tesseract;
 		second.best_effort = true;
@@ -3173,9 +3203,25 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 		}
 	}
 	const bool is_across = best.backend_used == Backend::Tesseract && DropWordsAcross(best);
+	if (best.backend_used == Backend::Tesseract && best.unread > LITTLE) {
+		// A part that lies askew on the page comes out as scraps. Without them it is cut out whole, and read straight.
+		WordsResult sure = best;
+		DropScraps(marks, sure);
+		if (sure.words.size() < best.words.size()) {
+			ReadLeftovers(grey.get(), marks, first, false, sure);
+			if (SureLetters(sure) > MORE * SureLetters(best)) {
+				sure.unread = UnreadShare(marks, sure.words);
+				return sure;
+			}
+		}
+	}
 	if (is_across || best.unread > LITTLE) {
 		ReadLeftovers(grey.get(), marks, first, false, best);
 		best.unread = UnreadShare(marks, best.words);
+	}
+	if (best.words.empty()) {
+		// Not a word so far: perhaps the only print is very small, such as a stamp at the edge.
+		ReadLeftovers(grey.get(), LetterMarks(grey.get(), opt.dpi, true), first, false, best);
 	}
 	return best;
 }
