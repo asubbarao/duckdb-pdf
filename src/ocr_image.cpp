@@ -55,6 +55,7 @@ void SetOcrImageOption(pdf_ocr::Options &options, string &endpoint, const string
 	};
 	if (name == "language") {
 		options.language = text().empty() ? "eng" : text();
+		options.any_language = text().empty();
 	} else if (name == "psm") {
 		options.psm = number();
 	} else if (name == "oem") {

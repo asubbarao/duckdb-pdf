@@ -40,10 +40,10 @@ static unique_ptr<FunctionData> ReadPdfBind(ClientContext &context, TableFunctio
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
 	                LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::BOOLEAN, LogicalType::BOOLEAN,
 	                LogicalType::DOUBLE,  LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::DOUBLE,
-	                LogicalType::VARCHAR, LogicalType::DOUBLE};
-	names = {"filename",       "page",      "page_count",     "text",  "width",        "height",
-	         "has_text_layer", "used_ocr",  "ocr_confidence", "label", "ocr_dpi_used", "layer_agreement",
-	         "ocr_engine",     "ocr_unread"};
+	                LogicalType::VARCHAR, LogicalType::DOUBLE,  LogicalType::VARCHAR};
+	names = {"filename",       "page",       "page_count",          "text",  "width",        "height",
+	         "has_text_layer", "used_ocr",   "ocr_confidence",      "label", "ocr_dpi_used", "layer_agreement",
+	         "ocr_engine",     "ocr_unread", "ocr_missing_language"};
 	return std::move(result);
 }
 
@@ -53,7 +53,7 @@ static unique_ptr<GlobalTableFunctionState> ReadPdfInitGlobal(ClientContext &con
 	g->column_ids = input.column_ids;
 	for (auto column_id : g->column_ids) {
 		g->needs_ocr =
-		    g->needs_ocr || column_id == 3 || column_id == 7 || column_id == 8 || (column_id >= 10 && column_id <= 13);
+		    g->needs_ocr || column_id == 3 || column_id == 7 || column_id == 8 || (column_id >= 10 && column_id <= 14);
 		g->needs_native_text = g->needs_native_text || column_id == 6;
 		g->needs_page = g->needs_page || column_id == 4 || column_id == 5;
 		g->needs_label = g->needs_label || column_id == 9;
@@ -91,6 +91,7 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 		bool has_layer_agreement = false;
 		string ocr_engine; // that read the text
 		double ocr_unread = 0.0;
+		string ocr_missing_language;
 		auto &page = lane.page;
 		bool want_ocr = false;
 		bool compare_layer = false; // check the text layer against OCR
@@ -133,6 +134,7 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 			auto ocr = OcrPageResult(page, bind.opt, best_effort, &ocr_dpi_used);
 			has_ocr_dpi_used = true;
 			ocr_unread = ocr.unread;
+			ocr_missing_language = ocr.missing_language;
 			if (compare_layer) {
 				layer_agreement = LayerAgreement(text, ocr.text);
 				has_layer_agreement = true;
@@ -212,6 +214,9 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 					OutDouble(out, count, ocr_unread);
 				else
 					OutDoubleNull(out, count);
+				break;
+			case 14:
+				OutStringOrNull(out, count, ocr_missing_language);
 				break;
 			default:
 				// DuckDB requests a row-id placeholder for cardinality-only scans.
