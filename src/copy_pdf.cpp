@@ -31,22 +31,17 @@ struct PdfCopyGlobalState : public GlobalFunctionData {
 	mutex lock;
 };
 
-struct PdfCopyLocalState : public LocalFunctionData {
-	string buffer;
-};
+// The value of an option, which the parser may wrap in a list; NULL when there is none.
+static Value PdfGetOption(const vector<Value> &set) {
+	if (set.empty() || set[0].type().id() != LogicalTypeId::LIST) {
+		return set.empty() ? Value() : set[0];
+	}
+	auto &children = ListValue::GetChildren(set[0]);
+	return children.empty() ? Value() : children[0];
+}
 
 static string PdfGetStringOption(const vector<Value> &set, const string &lopt) {
-	if (set.empty()) {
-		return string();
-	}
-	Value v = set[0];
-	if (v.type().id() == LogicalTypeId::LIST) {
-		auto children = ListValue::GetChildren(v);
-		if (children.empty()) {
-			return string();
-		}
-		v = children[0];
-	}
+	const auto v = PdfGetOption(set);
 	if (v.IsNull()) {
 		return string();
 	}
@@ -57,23 +52,12 @@ static string PdfGetStringOption(const vector<Value> &set, const string &lopt) {
 }
 
 static double PdfGetDoubleOption(const vector<Value> &set, const string &lopt) {
-	if (set.empty()) {
-		throw BinderException("\"%s\" expects a numeric argument", lopt.c_str());
-	}
-	Value v = set[0];
-	if (v.type().id() == LogicalTypeId::LIST) {
-		auto children = ListValue::GetChildren(v);
-		if (children.empty()) {
-			throw BinderException("\"%s\" expects a numeric argument", lopt.c_str());
-		}
-		v = children[0];
-	}
+	const auto v = PdfGetOption(set);
 	if (v.IsNull()) {
 		throw BinderException("\"%s\" expects a numeric argument", lopt.c_str());
 	}
 	try {
-		Value d = v.DefaultCastAs(LogicalType::DOUBLE);
-		return d.GetValue<double>();
+		return v.DefaultCastAs(LogicalType::DOUBLE).GetValue<double>();
 	} catch (...) {
 		throw BinderException("\"%s\" expects a numeric value", lopt.c_str());
 	}
@@ -159,7 +143,7 @@ static unique_ptr<GlobalFunctionData> PdfCopyInitializeGlobal(ClientContext &con
 }
 
 static unique_ptr<LocalFunctionData> PdfCopyInitializeLocal(ExecutionContext &context, FunctionData &bind_data) {
-	return make_uniq<PdfCopyLocalState>();
+	return make_uniq<LocalFunctionData>(); // rows go straight into the global state
 }
 
 static void PdfCopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
@@ -203,12 +187,7 @@ static CopyFunctionExecutionMode PdfCopyExecutionMode(bool preserve_insertion_or
 static void PdfCopyFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate) {
 	auto &global = gstate.Cast<PdfCopyGlobalState>();
 	auto &bind = bind_data.Cast<PdfCopyBindData>();
-	const string &path = global.file_path;
-	if (path.empty()) {
-		throw IOException("COPY ... TO (FORMAT pdf): output file path is empty");
-	}
-	PdfCheckAccess(context, path);
-	AtomicPdfOutput staged(path);
+	AtomicPdfOutput staged(global.file_path);
 	if (global.table) {
 		global.table->Save(staged.TempPath());
 	} else {

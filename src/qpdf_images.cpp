@@ -24,52 +24,14 @@ namespace pdf_qpdf {
 
 namespace {
 
-// A stream filter name with the leading slash stripped ('FlateDecode'). PDF
-// permits inline-image abbreviations; XObjects use full names, but we normalize
-// the handful of abbreviations defensively.
-std::string NormalizeFilterName(const std::string &raw) {
-	std::string n = (!raw.empty() && raw[0] == '/') ? raw.substr(1) : raw;
-	if (n == "DCT") {
-		return "DCTDecode";
-	}
-	if (n == "CCF") {
-		return "CCITTFaxDecode";
-	}
-	if (n == "Fl") {
-		return "FlateDecode";
-	}
-	if (n == "LZW") {
-		return "LZWDecode";
-	}
-	if (n == "RL") {
-		return "RunLengthDecode";
-	}
-	if (n == "AHx") {
-		return "ASCIIHexDecode";
-	}
-	if (n == "A85") {
-		return "ASCII85Decode";
-	}
-	return n;
-}
-
+// The names of a stream's filters, without the slash. Some writers use the short names that are meant for inline
+// images; only those of the filters that are passed through matter here.
 std::vector<std::string> StreamFilterNames(QPDFObjectHandle dict) {
 	std::vector<std::string> names;
-	if (!dict.isDictionary()) {
-		return names;
-	}
-	auto filter = dict.getKey("/Filter");
-	auto add = [&](QPDFObjectHandle item) {
-		if (item.isName()) {
-			names.push_back(NormalizeFilterName(item.getName()));
-		}
-	};
-	if (filter.isName()) {
-		add(filter);
-	} else if (filter.isArray()) {
-		int n = filter.getArrayNItems();
-		for (int i = 0; i < n; i++) {
-			add(filter.getArrayItem(i));
+	for (auto &filter : Items(dict.getKey("/Filter"))) {
+		if (filter.isName()) {
+			const auto name = filter.getName().substr(1);
+			names.push_back(name == "DCT" ? "DCTDecode" : name == "CCF" ? "CCITTFaxDecode" : name);
 		}
 	}
 	return names;
@@ -78,33 +40,13 @@ std::vector<std::string> StreamFilterNames(QPDFObjectHandle dict) {
 // Raw PDF colorspace name: a name directly ('DeviceRGB') or the leading name of
 // a colorspace array ('ICCBased', 'Indexed', 'DeviceN', ...). Empty if absent.
 std::string ColorSpaceName(QPDFObjectHandle dict) {
-	if (!dict.isDictionary()) {
-		return std::string();
-	}
-	auto cs = dict.getKey("/ColorSpace");
-	if (cs.isName()) {
-		std::string s = cs.getName();
-		return (!s.empty() && s[0] == '/') ? s.substr(1) : s;
-	}
-	if (cs.isArray() && cs.getArrayNItems() >= 1) {
-		auto first = cs.getArrayItem(0);
-		if (first.isName()) {
-			std::string s = first.getName();
-			return (!s.empty() && s[0] == '/') ? s.substr(1) : s;
-		}
-	}
-	return std::string();
+	const auto parts = Items(dict.getKey("/ColorSpace"));
+	return !parts.empty() && parts[0].isName() ? parts[0].getName().substr(1) : std::string();
 }
 
 int DictIntOrDefault(QPDFObjectHandle dict, const char *key, int def) {
-	if (!dict.isDictionary()) {
-		return def;
-	}
 	auto v = dict.getKey(key);
-	if (v.isInteger()) {
-		return static_cast<int>(v.getIntValue());
-	}
-	return def;
+	return v.isInteger() ? static_cast<int>(v.getIntValue()) : def;
 }
 
 bool IsGrayColorSpace(const std::string &cs) {
@@ -236,7 +178,7 @@ bool ImageReader::Next(EmbeddedImage &image, bool want_data) {
 		image = EmbeddedImage();
 		image.page = static_cast<int>(state->next_page);
 		image.image_index = ++state->image_index;
-		image.name = !name.empty() && name[0] == '/' ? name.substr(1) : name;
+		image.name = name.substr(1);
 		image.width = DictIntOrDefault(dict, "/Width", 0);
 		image.height = DictIntOrDefault(dict, "/Height", 0);
 		const auto mask = dict.getKey("/ImageMask");

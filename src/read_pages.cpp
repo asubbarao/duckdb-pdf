@@ -10,11 +10,6 @@ namespace pdf {
 //===--------------------------------------------------------------------===//
 // read_pdf  -> (file, page, page_count, text)
 //===--------------------------------------------------------------------===//
-struct ReadPdfBindData : public TableFunctionData {
-	vector<string> files;
-	PdfOptions opt;
-};
-
 struct ReadPdfGlobalState : public PdfPageScan {
 	using PdfPageScan::PdfPageScan;
 
@@ -27,10 +22,8 @@ struct ReadPdfGlobalState : public PdfPageScan {
 
 static unique_ptr<FunctionData> ReadPdfBind(ClientContext &context, TableFunctionBindInput &input,
                                             vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto result = make_uniq<ReadPdfBindData>();
-	ParseNamed(input, result->opt);
-	result->files = ResolveFiles(context, input);
-	PdfCheckOcrPaths(context, result->opt);
+	auto result = make_uniq<PdfReadBindData>();
+	result->Parse(context, input);
 
 	// has_text_layer: true when the native embedded text layer is non-blank.
 	// used_ocr: true when OCR produced (or replaced) the returned text.
@@ -48,7 +41,7 @@ static unique_ptr<FunctionData> ReadPdfBind(ClientContext &context, TableFunctio
 }
 
 static unique_ptr<GlobalTableFunctionState> ReadPdfInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
-	auto &bind = input.bind_data->Cast<ReadPdfBindData>();
+	auto &bind = input.bind_data->Cast<PdfReadBindData>();
 	auto g = make_uniq<ReadPdfGlobalState>(context, bind.files[0], bind.opt);
 	g->column_ids = input.column_ids;
 	for (auto column_id : g->column_ids) {
@@ -64,7 +57,7 @@ static unique_ptr<GlobalTableFunctionState> ReadPdfInitGlobal(ClientContext &con
 }
 
 static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &bind = data_p.bind_data->Cast<ReadPdfBindData>();
+	auto &bind = data_p.bind_data->Cast<PdfReadBindData>();
 	auto &g = data_p.global_state->Cast<ReadPdfGlobalState>();
 	auto &lane = data_p.local_state->Cast<PdfPageLane>();
 	const bool auto_layout = !bind.opt.parse_tables && LayoutIsAuto(bind.opt.layout);
@@ -84,7 +77,6 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 		bool has_text_layer = false;
 		bool used_ocr = false;
 		double ocr_confidence = 0.0;
-		bool has_ocr_confidence = false;
 		int32_t ocr_dpi_used = 0;
 		bool has_ocr_dpi_used = false;
 		double layer_agreement = 0.0;
@@ -140,16 +132,13 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 				has_layer_agreement = true;
 			}
 			// Over a stamp, OCR wins only when it read more than the stamp itself.
-			const bool ocr_adds =
-			    bind.opt.force_ocr ||
-			    (compare_layer ? layer_agreement < bind.opt.ocr_layer_agreement
-			                   : (!has_text_layer || GlyphCount(ocr.text) > ReadableGlyphCount(text)));
+			const bool ocr_adds = bind.opt.force_ocr || (compare_layer ? layer_agreement < bind.opt.ocr_layer_agreement
+			                                                           : OcrReadMore(ocr.text, text));
 			if (ocr_adds && pdf_ocr::HasGlyphs(ocr.text)) {
 				text = std::move(ocr.text);
 				used_ocr = true;
 				ocr_engine = pdf_ocr::BackendName(ocr.backend_used);
 				ocr_confidence = static_cast<double>(ocr.confidence);
-				has_ocr_confidence = true;
 			}
 			// else: keep native (possibly empty on image-only pages)
 		}
@@ -185,35 +174,22 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 				OutBool(out, count, used_ocr);
 				break;
 			case 8:
-				if (has_ocr_confidence) {
-					OutDouble(out, count, ocr_confidence);
-				} else {
-					OutDoubleNull(out, count);
-				}
+				used_ocr ? OutDouble(out, count, ocr_confidence) : OutDoubleNull(out, count);
 				break;
 			case 9:
 				OutStringOrNull(out, count, page_label);
 				break;
 			case 10:
-				if (has_ocr_dpi_used)
-					OutInt32(out, count, ocr_dpi_used);
-				else
-					OutInt32Null(out, count);
+				has_ocr_dpi_used ? OutInt32(out, count, ocr_dpi_used) : OutInt32Null(out, count);
 				break;
 			case 11:
-				if (has_layer_agreement)
-					OutDouble(out, count, layer_agreement);
-				else
-					OutDoubleNull(out, count);
+				has_layer_agreement ? OutDouble(out, count, layer_agreement) : OutDoubleNull(out, count);
 				break;
 			case 12:
 				OutStringOrNull(out, count, ocr_engine);
 				break;
 			case 13:
-				if (has_ocr_dpi_used)
-					OutDouble(out, count, ocr_unread);
-				else
-					OutDoubleNull(out, count);
+				has_ocr_dpi_used ? OutDouble(out, count, ocr_unread) : OutDoubleNull(out, count);
 				break;
 			case 14:
 				OutStringOrNull(out, count, ocr_missing_language);
@@ -239,7 +215,7 @@ void RegisterReadPages(PdfRegistry &registry) {
 	// Only this grain compares the text layer with OCR.
 	AddNamedParameter(read_pdf, "ocr_verify_layer", LogicalType::BOOLEAN);
 	AddNamedParameter(read_pdf, "ocr_layer_agreement", LogicalType::DOUBLE);
-	registry.readers.AddReader("page", NativePdfReader<ReadPdfBindData, PdfPageLane>(read_pdf));
+	registry.readers.AddReader("page", NativePdfReader<PdfReadBindData, PdfPageLane>(read_pdf));
 }
 
 } // namespace pdf

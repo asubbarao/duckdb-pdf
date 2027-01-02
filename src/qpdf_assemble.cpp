@@ -36,13 +36,9 @@ QPDFObjectHandle Null() {
 	return QPDFObjectHandle::newNull();
 }
 
-std::vector<QPDFObjectHandle> Items(QPDFObjectHandle array) {
-	return array.isArray() ? array.getArrayAsVector() : std::vector<QPDFObjectHandle>();
-}
-
 void AppendAll(QPDFObjectHandle dict, const char *key, QPDFObjectHandle from) {
-	auto merged = QPDFObjectHandle::newArray(Items(dict.getKey(key)));
-	for (auto &item : Items(from.getKeyIfDict(key))) {
+	auto merged = QPDFObjectHandle::newArray(ArrayItems(dict.getKey(key)));
+	for (auto &item : ArrayItems(from.getKeyIfDict(key))) {
 		merged.appendItem(item);
 	}
 	if (merged.getArrayNItems() > 0) {
@@ -137,7 +133,7 @@ PageTarget SourceDocument::Resolve(QPDFObjectHandle destination) const {
 		    destinations.find(destination.isString() ? destination.getUTF8Value() : destination.getName().substr(1));
 		return found == destinations.end() ? target : found->second;
 	}
-	auto parts = Items(destination);
+	auto parts = ArrayItems(destination);
 	if (parts.empty()) {
 		return target;
 	}
@@ -276,8 +272,8 @@ static bool AnyKept(const CopiedPages &copied, const Bookmark &bookmark) {
 // was left out goes with it, and so does one that led nowhere before: viewers would follow it to the first page.
 void DocumentAssembler::FixLinks(const CopiedPages &copied) {
 	for (auto page : copied.pages) {
-		auto originals = Items(page.original.getKey("/Annots"));
-		auto copies = Items(page.copy.getKey("/Annots"));
+		auto originals = ArrayItems(page.original.getKey("/Annots"));
+		auto copies = ArrayItems(page.copy.getKey("/Annots"));
 		if (originals.empty() || originals.size() != copies.size()) {
 			continue;
 		}
@@ -461,11 +457,11 @@ void DocumentAssembler::AddLayers(const CopiedPages &copied) {
 		}
 		if (config.getKey("/BaseState").isNameAndEquals("/OFF")) {
 			std::set<QPDFObjGen> shown;
-			for (auto &layer : Items(config.getKey("/ON"))) {
+			for (auto &layer : ArrayItems(config.getKey("/ON"))) {
 				shown.insert(layer.getObjGen());
 			}
 			auto hidden = QPDFObjectHandle::newArray();
-			for (auto &layer : Items(properties.getKey("/OCGs"))) {
+			for (auto &layer : ArrayItems(properties.getKey("/OCGs"))) {
 				if (!shown.count(layer.getObjGen())) {
 					hidden.appendItem(layer);
 				}
@@ -543,14 +539,6 @@ void DocumentAssembler::Write(const std::string &output) {
 // Operations
 //===--------------------------------------------------------------------===//
 
-static std::vector<int> AllPages(const SourceDocument &source) {
-	std::vector<int> numbers;
-	for (size_t i = 1; i <= source.pages.size(); i++) {
-		numbers.push_back(static_cast<int>(i));
-	}
-	return numbers;
-}
-
 void Merge(const std::vector<std::string> &inputs, const std::string &output, const std::string &password) {
 	// The output reads streams from its sources while it is written.
 	std::vector<std::unique_ptr<SourceDocument>> sources;
@@ -560,7 +548,7 @@ void Merge(const std::vector<std::string> &inputs, const std::string &output, co
 	for (auto &path : inputs) {
 		pdf_interrupt::Check();
 		sources.push_back(std::make_unique<SourceDocument>(path, password, keep_open));
-		merged.Add(*sources.back(), AllPages(*sources.back()));
+		merged.Add(*sources.back(), PageRange("1-z", static_cast<int>(sources.back()->pages.size())));
 	}
 	merged.Write(output);
 }
@@ -593,20 +581,22 @@ static std::string WritePart(SourceDocument &source, int first, int last, const 
 	return path;
 }
 
-void Split(const std::string &input, const std::string &output_dir, const std::string &stem,
-           const std::string &password, std::vector<std::pair<int, std::string>> &emitted) {
+std::vector<std::string> Split(const std::string &input, const std::string &output_dir, const std::string &stem,
+                               const std::string &password) {
 	SourceDocument source(input, password);
+	std::vector<std::string> files;
 	const auto page_count = static_cast<int>(source.pages.size());
 	for (int page = 1; page <= page_count; page++) {
-		emitted.emplace_back(page, WritePart(source, page, page, output_dir + "/" + stem + "_p",
-		                                     static_cast<size_t>(page), source.pages.size()));
+		files.push_back(WritePart(source, page, page, output_dir + "/" + stem + "_p", static_cast<size_t>(page),
+		                          source.pages.size()));
 	}
+	return files;
 }
 
-void SplitRanges(const std::string &input, const std::string &output_dir, const std::string &stem,
-                 const std::vector<std::pair<int, int>> &ranges, const std::string &password,
-                 std::vector<std::string> &emitted) {
+std::vector<std::string> SplitRanges(const std::string &input, const std::string &output_dir, const std::string &stem,
+                                     const std::vector<std::pair<int, int>> &ranges, const std::string &password) {
 	SourceDocument source(input, password);
+	std::vector<std::string> files;
 	const auto page_count = static_cast<int>(source.pages.size());
 	for (auto &range : ranges) {
 		if (range.first < 1 || range.second > page_count || range.first > range.second) {
@@ -614,9 +604,10 @@ void SplitRanges(const std::string &input, const std::string &output_dir, const 
 			                         std::to_string(range.second) + "] for a " + std::to_string(page_count) +
 			                         "-page document");
 		}
-		emitted.push_back(WritePart(source, range.first, range.second, output_dir + "/" + stem + "_doc",
-		                            emitted.size() + 1, ranges.size()));
+		files.push_back(WritePart(source, range.first, range.second, output_dir + "/" + stem + "_doc", files.size() + 1,
+		                          ranges.size()));
 	}
+	return files;
 }
 
 } // namespace pdf_qpdf

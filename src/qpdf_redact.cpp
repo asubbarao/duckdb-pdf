@@ -7,9 +7,6 @@
 #include "qpdf_ops.hpp"
 #include "qpdf_redact_rest.hpp"
 
-#include <qpdf/Buffer.hh>
-#include <qpdf/Pl_Buffer.hh>
-#include <qpdf/Pl_Flate.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
@@ -20,15 +17,6 @@
 #include <stdexcept>
 
 namespace pdf_qpdf {
-
-// Deflate raw bytes with zlib via qpdf's own pipeline (no external zlib include).
-static std::string FlateDeflate(const std::string &raw) {
-	Pl_Buffer collector("pdf_redact-flate");
-	Pl_Flate deflate("pdf_redact-deflate", &collector, Pl_Flate::a_deflate);
-	deflate.write(reinterpret_cast<const unsigned char *>(raw.data()), raw.size());
-	deflate.finish();
-	return collector.getString();
-}
 
 std::vector<RedactGeometry> ReadRedactGeometry(const std::string &input, const std::string &password) {
 	QPDF doc;
@@ -75,9 +63,7 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 		                         " document pages vs " + std::to_string(pages.size()) + " rebuilt pages)");
 	}
 	if (std::none_of(pages.begin(), pages.end(), [](const RebuiltPage &p) { return p.redacted; })) {
-		QPDFWriter writer(doc, output.c_str());
-		writer.setNewlineBeforeEndstream(true);
-		WriteOutput(writer);
+		WriteDocument(doc, output);
 		return failures;
 	}
 	// A page that becomes a picture must not take over the box or the rotation of the group it is in.
@@ -101,9 +87,7 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 		}
 
 		// Image XObject: DeviceRGB, 8 bpc, FlateDecode-compressed raster bytes.
-		std::string compressed = FlateDeflate(rp.rgb);
-		QPDFObjectHandle image = QPDFObjectHandle::newStream(&doc);
-		image.replaceStreamData(compressed, QPDFObjectHandle::newName("/FlateDecode"), QPDFObjectHandle::newNull());
+		QPDFObjectHandle image = NewDeflatedStream(doc, rp.rgb);
 		QPDFObjectHandle idict = image.getDict();
 		idict.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
 		idict.replaceKey("/Subtype", QPDFObjectHandle::newName("/Image"));
@@ -111,11 +95,10 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 		idict.replaceKey("/Height", QPDFObjectHandle::newInteger(rp.height));
 		idict.replaceKey("/ColorSpace", QPDFObjectHandle::newName("/DeviceRGB"));
 		idict.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(8));
-		QPDFObjectHandle image_ind = doc.makeIndirectObject(image);
 
 		// Resources: expose the image as /Im0.
 		QPDFObjectHandle xobjects = QPDFObjectHandle::newDictionary();
-		xobjects.replaceKey("/Im0", image_ind);
+		xobjects.replaceKey("/Im0", image);
 		QPDFObjectHandle resources = QPDFObjectHandle::newDictionary();
 		resources.replaceKey("/XObject", xobjects);
 
@@ -123,8 +106,6 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 		// Tagged documents mark what has no text to read as an artifact.
 		std::string content =
 		    "/Artifact BMC q " + Num(rp.media_w) + " 0 0 " + Num(rp.media_h) + " 0 0 cm /Im0 Do Q EMC\n";
-		QPDFObjectHandle contents = QPDFObjectHandle::newStream(&doc, content);
-		QPDFObjectHandle contents_ind = doc.makeIndirectObject(contents);
 
 		// Rewrite the page in place: image-only content, fresh MediaBox at the
 		// raster's display size, and no rotation (the raster is already upright).
@@ -134,7 +115,7 @@ std::vector<PageFailure> WriteRedactedPages(const std::string &input, const std:
 		media_box.appendItem(QPDFObjectHandle::newInteger(0));
 		media_box.appendItem(QPDFObjectHandle::newReal(Num(rp.media_w)));
 		media_box.appendItem(QPDFObjectHandle::newReal(Num(rp.media_h)));
-		page.replaceKey("/Contents", contents_ind);
+		page.replaceKey("/Contents", doc.newStream(content));
 		page.replaceKey("/Resources", resources);
 		page.replaceKey("/MediaBox", media_box);
 		KeepOnly(page, {"/Type", "/Parent", "/MediaBox", "/Contents", "/Resources", "/Annots"});

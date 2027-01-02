@@ -7,36 +7,74 @@
 #include <cmath>
 
 namespace pdf_ocr {
-namespace {
 
-// Whether letters stand in light on this dark piece of the page.
-bool HoldsLightLetters(Pix *grey, Pix *piece, int left, int top, double scale, int dpi) {
-	static constexpr int FEW = 6;
-	const int width = static_cast<int>(pixGetWidth(piece) / scale),
-	          height = static_cast<int>(pixGetHeight(piece) / scale);
-	BOX *box = boxCreate(static_cast<int>(left / scale), static_cast<int>(top / scale), width, height);
-	Pix *part = pixClipRectangle(grey, box, nullptr);
-	boxDestroy(&box);
-	Pix *light = part ? pixThresholdToBinary(part, 150) : nullptr;
-	pixDestroy(&part);
-	if (light) {
-		pixInvert(light, light);
-	}
-	Boxa *marks = light ? pixConnCompBB(light, 8) : nullptr;
-	int letters = 0;
-	for (int i = 0; marks && i < boxaGetCount(marks); i++) {
-		l_int32 x = 0, y = 0, w = 0, h = 0;
-		boxaGetBoxGeometry(marks, i, &x, &y, &w, &h);
-		l_uint32 is_dark = 0;
-		pixGetPixel(piece, static_cast<int>((x + w / 2) * scale), static_cast<int>((y + h / 2) * scale), &is_dark);
-		letters += is_dark && 15 * h > dpi && 2 * h < dpi && 2 * w < dpi && 50 * w > dpi;
-	}
-	boxaDestroy(&marks);
-	pixDestroy(&light);
-	return letters >= FEW;
+void LeptonicaFree::operator()(Pix *picture) const {
+	pixDestroy(&picture);
 }
 
-} // namespace
+void LeptonicaFree::operator()(Pixa *pictures) const {
+	pixaDestroy(&pictures);
+}
+
+// Frees `boxa`, which may be null.
+static std::vector<PixelRect> TakeBoxes(Boxa *boxa) {
+	std::vector<PixelRect> boxes;
+	for (int i = 0; boxa && i < boxaGetCount(boxa); i++) {
+		l_int32 x = 0, y = 0, w = 0, h = 0;
+		boxaGetBoxGeometry(boxa, i, &x, &y, &w, &h);
+		boxes.push_back({x, y, x + w, y + h});
+	}
+	boxaDestroy(&boxa);
+	return boxes;
+}
+
+Pieces::Pieces(Pix *ink, int connectivity) {
+	Pixa *pixa = nullptr;
+	boxes = TakeBoxes(ink ? pixConnComp(ink, &pixa, connectivity) : nullptr);
+	pictures.reset(pixa);
+}
+
+PixHolder Pieces::Picture(size_t i) const {
+	return PixHolder(pixaGetPix(pictures.get(), static_cast<l_int32>(i), L_CLONE));
+}
+
+std::vector<PixelRect> PieceBoxes(Pix *ink) {
+	return TakeBoxes(ink ? pixConnCompBB(ink, 8) : nullptr);
+}
+
+PixHolder Cut(Pix *picture, const PixelRect &box) {
+	BOX *area = boxCreate(box.left, box.top, box.Width(), box.Height());
+	PixHolder part(area ? pixClipRectangle(picture, area, nullptr) : nullptr);
+	boxDestroy(&area);
+	return part;
+}
+
+PixHolder Ink(Pix *grey) {
+	Pix *ink = nullptr;
+	pixOtsuAdaptiveThreshold(grey, pixGetWidth(grey), pixGetHeight(grey), 0, 0, 0.1f, nullptr, &ink);
+	return PixHolder(ink);
+}
+
+// Whether letters stand in light on this dark piece of the page.
+static bool HoldsLightLetters(Pix *grey, Pix *piece, int left, int top, double scale, int dpi) {
+	static constexpr int FEW = 6;
+	const int x = static_cast<int>(left / scale), y = static_cast<int>(top / scale);
+	const PixHolder part = Cut(grey, {x, y, x + static_cast<int>(pixGetWidth(piece) / scale),
+	                                  y + static_cast<int>(pixGetHeight(piece) / scale)});
+	const PixHolder light(part ? pixThresholdToBinary(part.get(), 150) : nullptr);
+	if (light) {
+		pixInvert(light.get(), light.get());
+	}
+	int letters = 0;
+	for (const auto &mark : PieceBoxes(light.get())) {
+		const int w = mark.Width(), h = mark.Height();
+		l_uint32 is_dark = 0;
+		pixGetPixel(piece, static_cast<int>((mark.left + w / 2) * scale), static_cast<int>((mark.top + h / 2) * scale),
+		            &is_dark);
+		letters += is_dark && 15 * h > dpi && 2 * h < dpi && 2 * w < dpi && 50 * w > dpi;
+	}
+	return letters >= FEW;
+}
 
 void ClearBed(Pix *grey, int dpi) {
 	static constexpr int LOOK_AT = 800;     // pixels of the longer side; letters are thin then
@@ -48,73 +86,65 @@ void ClearBed(Pix *grey, int dpi) {
 	if (scale >= 0.5f) {
 		return;
 	}
-	Pix *small_page = pixScaleAreaMap(grey, scale, scale);
-	Pix *dark = small_page ? pixThresholdToBinary(small_page, DARK) : nullptr;
-	pixDestroy(&small_page);
+	PixHolder small_page(pixScaleAreaMap(grey, scale, scale));
+	const PixHolder dark(small_page ? pixThresholdToBinary(small_page.get(), DARK) : nullptr);
+	small_page.reset();
 	if (!dark) {
 		return;
 	}
-	const int columns = pixGetWidth(dark), rows = pixGetHeight(dark);
+	const int columns = pixGetWidth(dark.get()), rows = pixGetHeight(dark.get());
 	// Light specks belong to the bed. A label in it does not.
 	static constexpr int SPECK = 6, STROKE = 7;
-	pixInvert(dark, dark);
-	Pix *light = pixSelectBySize(dark, SPECK, SPECK, 8, L_SELECT_IF_EITHER, L_SELECT_IF_GT, nullptr);
-	pixDestroy(&dark);
+	pixInvert(dark.get(), dark.get());
+	const PixHolder light(pixSelectBySize(dark.get(), SPECK, SPECK, 8, L_SELECT_IF_EITHER, L_SELECT_IF_GT, nullptr));
 	if (!light) {
 		return;
 	}
-	pixInvert(light, light);
-	Pix *bed = pixOpenBrick(nullptr, light, STROKE, STROKE);
-	pixDestroy(&light);
+	pixInvert(light.get(), light.get());
+	const PixHolder bed(pixOpenBrick(nullptr, light.get(), STROKE, STROKE));
 	l_int32 pixels = 0;
-	pixCountPixels(bed, &pixels, nullptr);
+	pixCountPixels(bed.get(), &pixels, nullptr);
 	if (pixels < LEAST * columns * rows || pixels > NO_PAPER * columns * rows) {
-		pixDestroy(&bed);
 		return;
 	}
-	Pixa *pieces = nullptr;
-	Boxa *boxes = pixConnComp(bed, &pieces, 4);
-	for (int i = 0; boxes && pieces && i < boxaGetCount(boxes); i++) {
-		l_int32 x = 0, y = 0, w = 0, h = 0;
-		boxaGetBoxGeometry(boxes, i, &x, &y, &w, &h);
+	const Pieces pieces(bed.get(), 4);
+	for (size_t i = 0; i < pieces.boxes.size(); i++) {
+		const auto &box = pieces.boxes[i];
+		const int x = box.left, y = box.top, w = box.Width(), h = box.Height();
 		const bool is_at_edge = x <= 1 || y <= 1 || x + w >= columns - 1 || y + h >= rows - 1;
-		Pix *piece = pixaGetPix(pieces, i, L_CLONE);
-		pixCountPixels(piece, &pixels, nullptr);
-		if (is_at_edge && pixels >= LEAST * columns * rows && !HoldsLightLetters(grey, piece, x, y, scale, dpi)) {
-			Pix *wide = pixAddBorder(piece, 2, 0);
-			const l_uint32 *mask = pixGetData(wide);
-			const int words = pixGetWpl(wide), line_words = pixGetWpl(grey);
-			l_uint32 *data = pixGetData(grey);
-			const int first = std::max(0, static_cast<int>((y - 1) / scale)),
-			          last = std::min(height, static_cast<int>((y + h + 1) / scale) + 1);
-			const int from = std::max(0, static_cast<int>((x - 1) / scale)),
-			          to = std::min(width, static_cast<int>((x + w + 1) / scale) + 1);
-			for (int row = first; row < last; row++) {
-				const int mask_row = std::min(h + 3, std::max(0, static_cast<int>(row * scale) - y + 2));
-				const l_uint32 *mask_line = mask + static_cast<size_t>(mask_row) * words;
-				l_uint32 *line = data + static_cast<size_t>(row) * line_words;
-				for (int column = from; column < to; column++) {
-					const int mask_column = std::min(w + 3, std::max(0, static_cast<int>(column * scale) - x + 2));
-					if (GET_DATA_BIT(mask_line, mask_column)) {
-						SET_DATA_BYTE(line, column, 255);
-					}
+		const PixHolder piece = pieces.Picture(i);
+		pixCountPixels(piece.get(), &pixels, nullptr);
+		if (!is_at_edge || pixels < LEAST * columns * rows || HoldsLightLetters(grey, piece.get(), x, y, scale, dpi)) {
+			continue;
+		}
+		const PixHolder wide(pixAddBorder(piece.get(), 2, 0));
+		const l_uint32 *mask = pixGetData(wide.get());
+		const int words = pixGetWpl(wide.get()), line_words = pixGetWpl(grey);
+		l_uint32 *data = pixGetData(grey);
+		const int first = std::max(0, static_cast<int>((y - 1) / scale)),
+		          last = std::min(height, static_cast<int>((y + h + 1) / scale) + 1);
+		const int from = std::max(0, static_cast<int>((x - 1) / scale)),
+		          to = std::min(width, static_cast<int>((x + w + 1) / scale) + 1);
+		for (int row = first; row < last; row++) {
+			const int mask_row = std::min(h + 3, std::max(0, static_cast<int>(row * scale) - y + 2));
+			const l_uint32 *mask_line = mask + static_cast<size_t>(mask_row) * words;
+			l_uint32 *line = data + static_cast<size_t>(row) * line_words;
+			for (int column = from; column < to; column++) {
+				const int mask_column = std::min(w + 3, std::max(0, static_cast<int>(column * scale) - x + 2));
+				if (GET_DATA_BIT(mask_line, mask_column)) {
+					SET_DATA_BYTE(line, column, 255);
 				}
 			}
-			pixDestroy(&wide);
 		}
-		pixDestroy(&piece);
 	}
-	boxaDestroy(&boxes);
-	pixaDestroy(&pieces);
-	pixDestroy(&bed);
 }
 
-Pix *GreyPicture(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format) {
-	Pix *grey = pixCreate(width, height, 8);
+PixHolder GreyPicture(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format) {
+	PixHolder grey(pixCreate(width, height, 8));
 	const int step = format == ImageFormat::RGB24 ? 3 : 4;
 	for (int y = 0; grey && y < height; y++) {
 		const unsigned char *from = data + static_cast<size_t>(y) * bytes_per_row;
-		l_uint32 *to = pixGetData(grey) + static_cast<size_t>(y) * pixGetWpl(grey);
+		l_uint32 *to = pixGetData(grey.get()) + static_cast<size_t>(y) * pixGetWpl(grey.get());
 		for (int x = 0; x < width; x++, from += step) {
 			SET_DATA_BYTE(to, x, (from[0] + 2 * from[1] + from[2]) / 4);
 		}
@@ -125,31 +155,24 @@ Pix *GreyPicture(const unsigned char *data, int width, int height, int bytes_per
 std::vector<Box> LetterMarks(Pix *grey, int dpi, bool is_fine) {
 	const int look_at = is_fine ? 300 : 150; // dpi
 	const double shortest = is_fine ? 1.6 : 3.5, thinnest = is_fine ? 0.4 : 1.5;
-	dpi = dpi > 0 ? dpi : 300;
 	const float scale = std::min(1.0f, static_cast<float>(look_at) / static_cast<float>(dpi));
-	Pix *page = scale < 1.0f ? pixScaleAreaMap(grey, scale, scale) : pixClone(grey);
-	Pix *ink = nullptr;
-	if (page && is_fine) {
-		ink = pixThresholdToBinary(page, 150); // the thin strokes of small print are grey
-	} else if (page) {
-		pixOtsuAdaptiveThreshold(page, pixGetWidth(page), pixGetHeight(page), 0, 0, 0.1f, nullptr, &ink);
+	const PixHolder page(scale < 1.0f ? pixScaleAreaMap(grey, scale, scale) : pixClone(grey));
+	PixHolder ink;
+	if (page) {
+		// The thin strokes of small print are grey.
+		ink = is_fine ? PixHolder(pixThresholdToBinary(page.get(), 150)) : Ink(page.get());
 	}
-	pixDestroy(&page);
-	Boxa *boxes = ink ? pixConnCompBB(ink, 8) : nullptr;
-	pixDestroy(&ink);
 	const double points = 72.0 / (dpi * scale), page_height = pixGetHeight(grey) * scale;
 	std::vector<Box> marks;
-	for (int i = 0; boxes && i < boxaGetCount(boxes); i++) {
-		l_int32 x = 0, y = 0, w = 0, h = 0;
-		boxaGetBoxGeometry(boxes, i, &x, &y, &w, &h);
-		const double wide = w * points, high = h * points, longer = std::max(wide, high),
+	for (const auto &box : PieceBoxes(ink.get())) {
+		const double wide = box.Width() * points, high = box.Height() * points, longer = std::max(wide, high),
 		             shorter = std::min(wide, high);
 		// Letters of 5 to 40 points, and words written in one stroke. No dust, no rules, no pictures.
 		if (longer >= shortest && shorter >= thinnest && shorter <= 30 && longer <= 110 && longer <= 12 * shorter) {
-			marks.push_back({x * points, (page_height - y - h) * points, (x + w) * points, (page_height - y) * points});
+			marks.push_back({box.left * points, (page_height - box.bottom) * points, box.right * points,
+			                 (page_height - box.top) * points});
 		}
 	}
-	boxaDestroy(&boxes);
 	return marks;
 }
 
@@ -206,18 +229,14 @@ std::vector<Box> UnreadAreas(const std::vector<Box> &marks, const std::vector<Wo
 	for (size_t i = 0; i < unread.size(); i++) {
 		auto &area = areas[root(i)];
 		area.marks++;
-		area.box = {std::min(area.box.x0, unread[i].x0), std::min(area.box.y0, unread[i].y0),
-		            std::max(area.box.x1, unread[i].x1), std::max(area.box.y1, unread[i].y1)};
+		area.box.Add(unread[i]);
 	}
 	areas.erase(std::remove_if(areas.begin(), areas.end(), [](const Area &area) { return area.marks < FEWEST_MARKS; }),
 	            areas.end());
 	std::sort(areas.begin(), areas.end(), [](const Area &a, const Area &b) { return a.marks > b.marks; });
 	std::vector<Box> boxes;
 	for (const auto &area : areas) {
-		const double x = 0.5 * (area.box.x0 + area.box.x1), y = 0.5 * (area.box.y0 + area.box.y1);
-		if (std::none_of(boxes.begin(), boxes.end(), [&](const Box &other) {
-			    return x > other.x0 && x < other.x1 && y > other.y0 && y < other.y1;
-		    })) {
+		if (std::none_of(boxes.begin(), boxes.end(), [&](const Box &other) { return other.HoldsMiddleOf(area.box); })) {
 			boxes.push_back(area.box);
 		}
 	}
@@ -227,7 +246,7 @@ std::vector<Box> UnreadAreas(const std::vector<Box> &marks, const std::vector<Wo
 bool LinesRunDown(Pix *grey) {
 	// Across its lines the ink of a text comes and goes. Along them it does not.
 	static constexpr double CLEARLY = 1.5;
-	Pix *ink = pixThresholdToBinary(grey, 150);
+	const PixHolder ink(pixThresholdToBinary(grey, 150));
 	if (!ink) {
 		return false;
 	}
@@ -243,8 +262,8 @@ bool LinesRunDown(Pix *grey) {
 		numaDestroy(&sums);
 		return all > 0 ? total / all : 0.0;
 	};
-	const double down = changes(pixCountPixelsByRow(ink, nullptr)), across = changes(pixCountPixelsByColumn(ink));
-	pixDestroy(&ink);
+	const double down = changes(pixCountPixelsByRow(ink.get(), nullptr)),
+	             across = changes(pixCountPixelsByColumn(ink.get()));
 	return across > CLEARLY * down;
 }
 

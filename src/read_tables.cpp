@@ -12,11 +12,6 @@ namespace pdf {
 // read_pdf(grain := 'table')  -> one row per table row, cells as VARCHAR[]
 // Backed by ReconstructTableGrids over the positions of the words of a page.
 //===--------------------------------------------------------------------===//
-struct ReadPdfTablesBindData : public TableFunctionData {
-	vector<string> files;
-	PdfOptions opt;
-};
-
 using ReadPdfTablesScan = PdfWholeFileScan<std::vector<PageTable>>;
 
 struct TableRow {
@@ -30,19 +25,12 @@ using ReadPdfTablesLane = PdfWholeFileLane<TableRow>;
 
 static unique_ptr<FunctionData> ReadPdfTablesBind(ClientContext &context, TableFunctionBindInput &input,
                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto result = make_uniq<ReadPdfTablesBindData>();
-	ParseNamed(input, result->opt);
-	result->files = ResolveFiles(context, input);
-	PdfCheckOcrPaths(context, result->opt);
+	auto result = make_uniq<PdfReadBindData>();
+	result->Parse(context, input);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER,
 	                LogicalType::LIST(LogicalType::VARCHAR)};
 	names = {"filename", "page", "table_index", "row_index", "cells"};
 	return std::move(result);
-}
-
-static unique_ptr<GlobalTableFunctionState> ReadPdfTablesInit(ClientContext &context, TableFunctionInitInput &input) {
-	auto &bind = input.bind_data->Cast<ReadPdfTablesBindData>();
-	return make_uniq<ReadPdfTablesScan>(context, bind.files[0], bind.opt);
 }
 
 static std::vector<LayoutWord> TableWordsFromOcr(const std::vector<pdf_ocr::Word> &boxes) {
@@ -76,7 +64,7 @@ static std::vector<LayoutWord> TableWords(const PdfPage &page, const PdfOptions 
 }
 
 static void ReadPdfTablesDecode(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &bind = data_p.bind_data->Cast<ReadPdfTablesBindData>();
+	auto &bind = data_p.bind_data->Cast<PdfReadBindData>();
 	auto &g = data_p.global_state->Cast<ReadPdfTablesScan>();
 	auto &lane = data_p.local_state->Cast<ReadPdfTablesLane>();
 	if (!lane.started) {
@@ -120,11 +108,11 @@ static void ReadPdfTablesDecode(ClientContext &context, TableFunctionInput &data
 
 void RegisterReadTables(PdfRegistry &registry) {
 	TableFunction read_pdf_tables("read_pdf_tables", {LogicalType::VARCHAR}, ReadPdfTablesDecode, ReadPdfTablesBind,
-	                              ReadPdfTablesInit);
+	                              OpenPdfScan<ReadPdfTablesScan>);
 	AddOcrNamedParams(read_pdf_tables);
 	AddNamedParameter(read_pdf_tables, "ignore_errors", LogicalType::BOOLEAN);
 	AddNamedParameter(read_pdf_tables, "force", LogicalType::BOOLEAN);
-	registry.readers.AddReader("table", NativePdfReader<ReadPdfTablesBindData, ReadPdfTablesLane>(read_pdf_tables));
+	registry.readers.AddReader("table", NativePdfReader<PdfReadBindData, ReadPdfTablesLane>(read_pdf_tables));
 }
 
 } // namespace pdf

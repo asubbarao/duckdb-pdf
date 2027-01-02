@@ -6,9 +6,15 @@
 namespace duckdb {
 namespace pdf {
 
-// The end, exclusive and 0-based, of the pages that were asked for.
-static int EndPage(const PdfDocument &doc, const PdfOptions &opt) {
-	return opt.last_page < 0 ? doc->pages() : MinValue<int>(opt.last_page, doc->pages());
+// Calls `write(page, number, size)` for each of the pages that were asked for and can be read.
+template <class WRITE>
+static void ForEachPage(const PdfDocument &doc, const PdfOptions &opt, WRITE write) {
+	const int end = opt.last_page < 0 ? doc->pages() : MinValue<int>(opt.last_page, doc->pages());
+	for (int p = opt.first_page - 1; p < end; p++) {
+		if (auto page = doc.Page(p)) {
+			write(page, p + 1, PageDisplayDimensions(*page));
+		}
+	}
 }
 
 string DocToText(const PdfDocument &doc, const PdfOptions &opt) {
@@ -16,23 +22,10 @@ string DocToText(const PdfDocument &doc, const PdfOptions &opt) {
 	const bool auto_layout = LayoutIsAuto(opt.layout);
 	auto layout = LayoutFromString(opt.layout, false, opt.function);
 	string out;
-	const int end = EndPage(doc, opt);
-	for (int p = opt.first_page - 1; p < end; p++) {
-		auto page = doc.Page(p);
-		if (!page) {
-			continue;
-		}
-		auto dimensions = PageDisplayDimensions(*page);
-		string page_text =
-		    TrimPdfPageText(LayoutAwarePageText(page, auto_layout, layout, dimensions.first, dimensions.second));
-		if (page_text.empty()) {
-			continue;
-		}
-		if (!out.empty()) {
-			out.push_back('\n');
-		}
-		out += page_text;
-	}
+	ForEachPage(doc, opt, [&](const PdfPage &page, int, const std::pair<double, double> &size) {
+		const string text = TrimPdfPageText(LayoutAwarePageText(page, auto_layout, layout, size.first, size.second));
+		out += (out.empty() || text.empty() ? "" : "\n") + text;
+	});
 	return out;
 }
 
@@ -75,14 +68,8 @@ string FmtCoord(double v) {
 string DocToXml(const PdfDocument &doc, const PdfOptions &opt) {
 	PopplerDocGuard poppler_guard;
 	string out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<pdf2xml>\n";
-	const int end = EndPage(doc, opt);
-	for (int p = opt.first_page - 1; p < end; p++) {
-		auto page = doc.Page(p);
-		if (!page) {
-			continue;
-		}
-		auto size = PageDisplayDimensions(*page);
-		out += "  <page number=\"" + std::to_string(p + 1) + "\" width=\"" + FmtCoord(size.first) + "\" height=\"" +
+	ForEachPage(doc, opt, [&](const PdfPage &page, int number, const std::pair<double, double> &size) {
+		out += "  <page number=\"" + std::to_string(number) + "\" width=\"" + FmtCoord(size.first) + "\" height=\"" +
 		       FmtCoord(size.second) + "\">\n";
 		for (auto &b : MergeSpacelessBoxes(page.Words())) {
 			out += "    <word xMin=\"" + FmtCoord(b.x0) + "\" yMin=\"" + FmtCoord(b.y0) + "\" xMax=\"" +
@@ -91,7 +78,7 @@ string DocToXml(const PdfDocument &doc, const PdfOptions &opt) {
 			out += "</word>\n";
 		}
 		out += "  </page>\n";
-	}
+	});
 	out += "</pdf2xml>\n";
 	return out;
 }
@@ -101,14 +88,8 @@ string DocToHtml(const PdfDocument &doc, const PdfOptions &opt) {
 	string out = "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\"/>\n"
 	             "<style>.page{position:relative;border:1px solid #ccc;margin:8px auto;}"
 	             ".page span{position:absolute;white-space:pre;}</style>\n</head>\n<body>\n";
-	const int end = EndPage(doc, opt);
-	for (int p = opt.first_page - 1; p < end; p++) {
-		auto page = doc.Page(p);
-		if (!page) {
-			continue;
-		}
-		auto size = PageDisplayDimensions(*page);
-		out += "<div class=\"page\" id=\"page" + std::to_string(p + 1) + "\" style=\"width:" + FmtCoord(size.first) +
+	ForEachPage(doc, opt, [&](const PdfPage &page, int number, const std::pair<double, double> &size) {
+		out += "<div class=\"page\" id=\"page" + std::to_string(number) + "\" style=\"width:" + FmtCoord(size.first) +
 		       "px;height:" + FmtCoord(size.second) + "px;\">\n";
 		for (auto &b : MergeSpacelessBoxes(page.Words())) {
 			double fs = b.has_font ? b.font_size : (b.y1 - b.y0 > 0 ? b.y1 - b.y0 : 10.0);
@@ -118,7 +99,7 @@ string DocToHtml(const PdfDocument &doc, const PdfOptions &opt) {
 			out += "</span>\n";
 		}
 		out += "</div>\n";
-	}
+	});
 	out += "</body>\n</html>\n";
 	return out;
 }

@@ -5,12 +5,14 @@
 // beside a Latin word can have been typed on either side of it), so where two typed lines
 // look the same, the one with the fewest changes of direction is chosen.
 #include "logical_order.hpp"
+#include "box_geometry.hpp"
 
 #include "utf8proc.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <numeric>
 
 namespace duckdb {
 namespace pdf_page {
@@ -142,16 +144,9 @@ struct Place {
 };
 
 Place PlaceOf(const Word &word) {
-	switch (word.rotation & 3) {
-	case 1:
-		return {word.y0, word.y1, -word.baseline};
-	case 2:
-		return {-word.x1, -word.x0, -word.baseline};
-	case 3:
-		return {-word.y1, -word.y0, word.baseline};
-	default:
-		return {word.x0, word.x1, word.baseline};
-	}
+	const int rotation = word.rotation & 3;
+	const ReadingExtent along(word);
+	return {along.start, along.end, rotation == 1 || rotation == 2 ? -word.baseline : word.baseline};
 }
 
 class PageOrder {
@@ -170,9 +165,7 @@ public:
 			return;
 		}
 		std::vector<size_t> order(words.size());
-		for (size_t i = 0; i < order.size(); i++) {
-			order[i] = i;
-		}
+		std::iota(order.begin(), order.end(), size_t(0));
 		std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
 			if (words[a].rotation != words[b].rotation) {
 				return words[a].rotation < words[b].rotation;

@@ -65,4 +65,10 @@ Report CheckAttachedPdf(const std::string &pdf_bytes);
 // The number of an indirect object, 0 for a direct one.
 int ObjectId(QPDFObjectHandle object);
 
+// Whether an entry is there and true.
+bool IsTrue(QPDFObjectHandle entry);
+
+// The content of a stream, empty when it cannot be decoded: for a caller that reports that in its own way.
+std::string DecodedOrEmpty(QPDFObjectHandle stream);
+
 } // namespace pdf_pdfa

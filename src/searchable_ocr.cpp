@@ -16,7 +16,6 @@ struct PdfOcrRow {
 	bool had_text_layer = false;
 	bool ocr_applied = false;
 	int words = 0;
-	bool has_confidence = false;
 	double mean_confidence = 0;
 	double seconds = 0;
 };
@@ -37,44 +36,42 @@ struct PdfOcrState : public GlobalTableFunctionState {
 	}
 };
 
-static string PdfOcrTempBase(const string &directory, int page, int pass) {
-#ifdef _WIN32
-	const char sep = '\\';
-#else
-	const char sep = '/';
-#endif
-	return directory + sep + "pdf_ocr_" + BaseUUID::ToString(UUID::GenerateRandomUUID()) + "_p" + std::to_string(page) +
-	       "_pass" + std::to_string(pass);
-}
+// A text layer that Tesseract wrote, in a file that lasts as long as this.
+struct PdfOcrLayer : public pdf_ocr::PdfResult {
+	TempFileGuard file {string()};
+};
 
-static pdf_ocr::PdfResult RenderOcrLayer(poppler::page *page, const PdfOptions &po, int dpi, const string &base) {
+static PdfOcrLayer RenderOcrLayer(poppler::page *page, const PdfOptions &po, int dpi, const string &directory) {
+	pdf_interrupt::Check();
 	auto opt = MakeOcrOptions(po, false);
 	opt.dpi = dpi;
 	poppler::image image = RenderPageForOcr(page, dpi);
 	if (!image.is_valid()) {
 		throw IOException("pdf_ocr: failed to render page");
 	}
+	const string base = directory + PATH_SEPARATOR + "pdf_ocr_" + BaseUUID::ToString(UUID::GenerateRandomUUID());
+	PdfOcrLayer layer;
+	layer.file = TempFileGuard(base + ".pdf");
 	try {
-		return pdf_ocr::RenderSearchablePdf(reinterpret_cast<const unsigned char *>(image.const_data()), image.width(),
-		                                    image.height(), image.bytes_per_row(), PopplerFormatToOcr(image.format()),
-		                                    base, opt);
+		static_cast<pdf_ocr::PdfResult &>(layer) = pdf_ocr::RenderSearchablePdf(
+		    reinterpret_cast<const unsigned char *>(image.const_data()), image.width(), image.height(),
+		    image.bytes_per_row(), pdf_ocr::ImageFormat::ARGB32, base, opt);
 	} catch (const std::exception &e) {
 		pdf_interrupt::Check(); // a cancelled query looks like a failure
 		throw IOException("pdf_ocr: %s", string(e.what()));
 	}
+	return layer;
 }
 
 // What OCR made of one page.
 struct PdfOcrPage {
 	PdfOcrRow row;
-	pdf_qpdf::TextLayer layer;             // no path when the page keeps what it has
-	std::vector<TempFileGuard> temp_files; // the layer is one of them
+	PdfOcrLayer layer; // no path when the page keeps what it has
 };
 
 static void OcrOnePage(const PdfDocument &doc, int page_idx, const PdfOptions &po, bool force, const string &directory,
                        PdfOcrPage &result) {
 	PdfPage page;
-	bool had_text_layer = false;
 	bool native_not_usable = false;
 	bool is_blank = false;
 	size_t readable_native_words = 0;
@@ -88,64 +85,38 @@ static void OcrOnePage(const PdfDocument &doc, int page_idx, const PdfOptions &p
 		}
 		const auto rect = page->page_rect();
 		auto native_boxes = MergeSpacelessBoxes(page.Words());
-		auto layout_words = LayoutWordsFromBoxes(native_boxes);
-		for (const auto &word : layout_words) {
-			if (pdf_ocr::HasGlyphs(word.text)) {
-				row.words++;
-			}
-		}
-		had_text_layer = pdf_ocr::HasGlyphs(LayoutPageText(layout_words, rect.width(), rect.height()));
+		row.words = static_cast<int>(native_boxes.size());
+		row.had_text_layer =
+		    pdf_ocr::HasGlyphs(LayoutPageText(LayoutWordsFromBoxes(native_boxes), rect.width(), rect.height()));
 		// A page stamped with a page number or Bates label over a scan, or
 		// one whose text layer is unreadable, reads as text, so the skip
 		// below would leave the page un-OCR'd. The read_pdf grains already
 		// see through both.
-		native_not_usable = had_text_layer && (TextLayerIsUnreadable(TallyBoxes(native_boxes)) ||
-		                                       NativeLayerIsAStampOverAScan(page, native_boxes));
+		native_not_usable = row.had_text_layer && (TextLayerIsUnreadable(TallyBoxes(native_boxes)) ||
+		                                           NativeLayerIsAStampOverAScan(page, native_boxes));
 		readable_native_words = ReadableWordCount(native_boxes);
 		is_blank = native_boxes.empty() && !page.ShowsMoreThanText();
 	}
-	row.had_text_layer = had_text_layer;
 	const bool selected = row.page >= po.first_page && (po.last_page < 0 || row.page <= po.last_page);
-	if (!selected || is_blank || (had_text_layer && !force && !native_not_usable)) {
+	if (!selected || is_blank || (row.had_text_layer && !force && !native_not_usable)) {
 		return;
 	}
 
 	const auto started = std::chrono::steady_clock::now();
-	int attempt = 0;
-	std::vector<std::pair<int32_t, string>> attempt_paths;
-	auto render_layer = [&](int32_t dpi) {
-		pdf_interrupt::Check();
-		const string base = PdfOcrTempBase(directory, row.page, ++attempt);
-		const string path = base + ".pdf";
-		result.temp_files.emplace_back(path);
-		attempt_paths.emplace_back(dpi, path);
-		return RenderOcrLayer(page.get(), po, dpi, base);
-	};
-	auto [chosen, chosen_dpi] = OcrAtCandidateDpis<pdf_ocr::PdfResult>(page, po, render_layer);
-	if (!po.ocr_dpi_was_list && po.ocr_retry && chosen.confidence < 55 && po.ocr_dpi < 400) {
-		auto second = render_layer(chosen_dpi * 2);
-		if (second.confidence > chosen.confidence) {
-			chosen_dpi = chosen_dpi * 2;
-			chosen = second;
-		}
-	}
+	auto layer = OcrAtBestDpi<PdfOcrLayer>(page, po, [&](int32_t dpi) {
+		             return RenderOcrLayer(page.get(), po, dpi, directory);
+	             }).first;
 	// OCR wins only when it read more than the native layer's readable
 	// words, mirroring the read_pdf grains — otherwise the added layer is
 	// OCR noise next to a stamp. force_ocr keeps its unconditional behaviour.
-	if (!force && native_not_usable && static_cast<size_t>(chosen.words) <= readable_native_words) {
+	if (!force && native_not_usable && static_cast<size_t>(layer.words) <= readable_native_words) {
 		return;
 	}
-	for (const auto &candidate : attempt_paths) {
-		if (candidate.first == chosen_dpi) {
-			result.layer = {candidate.second, chosen.rotation};
-			break;
-		}
-	}
 	row.ocr_applied = true;
-	row.words = chosen.words;
-	row.mean_confidence = chosen.confidence;
-	row.has_confidence = true;
+	row.words = layer.words;
+	row.mean_confidence = layer.confidence;
 	row.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+	result.layer = std::move(layer);
 }
 
 static void PdfOcrExecute(ClientContext &context, const string &input, const string &output, const PdfOptions &po,
@@ -179,7 +150,7 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 	});
 	std::vector<pdf_qpdf::TextLayer> layers;
 	for (auto &page : pages) {
-		layers.push_back(page.layer);
+		layers.push_back({page.layer.file.path, page.layer.rotation});
 		rows.push_back(page.row);
 	}
 
@@ -229,7 +200,7 @@ static void PdfOcrScan(ClientContext &context, TableFunctionInput &data_p, DataC
 		OutBool(output.data[1], count, row.had_text_layer);
 		OutBool(output.data[2], count, row.ocr_applied);
 		OutInt32(output.data[3], count, row.words);
-		if (row.has_confidence) {
+		if (row.ocr_applied) {
 			OutDouble(output.data[4], count, row.mean_confidence);
 		} else {
 			OutDoubleNull(output.data[4], count);

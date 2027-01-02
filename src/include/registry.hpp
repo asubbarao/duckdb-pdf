@@ -60,7 +60,6 @@ struct PdfRegistry {
 	void RegisterFunction(CopyFunction function);
 	// Scalar PDF writers have observable filesystem side effects. Volatile makes
 	// DuckDB execute a call with constant arguments instead of folding it.
-	void RegisterVolatile(ScalarFunction function);
 	void RegisterVolatile(ScalarFunctionSet functions);
 	// The families themselves, once every module has added its variants.
 	void RegisterFamilies();

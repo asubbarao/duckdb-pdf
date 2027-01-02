@@ -14,6 +14,7 @@
 #include <qpdf/ClosedFileInputSource.hh>
 #include <qpdf/Constants.h>
 #include <qpdf/FileInputSource.hh>
+#include <qpdf/Pl_Buffer.hh>
 #include <qpdf/Pl_Flate.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFExc.hh>
@@ -144,6 +145,25 @@ std::vector<QPDFPageObjectHelper> PagesOf(QPDF &doc, const std::string &path) {
 	return pages;
 }
 
+std::vector<QPDFObjectHandle> ArrayItems(QPDFObjectHandle array) {
+	return array.isArray() ? array.getArrayAsVector() : std::vector<QPDFObjectHandle>();
+}
+
+std::vector<QPDFObjectHandle> Items(QPDFObjectHandle value) {
+	return value.isArray() || value.isNull() ? ArrayItems(value) : std::vector<QPDFObjectHandle> {value};
+}
+
+QPDFObjectHandle NewDeflatedStream(QPDF &doc, const std::string &data) {
+	Pl_Buffer compressed("compressed data");
+	Pl_Flate deflate("deflate", &compressed, Pl_Flate::a_deflate);
+	deflate.writeString(data);
+	deflate.finish();
+	auto stream = doc.newStream();
+	stream.replaceStreamData(compressed.getString(), QPDFObjectHandle::newName("/FlateDecode"),
+	                         QPDFObjectHandle::newNull());
+	return stream;
+}
+
 std::vector<int> PageRange(const std::string &range, int page_count) {
 	std::vector<int> numbers;
 	std::string reason = "it selects no page";
@@ -179,21 +199,12 @@ void WriteDocument(QPDF &doc, const std::string &output) {
 	WriteOutput(writer);
 }
 
-void Rotate(const std::string &input, const std::string &output, int degrees, bool all_pages,
-            const std::string &pages_spec, const std::string &password) {
+void Rotate(const std::string &input, const std::string &output, int degrees, const std::string &pages_spec,
+            const std::string &password) {
 	QPDF doc;
 	OpenQpdfFile(doc, input, password);
 	auto pages = PagesOf(doc, input);
-	auto page_count = static_cast<int>(pages.size());
-	std::vector<int> selected;
-	if (all_pages) {
-		for (int page_no = 1; page_no <= page_count; page_no++) {
-			selected.push_back(page_no);
-		}
-	} else {
-		selected = PageRange(pages_spec, page_count);
-	}
-	for (int page_no : selected) {
+	for (int page_no : PageRange(pages_spec, static_cast<int>(pages.size()))) {
 		pages[page_no - 1].rotatePage(degrees, true /* relative to existing rotation */);
 	}
 	WriteDocument(doc, output);
@@ -308,21 +319,10 @@ void AddTextLayers(const std::string &input, const std::string &output, const st
 			form = layer_doc->makeIndirectObject(form);
 		// Keep the OCR resources isolated in a form XObject: merging font names
 		// into the original page can silently replace the page's own fonts.
-		auto existing = pages[i].getAttribute("/Resources", false);
-		auto resources = QPDFObjectHandle::newDictionary();
-		if (existing.isDictionary())
-			for (const auto &entry : existing.getDictAsMap())
-				resources.replaceKey(entry.first, entry.second);
-		auto old_xobjects = resources.getKey("/XObject");
-		auto xobjects = QPDFObjectHandle::newDictionary();
-		if (old_xobjects.isDictionary())
-			for (const auto &entry : old_xobjects.getDictAsMap())
-				xobjects.replaceKey(entry.first, entry.second);
-		resources.replaceKey("/XObject", xobjects);
+		auto xobjects = OwnResources(pages[i], "/XObject");
 		int suffix = 0;
-		auto name = resources.getUniqueResourceName("/PdfOCR", suffix);
+		auto name = pages[i].getAttribute("/Resources", false).getUniqueResourceName("/PdfOCR", suffix);
 		xobjects.replaceKey(name, doc.copyForeignObject(form));
-		pages[i].getObjectHandle().replaceKey("/Resources", resources);
 		auto crop = pages[i].getCropBox().getArrayAsRectangle();
 		std::string placement = pages[i].placeFormXObject(form, name, crop, true, true, true);
 		DrawOnTop(doc, pages[i], placement);

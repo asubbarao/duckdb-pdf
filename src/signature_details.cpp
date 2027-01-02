@@ -78,22 +78,23 @@ bool Seconds(const ASN1_TIME *time, int64_t &seconds) {
 	return true;
 }
 
+std::string NamePart(const X509_NAME *name, int part) {
+	const int at = name ? X509_NAME_get_index_by_NID(name, part, -1) : -1;
+	if (at < 0) {
+		return std::string();
+	}
+	// The certificate may hold it in one of several encodings.
+	unsigned char *utf8 = nullptr;
+	const int length = ASN1_STRING_to_UTF8(&utf8, X509_NAME_ENTRY_get_data(X509_NAME_get_entry(name, at)));
+	const std::string result = length > 0 ? std::string(reinterpret_cast<char *>(utf8), length) : std::string();
+	OPENSSL_free(utf8);
+	return result;
+}
+
 // The common name, or the organization when there is none, as with some authorities.
 std::string NameOf(const X509_NAME *name) {
-	for (const int part : {NID_commonName, NID_organizationName}) {
-		const int at = name ? X509_NAME_get_index_by_NID(name, part, -1) : -1;
-		if (at < 0) {
-			continue;
-		}
-		unsigned char *utf8 = nullptr;
-		const int length = ASN1_STRING_to_UTF8(&utf8, X509_NAME_ENTRY_get_data(X509_NAME_get_entry(name, at)));
-		const std::string result = length > 0 ? std::string(reinterpret_cast<char *>(utf8), length) : std::string();
-		OPENSSL_free(utf8);
-		if (!result.empty()) {
-			return result;
-		}
-	}
-	return std::string();
+	const auto common_name = NamePart(name, NID_commonName);
+	return common_name.empty() ? NamePart(name, NID_organizationName) : common_name;
 }
 
 CMS_SignerInfo *SignerOf(CMS_ContentInfo *cms) {
@@ -200,6 +201,10 @@ std::string SignatureValue(CMS_SignerInfo *signer) {
 }
 
 } // namespace
+
+std::string CommonName(const X509 *certificate) {
+	return NamePart(X509_get_subject_name(certificate), NID_commonName);
+}
 
 void CheckTrustedCertificates(const std::string &pem) {
 	if (ParseCertificates(pem).empty()) {

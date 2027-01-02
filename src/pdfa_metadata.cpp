@@ -1,6 +1,5 @@
 // PDF/A rules about XMP metadata.
 #include "pdfa_internal.hpp"
-#include "qpdf_guard.hpp"
 #include "pdfa_xmp.hpp"
 
 #include <qpdf/Buffer.hh>
@@ -36,20 +35,12 @@ static std::string TextOf(const XmpPacket &packet, const char *space, const char
 	return property ? property->Value().text : "";
 }
 
-static std::string PacketBytes(QPDFObjectHandle stream) {
-	try {
-		return pdf_qpdf::StreamData(stream).Bytes();
-	} catch (const pdf_qpdf::DamagedStream &) {
-		return ""; // it claims nothing
-	}
-}
-
 std::string ClaimedLevel(QPDF &doc) {
 	auto stream = doc.getRoot().getKey("/Metadata");
 	if (!stream.isStream()) {
 		return "2b";
 	}
-	const auto packet = ParseXmp(PacketBytes(stream));
+	const auto packet = ParseXmp(DecodedOrEmpty(stream));
 	const std::string part = TextOf(packet, ID, "part");
 	const std::string conformance = TextOf(packet, ID, "conformance");
 	if (part != "1" && part != "2" && part != "3") {

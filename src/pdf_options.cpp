@@ -7,7 +7,9 @@ namespace duckdb {
 namespace pdf {
 
 // MAP(VARCHAR,VARCHAR) → ordered (key,value) pairs for Tess SetVariable.
-static void ParseStringMapValue(const Value &v, vector<pair<string, string>> &out, const char *param_name) {
+void ParseStringMapValueStd(const Value &v, std::vector<std::pair<std::string, std::string>> &out,
+                            const char *param_name) {
+	out.clear();
 	if (v.IsNull()) {
 		return;
 	}
@@ -19,20 +21,7 @@ static void ParseStringMapValue(const Value &v, vector<pair<string, string>> &ou
 		if (kv.size() < 2 || kv[0].IsNull()) {
 			continue;
 		}
-		string key = StringValue::Get(kv[0]);
-		string val = kv[1].IsNull() ? string() : kv[1].ToString();
-		out.emplace_back(std::move(key), std::move(val));
-	}
-}
-
-void ParseStringMapValueStd(const Value &v, std::vector<std::pair<std::string, std::string>> &out,
-                            const char *param_name) {
-	vector<pair<string, string>> tmp;
-	ParseStringMapValue(v, tmp, param_name);
-	out.clear();
-	out.reserve(tmp.size());
-	for (auto &p : tmp) {
-		out.emplace_back(std::string(p.first), std::string(p.second));
+		out.emplace_back(StringValue::Get(kv[0]), kv[1].IsNull() ? string() : kv[1].ToString());
 	}
 }
 
@@ -63,6 +52,16 @@ void ValidatePageRange(const PdfOptions &o) {
 	}
 }
 
+// Whether `value` is a whole number that fits, which goes to `result`.
+static bool ReadWholeNumber(const Value &value, int32_t &result) {
+	try {
+		result = IntegerValue::Get(value.DefaultCastAs(LogicalType::INTEGER));
+		return DoubleValue::Get(value.DefaultCastAs(LogicalType::DOUBLE)) == result;
+	} catch (const std::exception &) {
+		return false;
+	}
+}
+
 void ParseNamed(const TableFunctionBindInput &input, PdfOptions &o) {
 	o.function = input.table_function.GetName().GetIdentifierName();
 	bool ocr_explicitly_disabled = false;
@@ -82,44 +81,22 @@ void ParseNamed(const TableFunctionBindInput &input, PdfOptions &o) {
 			o.ocr_dpi_was_given = true;
 			if (kv.second.type().id() == LogicalTypeId::LIST) {
 				o.ocr_dpi_was_list = true;
-				o.ocr_dpis.clear();
 				for (const auto &value : ListValue::GetChildren(kv.second)) {
 					if (value.IsNull()) {
 						throw InvalidInputException(
 						    "%s: ocr_dpi list must not contain NULL; expected INTEGER or LIST(INTEGER)", o.function);
 					}
-					try {
-						auto converted = value.DefaultCastAs(LogicalType::INTEGER);
-						if (DoubleValue::Get(value.DefaultCastAs(LogicalType::DOUBLE)) !=
-						    IntegerValue::Get(converted)) {
-							throw InvalidInputException("ocr_dpi must contain whole-number resolutions");
-						}
-						o.ocr_dpis.push_back(IntegerValue::Get(converted));
-					} catch (const std::exception &) {
+					int32_t dpi;
+					if (!ReadWholeNumber(value, dpi)) {
 						throw InvalidInputException(
 						    "%s: ocr_dpi must be an INTEGER or LIST(INTEGER) that can be cast to whole numbers",
 						    o.function);
 					}
+					o.ocr_dpis.push_back(dpi);
 				}
-			} else {
-				o.ocr_dpi_was_list = false;
-				if (kv.second.IsNull()) {
-					throw InvalidInputException("%s: ocr_dpi must not be NULL; expected INTEGER or LIST(INTEGER)",
-					                            o.function);
-				}
-				try {
-					auto converted = kv.second.DefaultCastAs(LogicalType::INTEGER);
-					if (DoubleValue::Get(kv.second.DefaultCastAs(LogicalType::DOUBLE)) !=
-					    IntegerValue::Get(converted)) {
-						throw InvalidInputException("ocr_dpi must be a whole-number resolution");
-					}
-					o.ocr_dpi = IntegerValue::Get(converted);
-				} catch (const std::exception &) {
-					throw InvalidInputException(
-					    "%s: ocr_dpi must be an INTEGER or LIST(INTEGER) that can be cast to a whole number",
-					    o.function);
-				}
-				o.ocr_dpis.clear();
+			} else if (!ReadWholeNumber(kv.second, o.ocr_dpi)) {
+				throw InvalidInputException(
+				    "%s: ocr_dpi must be an INTEGER or LIST(INTEGER) that can be cast to a whole number", o.function);
 			}
 		} else if (key == "ocr_verify_layer") {
 			o.ocr_verify_layer = BooleanValue::Get(kv.second);
@@ -147,6 +124,8 @@ void ParseNamed(const TableFunctionBindInput &input, PdfOptions &o) {
 			o.password = StringValue::Get(kv.second);
 		} else if (key == "trust") {
 			o.trust = StringValue::Get(kv.second);
+		} else if (key == "standard") {
+			o.standard = StringValue::Get(kv.second);
 		} else if (key == "first_page") {
 			o.first_page = IntegerValue::Get(kv.second);
 		} else if (key == "last_page") {
@@ -158,8 +137,7 @@ void ParseNamed(const TableFunctionBindInput &input, PdfOptions &o) {
 		} else if (key == "ocr_endpoint") {
 			o.ocr_endpoint = StringValue::Get(kv.second);
 		} else if (key == "ocr_vars") {
-			o.ocr_vars.clear();
-			ParseStringMapValue(kv.second, o.ocr_vars, (o.function + ": ocr_vars").c_str());
+			ParseStringMapValueStd(kv.second, o.ocr_vars, (o.function + ": ocr_vars").c_str());
 		} else if (key == "ocr_config") {
 			o.ocr_config = StringValue::Get(kv.second);
 		}
@@ -178,7 +156,7 @@ void ParseNamed(const TableFunctionBindInput &input, PdfOptions &o) {
 	if (!o.ocr_dpi_was_list && (o.ocr_dpi < 1 || o.ocr_dpi > 2400)) {
 		throw InvalidInputException("%s: ocr_dpi must be between 1 and 2400 (got %d)", o.function, o.ocr_dpi);
 	}
-	if (!o.ocr_dpis.empty() && o.ocr_dpis.size() > 5) {
+	if (o.ocr_dpis.size() > 5) {
 		throw InvalidInputException("%s: ocr_dpi list must contain at most 5 resolutions", o.function);
 	}
 	for (auto dpi : o.ocr_dpis) {

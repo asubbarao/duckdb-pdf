@@ -17,6 +17,18 @@ int ObjectId(QPDFObjectHandle object) {
 	return object.isInitialized() && object.isIndirect() ? object.getObjectID() : 0;
 }
 
+bool IsTrue(QPDFObjectHandle entry) {
+	return entry.isBool() && entry.getBoolValue();
+}
+
+std::string DecodedOrEmpty(QPDFObjectHandle stream) {
+	try {
+		return pdf_qpdf::StreamData(stream).Bytes();
+	} catch (const pdf_qpdf::DamagedStream &) {
+		return "";
+	}
+}
+
 void Checker::Broken(const Rule &rule, const std::string &detail, QPDFObjectHandle where, int page) {
 	Broken(rule, detail, ObjectId(where), page);
 }

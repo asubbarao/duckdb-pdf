@@ -14,6 +14,18 @@
 namespace duckdb {
 namespace pdf {
 
+// What the grains that take the OCR options are called with.
+struct PdfReadBindData : public TableFunctionData {
+	vector<string> files;
+	PdfOptions opt;
+
+	void Parse(ClientContext &context, const TableFunctionBindInput &input) {
+		ParseNamed(input, opt);
+		files = ResolveFiles(context, input);
+		PdfCheckOcrPaths(context, opt);
+	}
+};
+
 // The state of one file that its lanes share.
 class PdfPageScan : public GlobalTableFunctionState {
 public:
@@ -72,6 +84,13 @@ private:
 	std::mutex documents_lock;
 	std::vector<PdfDocument> documents;
 };
+
+// init_global of a grain whose SCAN needs nothing but the file and the options.
+template <class SCAN>
+unique_ptr<GlobalTableFunctionState> OpenPdfScan(ClientContext &context, TableFunctionInitInput &input) {
+	auto &bind = input.bind_data->Cast<PdfReadBindData>();
+	return make_uniq<SCAN>(context, bind.files[0], bind.opt);
+}
 
 // One thread's walk over the pages of one lane.
 struct PdfPageLane : public PdfLaneState {

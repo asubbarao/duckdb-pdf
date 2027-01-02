@@ -1,20 +1,17 @@
 // pdf_check(files [, standard := 'pdfa-2b']): what in a file breaks PDF/A, one row per broken requirement.
-#include "inspect_objects.hpp"
-#include "native_reader.hpp"
-#include "pdf_input.hpp"
-#include "pdf_options.hpp"
+#include "inspect_document.hpp"
 #include "pdfa_check.hpp"
 #include "registry.hpp"
 
 namespace duckdb {
 namespace pdf {
 
-struct PdfCheckBindData : public TableFunctionData {
-	vector<string> files;
-	string password;
-	string level; // "2b"; empty for the level that the file says it has
+struct PdfCheckRow {
+	string level; // what the file was checked against
+	pdf_pdfa::Finding finding;
 };
 
+// "2b"; empty for the level that the file says it has.
 static string LevelFromStandard(const string &standard) {
 	const auto lower = StringUtil::Lower(standard);
 	if (lower == "pdfa") {
@@ -32,55 +29,50 @@ static string LevelFromStandard(const string &standard) {
 
 static unique_ptr<FunctionData> PdfCheckBind(ClientContext &context, TableFunctionBindInput &input,
                                              vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto result = make_uniq<PdfCheckBindData>();
-	result->files = ResolveFiles(context, input);
-	for (auto &kv : input.named_parameters) {
-		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
-		if (key == "password") {
-			result->password = StringValue::Get(kv.second);
-		} else if (key == "standard") {
-			result->level = LevelFromStandard(StringValue::Get(kv.second));
-		}
-	}
 	return_types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
 	                LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR};
 	names = {"file", "standard", "clause", "requirement", "page", "object_id", "detail"};
-	return std::move(result);
+	auto bind = PdfInspectBindCommon(context, input);
+	auto &standard = bind->Cast<PdfInspectBindData>().opt.standard;
+	standard = LevelFromStandard(standard);
+	return bind;
 }
 
-static Value NumberOrNull(int number) {
-	return number == 0 ? Value(LogicalType::INTEGER) : Value::INTEGER(number);
-}
-
-static void PdfCheckScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &bind = data_p.bind_data->Cast<PdfCheckBindData>();
-	auto &state = data_p.global_state->Cast<PdfQpdfRowsState>();
-	if (!state.executed) {
-		for (auto &path : bind.files) {
-			FileBytes storage;
-			const auto &bytes = BorrowAllBytes(context, path, storage);
-			pdf_pdfa::Report report;
-			try {
-				report = pdf_pdfa::Check(bytes, bind.password, bind.level);
-			} catch (const std::exception &e) {
-				ThrowPdfError("pdf_check", path, e);
-			}
-			for (auto &finding : report.findings) {
-				state.rows.push_back({Value(path), Value("PDF/A-" + report.level), Value(finding.clause),
-				                      Value(finding.requirement), NumberOrNull(finding.page),
-				                      NumberOrNull(finding.object_id), Value(ValidUtf8(finding.detail))});
-			}
-		}
-		state.executed = true;
+static pdf_pdfa::Report CheckFile(const PdfOptions &opt, const string &path, const string &bytes) {
+	try {
+		return pdf_pdfa::Check(bytes, opt.password, opt.standard);
+	} catch (const std::exception &e) {
+		ThrowPdfError(opt.function, path, e);
 	}
-	PdfQpdfRowsEmit(state, output);
+}
+
+static std::vector<PdfCheckRow> ReadFindings(ClientContext &context, const string &path, const PdfOptions &opt) {
+	FileBytes storage;
+	const auto report = CheckFile(opt, path, BorrowAllBytes(context, path, storage));
+	std::vector<PdfCheckRow> rows;
+	for (auto &finding : report.findings) {
+		rows.push_back({report.level, finding});
+	}
+	return rows;
+}
+
+static void WriteFinding(DataChunk &output, idx_t i, const string &path, const PdfCheckRow &row) {
+	auto &finding = row.finding;
+	OutString(output.data[0], i, path);
+	OutString(output.data[1], i, "PDF/A-" + row.level);
+	OutString(output.data[2], i, finding.clause);
+	OutString(output.data[3], i, finding.requirement);
+	OutInt32OrNull(output.data[4], i, finding.page, finding.page != 0);
+	OutInt32OrNull(output.data[5], i, finding.object_id, finding.object_id != 0);
+	OutString(output.data[6], i, finding.detail);
 }
 
 void RegisterCheckPdf(PdfRegistry &registry) {
-	TableFunction pdf_check("pdf_check", {LogicalType::VARCHAR}, PdfCheckScan, PdfCheckBind, PdfQpdfRowsInit);
+	TableFunction pdf_check("pdf_check", {LogicalType::VARCHAR}, PdfRowsScan<PdfCheckRow, WriteFinding>, PdfCheckBind,
+	                        PdfRowsInit<PdfCheckRow, ReadFindings>);
 	AddNamedParameter(pdf_check, "standard", LogicalType::VARCHAR);
 	AddNamedParameter(pdf_check, "password", LogicalType::VARCHAR);
-	registry.RegisterReader(NativePdfReader<PdfCheckBindData>(pdf_check));
+	registry.RegisterReader(NativePdfReader<PdfInspectBindData>(pdf_check));
 }
 
 } // namespace pdf

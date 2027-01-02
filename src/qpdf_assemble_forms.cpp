@@ -4,6 +4,7 @@
 // can have widgets on several pages, and a group can hold most of the form. So the trees are cut back to the widgets
 // on the copied pages, and then listed in the new document's form.
 #include "qpdf_assemble.hpp"
+#include "qpdf_internal.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -30,9 +31,8 @@ void ForEachField(QPDFObjectHandle field, const std::function<void(QPDFObjectHan
 			continue;
 		}
 		visit(node);
-		auto kids = node.getKey("/Kids");
-		for (int i = 0; kids.isArray() && i < kids.getArrayNItems(); i++) {
-			pending.push_back(kids.getArrayItem(i));
+		for (auto &kid : ArrayItems(node.getKey("/Kids"))) {
+			pending.push_back(kid);
 		}
 	}
 }
@@ -60,14 +60,9 @@ bool BecomesStamp(QPDFObjectHandle signature) {
 
 namespace {
 
-std::vector<QPDFObjectHandle> Annotations(QPDFObjectHandle page) {
-	auto annotations = page.getKey("/Annots");
-	return annotations.isArray() ? annotations.getArrayAsVector() : std::vector<QPDFObjectHandle>();
-}
-
 std::vector<QPDFObjectHandle> Widgets(QPDFObjectHandle page) {
 	std::vector<QPDFObjectHandle> widgets;
-	for (auto &annotation : Annotations(page)) {
+	for (auto &annotation : ArrayItems(page.getKey("/Annots"))) {
 		if (annotation.isIndirect() && annotation.isDictionary() &&
 		    annotation.getKey("/Subtype").isNameAndEquals("/Widget")) {
 			widgets.push_back(annotation);
@@ -97,7 +92,7 @@ void DropSignatures(const CopiedPages &copied, const QPDFObjGen::set &signatures
 	}
 	for (auto page : copied.pages) {
 		auto kept = QPDFObjectHandle::newArray();
-		for (auto &annotation : Annotations(page.copy)) {
+		for (auto &annotation : ArrayItems(page.copy.getKey("/Annots"))) {
 			if (signatures.count(annotation.getObjGen()) && !BecomesStamp(annotation)) {
 				continue;
 			}

@@ -56,6 +56,12 @@ private:
 // set). Returns a directory path WITHOUT a trailing separator.
 string TempDir();
 
+#ifdef _WIN32
+constexpr char PATH_SEPARATOR = '\\';
+#else
+constexpr char PATH_SEPARATOR = '/';
+#endif
+
 // The directory for files that a function needs while it runs: DuckDB's temp_directory, or that
 // of the system when it is not set. DuckDB makes its own only when it needs it, so this makes it,
 // and removes it again when nothing else is in it.

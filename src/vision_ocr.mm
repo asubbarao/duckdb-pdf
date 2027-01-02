@@ -1019,13 +1019,6 @@ bool Failed(const std::string &error, const Options &opt) {
 
 } // namespace
 
-bool VisionAvailable() {
-	if (@available(macOS 10.15, *)) {
-		return true;
-	}
-	return false;
-}
-
 bool VisionReads(const std::string &language) {
 	if (@available(macOS 13.0, *)) {
 		static std::mutex lock;

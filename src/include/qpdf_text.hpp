@@ -64,6 +64,9 @@ QPDFObjectHandle OwnResources(QPDFPageObjectHelper &page, const std::string &kin
 // Adds `object` under a name like `name` that is free, or finds the name it already has.
 std::string AddResource(QPDFObjectHandle resources, const std::string &name, QPDFObjectHandle object);
 
+// A new form XObject of this size that draws `content`, with an empty list of resources.
+QPDFObjectHandle NewForm(QPDF &doc, const std::string &content, double width, double height);
+
 // Makes the page leave the graphics state as it found it: closes what its content leaves open, and drops operators
 // that close more than was opened. Viewers ignore those, but they would undo whatever is put around the content.
 void BalanceContent(QPDF &doc, QPDFPageObjectHelper &page);

@@ -77,9 +77,6 @@ struct TempDirGuard {
 
 // True if `path` names an existing executable file.
 static bool IsExecutable(const string &path) {
-	if (path.empty()) {
-		return false;
-	}
 #ifdef _WIN32
 	return _access(path.c_str(), 0) == 0; // existence; Windows has no X bit
 #else
@@ -96,30 +93,14 @@ static string WhichOnPath(const string &name) {
 	}
 #ifdef _WIN32
 	const char list_sep = ';';
-	const char dir_sep = '\\';
 #else
 	const char list_sep = ':';
-	const char dir_sep = '/';
 #endif
-	string paths(path_env);
-	size_t start = 0;
-	while (start <= paths.size()) {
-		size_t end = paths.find(list_sep, start);
-		string dir = (end == string::npos) ? paths.substr(start) : paths.substr(start, end - start);
-		if (!dir.empty()) {
-			string candidate = dir;
-			if (candidate.back() != dir_sep) {
-				candidate += dir_sep;
-			}
-			candidate += name;
-			if (IsExecutable(candidate)) {
-				return candidate;
-			}
+	for (const auto &dir : StringUtil::Split(path_env, list_sep)) {
+		const string candidate = dir + PATH_SEPARATOR + name;
+		if (!dir.empty() && IsExecutable(candidate)) {
+			return candidate;
 		}
-		if (end == string::npos) {
-			break;
-		}
-		start = end + 1;
 	}
 	return string();
 }
@@ -133,16 +114,14 @@ static string WhichOnPath(const string &name) {
 //   5. none -> throw a clear, actionable IOException naming LibreOffice + install.
 static string ResolveLibreOffice() {
 	const char *explicit_path = std::getenv("LIBREOFFICE_PATH");
-	if (explicit_path && *explicit_path && IsExecutable(explicit_path)) {
+	if (explicit_path && IsExecutable(explicit_path)) {
 		return string(explicit_path);
 	}
-	string soffice = WhichOnPath("soffice");
-	if (!soffice.empty()) {
-		return soffice;
-	}
-	string libreoffice = WhichOnPath("libreoffice");
-	if (!libreoffice.empty()) {
-		return libreoffice;
+	for (const char *name : {"soffice", "libreoffice"}) {
+		const string found = WhichOnPath(name);
+		if (!found.empty()) {
+			return found;
+		}
 	}
 	static const char *kBundle = "/Applications/LibreOffice.app/Contents/MacOS/soffice";
 	if (IsExecutable(kBundle)) {
@@ -153,23 +132,6 @@ static string ResolveLibreOffice() {
 	    "libreoffice`; Debian/Ubuntu: `apt-get install libreoffice`; Windows: https://www.libreoffice.org/download. "
 	    "The `soffice`/`libreoffice` binary is auto-detected on $PATH (and the macOS app bundle); if yours is in a "
 	    "non-standard location, set the LIBREOFFICE_PATH environment variable to the binary's absolute path.");
-}
-
-// Split a path into directory, basename-without-extension, and extension.
-// Coordinate-system-free string surgery (no std::filesystem, which does not
-// compile on this target). A path with no directory separator has empty `dir`.
-static void SplitPath(const string &path, string &dir, string &stem, string &ext) {
-	size_t slash = path.find_last_of("/\\");
-	string fname = (slash == string::npos) ? path : path.substr(slash + 1);
-	dir = (slash == string::npos) ? string() : path.substr(0, slash);
-	size_t dot = fname.find_last_of('.');
-	if (dot == string::npos || dot == 0) {
-		stem = fname;
-		ext = string();
-	} else {
-		stem = fname.substr(0, dot);
-		ext = fname.substr(dot); // includes the leading '.'
-	}
 }
 
 // Spawn without a shell: filenames are passed as literal arguments.
@@ -347,16 +309,10 @@ static string ConvertWithLibreOffice(const string &input_path, const string &out
 		}
 	}
 	string soffice = ResolveLibreOffice();
-
-#ifdef _WIN32
-	const char sep = '\\';
-#else
-	const char sep = '/';
-#endif
-	string base = TempDir();
+	string base = TempDir() + PATH_SEPARATOR;
 	string unique = BaseUUID::ToString(UUID::GenerateRandomUUID());
-	string profile_dir = base + sep + "to_pdf_profile_" + unique;
-	string out_dir = base + sep + "to_pdf_out_" + unique;
+	string profile_dir = base + "to_pdf_profile_" + unique;
+	string out_dir = base + "to_pdf_out_" + unique;
 	TempDirGuard profile_guard(profile_dir);
 	TempDirGuard out_guard(out_dir);
 
@@ -396,9 +352,7 @@ static string ConvertWithLibreOffice(const string &input_path, const string &out
 		                  captured.empty() ? "(no output)" : captured);
 
 	// LibreOffice names the output <out_dir>/<input-stem>.pdf.
-	string in_dir, in_stem, in_ext;
-	SplitPath(input_path, in_dir, in_stem, in_ext);
-	string produced = out_dir + sep + in_stem + ".pdf";
+	string produced = out_dir + PATH_SEPARATOR + PdfOpsStem(input_path) + ".pdf";
 
 	std::ifstream check(produced, std::ios::binary);
 	if (!check.good()) {
@@ -432,6 +386,11 @@ static string ConvertWithLibreOffice(const string &input_path, const string &out
 }
 
 #ifdef __APPLE__
+// The end of a file's name from its last dot on; empty without one.
+static string PathExtension(const string &path) {
+	return path.substr(path.find_last_of("/\\") + 1).substr(PdfOpsStem(path).size());
+}
+
 static bool OfficeApplicationInstalled(const string &bundle_id) {
 	CFStringRef identifier = CFStringCreateWithCString(nullptr, bundle_id.c_str(), kCFStringEncodingUTF8);
 	if (!identifier)
@@ -459,9 +418,7 @@ static void ConvertWithMacApplication(const pdf_office::Application &app, const 
 	string unique = BaseUUID::ToString(UUID::GenerateRandomUUID());
 	string workspace = TempDir() + "/to_pdf_native_" + unique;
 	TempDirGuard guard(workspace);
-	string dir, stem, ext;
-	SplitPath(input_path, dir, stem, ext);
-	string private_input = workspace + "/" + unique + ext;
+	string private_input = workspace + "/" + unique + PathExtension(input_path);
 	string captured;
 	if (RunCapture({"/usr/bin/ditto", input_path, private_input}, captured) != 0)
 		throw IOException("could not copy conversion input: %s", captured);
@@ -490,14 +447,9 @@ static void ConvertWithMacApplication(const pdf_office::Application &app, const 
 static string ConvertToPdf(const string &input_path, const string &output_path) {
 	PdfOpsCheckInOut("to_pdf", input_path, output_path);
 #ifdef __APPLE__
-	struct stat info;
-	if (stat(input_path.c_str(), &info) != 0)
-		throw IOException("to_pdf: input file '%s' does not exist or is not readable", input_path);
-	string dir, stem, ext;
-	SplitPath(input_path, dir, stem, ext);
 	try {
 		pdf_office::Convert(
-		    pdf_office::Applications(ext),
+		    pdf_office::Applications(PathExtension(input_path)),
 		    [&](const pdf_office::Application &app) {
 			    if (!OfficeApplicationInstalled(app.bundle_id))
 				    return false;
@@ -516,25 +468,18 @@ static string ConvertToPdf(const string &input_path, const string &output_path) 
 
 // Default output path: the input path with its extension swapped to `.pdf`.
 static string DefaultPdfOutput(const string &input_path) {
-	string dir, stem, ext;
-	SplitPath(input_path, dir, stem, ext);
-#ifdef _WIN32
-	const char sep = '\\';
-#else
-	const char sep = '/';
-#endif
-	string out = dir.empty() ? stem : (dir + sep + stem);
-	out += ".pdf";
-	return out;
+	const string dir = PdfOpsParentDir(input_path);
+	return (dir.empty() ? dir : dir + PATH_SEPARATOR) + PdfOpsStem(input_path) + ".pdf";
 }
 
 static void ToPdfFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	PdfCheckProcessAccess(state.GetContext());
 	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t in) {
 		string input_path = in.GetString();
+		string output_path = DefaultPdfOutput(input_path);
 		PdfCheckAccess(state.GetContext(), input_path);
-		PdfCheckAccess(state.GetContext(), DefaultPdfOutput(input_path));
-		return StringVector::AddString(result, ConvertToPdf(input_path, DefaultPdfOutput(input_path)));
+		PdfCheckAccess(state.GetContext(), output_path);
+		return StringVector::AddString(result, ConvertToPdf(input_path, output_path));
 	});
 }
 

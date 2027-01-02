@@ -214,11 +214,8 @@ Box WidgetBox(QPDFObjectHandle widget) {
 }
 
 QPDFObjectHandle AppearanceStream(QPDF &doc, const Box &box, const std::string &content) {
-	auto stream = doc.newStream(content);
+	auto stream = NewForm(doc, content, box.width, box.height);
 	auto dict = stream.getDict();
-	dict.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
-	dict.replaceKey("/Subtype", QPDFObjectHandle::newName("/Form"));
-	dict.replaceKey("/BBox", QPDFObjectHandle::newArray(QPDFObjectHandle::Rectangle(0, 0, box.width, box.height)));
 	if (box.rotation == 90) {
 		dict.replaceKey("/Matrix", QPDFObjectHandle::parse("[0 1 -1 0 0 0]"));
 	} else if (box.rotation == 180) {
@@ -226,7 +223,6 @@ QPDFObjectHandle AppearanceStream(QPDF &doc, const Box &box, const std::string &
 	} else if (box.rotation == 270) {
 		dict.replaceKey("/Matrix", QPDFObjectHandle::parse("[0 -1 1 0 0 0]"));
 	}
-	dict.replaceKey("/Resources", QPDFObjectHandle::newDictionary());
 	return stream;
 }
 

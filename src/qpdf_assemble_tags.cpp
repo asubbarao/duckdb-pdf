@@ -4,6 +4,7 @@
 // that belong to it, and the parent tree finds the element for a numbered piece. This copies the elements with
 // something on the copied pages, and those above them, and numbers the pages again.
 #include "qpdf_assemble.hpp"
+#include "qpdf_internal.hpp"
 
 #include <qpdf/QPDFNameTreeObjectHelper.hh>
 #include <qpdf/QPDFNumberTreeObjectHelper.hh>
@@ -16,13 +17,6 @@ namespace pdf_qpdf {
 namespace {
 
 constexpr int DEEPEST_ELEMENT = 500;
-
-std::vector<QPDFObjectHandle> Items(QPDFObjectHandle value) {
-	if (value.isArray()) {
-		return value.getArrayAsVector();
-	}
-	return value.isNull() ? std::vector<QPDFObjectHandle>() : std::vector<QPDFObjectHandle> {value};
-}
 
 // Pictures and forms on a page can be tagged as a whole, and a form can hold tagged pieces.
 void CollectXObjects(QPDFObjectHandle resources, QPDFObjGen::set &seen, std::vector<QPDFObjectHandle> &found) {

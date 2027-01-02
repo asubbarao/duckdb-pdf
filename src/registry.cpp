@@ -120,13 +120,7 @@ static void MakeInterruptible(ScalarFunction &function) {
 // DuckDB 2.0 turns an exception from a scalar that is not marked fallible into an INTERNAL
 // error. Every pdf scalar reads a path or blob that can be bad, so all of them are fallible.
 void PdfRegistry::RegisterFunction(ScalarFunction function) {
-	function.SetFallible();
-	CreateScalarFunctionInfo info(std::move(function));
-	info.functions.ApplyToFunctions([&](ScalarFunction &overload) {
-		MakeInterruptible(overload);
-		AddPdfFunctionDocs(overload, info);
-	});
-	loader.RegisterFunction(std::move(info));
+	RegisterFunction(ScalarFunctionSet(std::move(function)));
 }
 
 void PdfRegistry::RegisterFunction(ScalarFunctionSet functions) {
@@ -140,9 +134,7 @@ void PdfRegistry::RegisterFunction(ScalarFunctionSet functions) {
 }
 
 void PdfRegistry::RegisterFunction(TableFunction function) {
-	CreateTableFunctionInfo info(std::move(function));
-	info.functions.ApplyToFunctions([&](TableFunction &overload) { AddPdfFunctionDocs(overload, info); });
-	loader.RegisterFunction(std::move(info));
+	RegisterFunction(TableFunctionSet(std::move(function)));
 }
 
 void PdfRegistry::RegisterReader(TableFunction function) {
@@ -160,11 +152,6 @@ void PdfRegistry::RegisterFunction(TableFunctionSet functions) {
 
 void PdfRegistry::RegisterFunction(CopyFunction function) {
 	loader.RegisterFunction(std::move(function));
-}
-
-void PdfRegistry::RegisterVolatile(ScalarFunction function) {
-	function.SetVolatile();
-	RegisterFunction(std::move(function));
 }
 
 void PdfRegistry::RegisterVolatile(ScalarFunctionSet functions) {

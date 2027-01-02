@@ -1,5 +1,6 @@
 // Page words -> lines -> blocks -> classified elements, for the element and chunk grains.
 #include "pdf_elements.hpp"
+#include "box_geometry.hpp"
 #include "pdf_layout.hpp"
 #include "pdf_page_ocr.hpp"
 
@@ -19,7 +20,7 @@ namespace pdf {
 // SEGMENTATION CONTRACT
 //  1. LINE CLUSTERING: delegated to the shared layout engine. Words are
 //     grouped into reading columns, then into lines within a column by
-//     vertical overlap of at least ELEM_LINE_OVERLAP_MIN_RATIO of the shorter
+//     vertical overlap of at least LAYOUT_LINE_OVERLAP_MIN_RATIO of the shorter
 //     of the two heights; words within a line are ordered by x0 and joined
 //     with spaces, and columns are emitted left to right. Multi-column pages
 //     no longer merge words from different columns into one line.
@@ -74,13 +75,6 @@ namespace pdf {
 // NULL when poppler reports no font info for any word in the block.
 //===--------------------------------------------------------------------===//
 
-// Rule 1: min vertical-overlap ratio for a word to join a line.
-// Keep equal to LAYOUT_LINE_OVERLAP_MIN_RATIO (the shared layout engine).
-static constexpr double ELEM_LINE_OVERLAP_MIN_RATIO = 0.5;
-
-static_assert(LAYOUT_LINE_OVERLAP_MIN_RATIO == ELEM_LINE_OVERLAP_MIN_RATIO,
-              "read_pdf_words.line and read_pdf_elements must share line clustering");
-
 // Rule 2a: vertical gap > this fraction of median line height starts a new block.
 static constexpr double ELEM_BLOCK_GAP_RATIO = 0.6;
 
@@ -123,7 +117,7 @@ static constexpr double ELEM_CAPS_HEADING_MIN_SIZE_RATIO = 0.95;
 // many distinct pages AND sits in the top/bottom band on every hit is
 // a page chrome (even/odd running title), not a section heading.
 // "Takeaway" repeating mid-page is not demoted — position is the gate.
-static constexpr int ELEM_RUNNING_MIN_PAGES = 5;
+static constexpr size_t ELEM_RUNNING_MIN_PAGES = 5;
 
 static constexpr double ELEM_RUNNING_BAND_FRAC = 0.12;
 
@@ -262,75 +256,63 @@ static const char *kElemBulletGlyphs[] = {
     "\xEF\x83\x98", // U+F0D8, the arrowhead of the same
 };
 
-bool ElemIsListMarkerLine(const string &line_text) {
-	size_t i = line_text.find_first_not_of(" \t");
-	if (i == string::npos) {
-		return false;
-	}
-	i = ElemSkipZw(line_text, i);
-	if (i >= line_text.size()) {
-		return false;
-	}
+// The bullet or the number that a line starts with, and where that ends.
+struct ElemListMarker {
+	enum class Kind : uint8_t { NONE, BULLET, NUMBER };
+	Kind kind = Kind::NONE;
+	size_t start = 0; // of the line's first character that can be seen
+	size_t end = 0;
+};
+
+static ElemListMarker ElemFindListMarker(const string &line) {
+	ElemListMarker marker;
+	marker.start = ElemSkipZw(line, MinValue(line.find_first_not_of(" \t"), line.size()));
 	for (auto glyph : kElemBulletGlyphs) {
-		if (line_text.compare(i, strlen(glyph), glyph) == 0) {
-			return true;
+		if (line.compare(marker.start, strlen(glyph), glyph) == 0) {
+			marker.kind = ElemListMarker::Kind::BULLET;
+			marker.end = marker.start + strlen(glyph);
+			return marker;
 		}
 	}
-	// ASCII '-' / '*' count only when followed by a space ("-5 degrees" and
-	// "*emphasis*" are prose, "- item" is a bullet).
-	if ((line_text[i] == '-' || line_text[i] == '*') && i + 1 < line_text.size() && line_text[i + 1] == ' ') {
-		return true;
-	}
-	// Numeric marker: 1-3 digits, then '.' or ')', then ZWSP*, then
-	// space or end of text. "1.\u200b Higher" is a Google Docs numbered list.
-	size_t d = i;
-	while (d < line_text.size() && isdigit((unsigned char)line_text[d]) && d - i < 3) {
+	// 1-3 digits, then '.' or ')'.
+	size_t d = marker.start;
+	while (d < line.size() && isdigit((unsigned char)line[d]) && d - marker.start < 3) {
 		d++;
 	}
-	if (d > i && d < line_text.size() && (line_text[d] == '.' || line_text[d] == ')')) {
-		size_t after = ElemSkipZw(line_text, d + 1);
+	if (d > marker.start && d < line.size() && (line[d] == '.' || line[d] == ')')) {
+		marker.kind = ElemListMarker::Kind::NUMBER;
+		marker.end = d + 1;
+	}
+	return marker;
+}
+
+bool ElemIsListMarkerLine(const string &line_text) {
+	const auto marker = ElemFindListMarker(line_text);
+	switch (marker.kind) {
+	case ElemListMarker::Kind::BULLET:
+		return true;
+	case ElemListMarker::Kind::NUMBER: {
+		// Then ZWSP*, then space or end of text. "1.\u200b Higher" is a Google Docs numbered list.
+		const size_t after = ElemSkipZw(line_text, marker.end);
 		return after >= line_text.size() || line_text[after] == ' ';
 	}
-	return false;
+	default:
+		// ASCII '-' / '*' count only when followed by a space ("-5 degrees" and
+		// "*emphasis*" are prose, "- item" is a bullet).
+		return line_text.compare(marker.start, 2, "- ") == 0 || line_text.compare(marker.start, 2, "* ") == 0;
+	}
 }
 
 string ElemMarkdownListLine(const string &plain) {
-	size_t i = plain.find_first_not_of(" \t");
-	if (i == string::npos) {
-		return plain;
-	}
-	i = ElemSkipZw(plain, i);
-	if (i >= plain.size()) {
-		return plain;
-	}
-	for (auto glyph : kElemBulletGlyphs) {
-		size_t glen = strlen(glyph);
-		if (plain.compare(i, glen, glyph) == 0) {
-			size_t j = ElemSkipZw(plain, i + glen);
-			if (j < plain.size() && plain[j] == ' ') {
-				j++;
-			}
-			return "- " + plain.substr(j);
-		}
+	const auto marker = ElemFindListMarker(plain);
+	const size_t after = ElemSkipZw(plain, marker.end);
+	const string item = plain.substr(after < plain.size() && plain[after] == ' ' ? after + 1 : after);
+	if (marker.kind == ElemListMarker::Kind::BULLET) {
+		return "- " + item;
 	}
 	// Strip ZWSP between "1." / "1)" and the item text.
-	size_t d = i;
-	while (d < plain.size() && isdigit((unsigned char)plain[d]) && d - i < 3) {
-		d++;
-	}
-	if (d > i && d < plain.size() && (plain[d] == '.' || plain[d] == ')')) {
-		size_t after = ElemSkipZw(plain, d + 1);
-		if (after != d + 1) {
-			string out = plain.substr(0, d + 1);
-			if (after < plain.size() && plain[after] == ' ') {
-				out.push_back(' ');
-				after++;
-			} else if (after < plain.size()) {
-				out.push_back(' ');
-			}
-			out += plain.substr(after);
-			return out;
-		}
+	if (marker.kind == ElemListMarker::Kind::NUMBER && after != marker.end) {
+		return plain.substr(0, marker.end) + (after < plain.size() ? " " : "") + item;
 	}
 	return plain;
 }
@@ -340,82 +322,44 @@ string ElemMarkdownListLine(const string &plain) {
 // Per-instance: a mid-page cover byline with the same text stays a heading.
 // A hit is chrome when THIS instance sits in the band AND the same text
 // sits in that band on >= ELEM_RUNNING_MIN_PAGES distinct pages.
-static bool ElemInRunningBand(double y0, double page_h, bool &in_header, bool &in_footer) {
-	in_header = false;
-	in_footer = false;
-	if (page_h <= 0.0) {
-		return false;
-	}
-	in_header = y0 <= ELEM_RUNNING_BAND_FRAC * page_h;
-	in_footer = y0 >= (1.0 - ELEM_RUNNING_BAND_FRAC) * page_h;
-	return in_header || in_footer;
-}
+enum class ElemRunningBand : uint8_t { NONE, HEADER, FOOTER };
 
 // The bands belong to the page as it is read, but a row's box is on the page as it is
 // displayed: on a page turned a quarter, the top of the text is at the left or right edge.
-static bool ElemRowInRunningBand(const PdfElementRow &row, const std::map<int, const PdfElementPage *> &pages,
-                                 bool &in_header, bool &in_footer) {
-	auto it = pages.find(row.page_number);
-	if (it == pages.end()) {
-		return ElemInRunningBand(row.y0, 0.0, in_header, in_footer);
+static ElemRunningBand ElemRunningBandOf(const PdfElementRow &row, const PdfElementPage &page) {
+	const double extent = page.rotation % 2 == 0 ? page.height : page.width;
+	const double top = page.rotation == 1   ? page.width - row.x1
+	                   : page.rotation == 2 ? page.height - row.y1
+	                   : page.rotation == 3 ? row.x0
+	                                        : row.y0;
+	if (extent <= 0.0) {
+		return ElemRunningBand::NONE;
 	}
-	auto &page = *it->second;
-	switch (page.rotation) {
-	case 1:
-		return ElemInRunningBand(page.width - row.x1, page.width, in_header, in_footer);
-	case 2:
-		return ElemInRunningBand(page.height - row.y1, page.height, in_header, in_footer);
-	case 3:
-		return ElemInRunningBand(row.x0, page.width, in_header, in_footer);
-	default:
-		return ElemInRunningBand(row.y0, page.height, in_header, in_footer);
-	}
+	return top <= ELEM_RUNNING_BAND_FRAC * extent           ? ElemRunningBand::HEADER
+	       : top >= (1.0 - ELEM_RUNNING_BAND_FRAC) * extent ? ElemRunningBand::FOOTER
+	                                                        : ElemRunningBand::NONE;
 }
 
-static void ElemDemoteRunningHeaders(std::vector<PdfElementRow> &rows,
-                                     const std::map<int, const PdfElementPage *> &pages) {
-	std::map<string, std::set<int>> header_pages;
-	std::map<string, std::set<int>> footer_pages;
+static void ElemDemoteRunningHeaders(std::vector<PdfElementRow> &rows, const std::vector<PdfElementPage> &pages) {
+	std::map<int, const PdfElementPage *> page_by_number;
+	for (auto &page : pages) {
+		page_by_number[page.page_number] = &page;
+	}
+	std::map<std::pair<ElemRunningBand, string>, std::set<int>> pages_with;
 	for (auto &row : rows) {
-		if (row.element_type != "heading") {
-			continue;
-		}
-		bool in_header = false, in_footer = false;
-		ElemRowInRunningBand(row, pages, in_header, in_footer);
-		if (in_header) {
-			header_pages[row.text].insert(row.page_number);
-		}
-		if (in_footer) {
-			footer_pages[row.text].insert(row.page_number);
+		if (row.element_type == "heading") {
+			const auto band = ElemRunningBandOf(row, *page_by_number.at(row.page_number));
+			pages_with[{band, row.text}].insert(row.page_number);
 		}
 	}
 	for (auto &row : rows) {
-		if (row.element_type != "heading") {
-			continue;
-		}
-		bool in_header = false, in_footer = false;
-		if (!ElemRowInRunningBand(row, pages, in_header, in_footer)) {
-			continue;
-		}
-		int n = 0;
-		if (in_header) {
-			auto hp = header_pages.find(row.text);
-			n = hp == header_pages.end() ? 0 : (int)hp->second.size();
-		} else {
-			auto fp = footer_pages.find(row.text);
-			n = fp == footer_pages.end() ? 0 : (int)fp->second.size();
-		}
-		if (n >= ELEM_RUNNING_MIN_PAGES) {
-			row.element_type = "other";
+		if (row.element_type == "heading") {
+			const auto band = ElemRunningBandOf(row, *page_by_number.at(row.page_number));
+			if (band != ElemRunningBand::NONE && pages_with[{band, row.text}].size() >= ELEM_RUNNING_MIN_PAGES) {
+				row.element_type = "other";
+			}
 		}
 	}
-}
-
-static void ElemExtend(pdf_ocr::Box &box, const pdf_ocr::Box &other) {
-	box.x0 = MinValue<double>(box.x0, other.x0);
-	box.y0 = MinValue<double>(box.y0, other.y0);
-	box.x1 = MaxValue<double>(box.x1, other.x1);
-	box.y1 = MaxValue<double>(box.y1, other.y1);
 }
 
 // Rule 1: cluster one page's words into lines.
@@ -436,10 +380,7 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 		}
 		g.is_table = w.table >= 0;
 		LayoutWord box = g;
-		box.x0 = w.x0;
-		box.y0 = w.y0;
-		box.x1 = w.x1;
-		box.y1 = w.y1;
+		SetBox(box, w);
 		geom.push_back(std::move(g));
 		boxes.push_back(std::move(box));
 	}
@@ -452,35 +393,24 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 		auto &line = lines[li];
 		ElemFontHistogram line_hist;
 		ElemFontHistogram line_size_hist;
+		const auto &first = words[idxs.front()];
+		pdf_ocr::Box as_read;
+		SetBox(as_read, reading[idxs.front()]);
+		SetBox(line, first);
+		line.on_page = first.on_page;
 		for (size_t k = 0; k < idxs.size(); k++) {
 			auto &w = words[idxs[k]];
-			const auto &r = reading[idxs[k]];
-			line.reading_y0 = k == 0 ? r.y0 : MinValue<double>(line.reading_y0, r.y0);
-			line.reading_y1 = k == 0 ? r.y1 : MaxValue<double>(line.reading_y1, r.y1);
-			line.reading_x0 = k == 0 ? r.x0 : MinValue<double>(line.reading_x0, r.x0);
-			line.reading_x1 = k == 0 ? r.x1 : MaxValue<double>(line.reading_x1, r.x1);
-			if (k == 0) {
-				line.x0 = w.x0;
-				line.y0 = w.y0;
-				line.x1 = w.x1;
-				line.y1 = w.y1;
-				line.on_page = w.on_page;
-			} else {
-				ElemExtend(line.on_page, w.on_page);
-				line.x0 = MinValue<double>(line.x0, w.x0);
-				line.y0 = MinValue<double>(line.y0, w.y0);
-				line.x1 = MaxValue<double>(line.x1, w.x1);
-				line.y1 = MaxValue<double>(line.y1, w.y1);
-			}
+			GrowBox(as_read, reading[idxs[k]]);
+			GrowBox(line, w);
+			GrowBox(line.on_page, w.on_page);
 			if (k == 0 && w.bullet_x1 > w.bullet_x0) {
 				ElemWord bullet(w);
 				bullet.text = "\xE2\x80\xA2";
 				bullet.x0 = bullet.on_page.x0 = w.bullet_x0;
 				bullet.x1 = bullet.on_page.x1 = w.bullet_x1;
 				bullet.style = pdf_page::FontStyle();
-				ElemExtend(line.on_page, bullet.on_page);
-				line.x0 = MinValue<double>(line.x0, bullet.x0);
-				line.x1 = MaxValue<double>(line.x1, bullet.x1);
+				GrowBox(line.on_page, bullet.on_page);
+				GrowBox(line, bullet);
 				line.text = bullet.text + " ";
 				line.words.push_back(std::move(bullet));
 				w.space_before = true;
@@ -501,6 +431,10 @@ static std::vector<ElemLine> ElemBuildLines(std::vector<ElemWord> words, double 
 			}
 			line.words.push_back(w);
 		}
+		line.reading_x0 = as_read.x0;
+		line.reading_y0 = as_read.y0;
+		line.reading_x1 = as_read.x1;
+		line.reading_y1 = as_read.y1;
 		line.font_size = ElemModalFontSize(line_hist);
 		line.size_signal = ElemModalFontSize(line_size_hist);
 		line.has_font = !line_hist.empty();
@@ -538,26 +472,13 @@ static bool ElemIsProse(const ElemLine &line) {
 // Only consulted on wide-spaced pages (rule 2d), where it is the one signal
 // that separates one-line paragraphs from the lines of a paragraph.
 static bool ElemEndsSentence(const string &text) {
-	size_t last = text.size();
-	while (last > 0) {
-		const unsigned char c = static_cast<unsigned char>(text[last - 1]);
-		if (c == ' ' || c == '\t') {
-			last--;
-		} else {
-			break;
-		}
-	}
-	if (last == 0) {
-		return false;
-	}
 	// A closing quote or bracket after the stop belongs to the sentence.
-	static const char *kClosers = "\"')]}";
-	while (last > 0 && strchr(kClosers, text[last - 1]) != nullptr) {
-		last--;
-	}
-	if (last == 0) {
+	const size_t visible = text.find_last_not_of(" \t");
+	const size_t at = visible == string::npos ? visible : text.find_last_not_of("\"')]}", visible);
+	if (at == string::npos) {
 		return false;
 	}
+	const size_t last = at + 1;
 	const char c = text[last - 1];
 	if (c == '.' || c == '!' || c == '?') {
 		return true;
@@ -652,11 +573,11 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 		ElemFontNameHistogram block_font_hist;
 		size_t word_count = 0;
 		size_t word_order = 0;
-		pdf_ocr::Box on_page = lines[block.front()].on_page;
+		SetBox(row, lines[block.front()].on_page);
 		bool first = true;
 		for (auto li : block) {
 			const auto &line = lines[li];
-			ElemExtend(on_page, line.on_page);
+			GrowBox(row, line.on_page);
 			if (!first && LayoutLinesNeedSpace(row.text, line.text)) {
 				row.text += " ";
 			}
@@ -676,10 +597,6 @@ static void ElemEmitPageBlocks(const std::vector<ElemLine> &lines, int page_numb
 				word_order++;
 			}
 		}
-		row.x0 = on_page.x0;
-		row.y0 = on_page.y0;
-		row.x1 = on_page.x1;
-		row.y1 = on_page.y1;
 		row.font_size = ElemModalFontSize(block_hist);
 		row.has_font = row.font_size > 0;
 		double block_size = ElemModalFontSize(block_size_hist);
@@ -726,8 +643,7 @@ static ElemTableSide ElemReadTableSide(const std::vector<pdf_page::Word> &boxes,
 	}
 	ElemTableSide side;
 	if (!words.empty()) {
-		std::vector<int32_t> one_column(words.size(), 0);
-		const auto lines = LayoutLineIds(words, one_column);
+		const auto lines = LayoutLinesAcross(words);
 		side.words_per_line =
 		    static_cast<double>(words.size()) / static_cast<double>(*std::max_element(lines.begin(), lines.end()));
 		side.alphabetic = static_cast<double>(alphabetic) / static_cast<double>(words.size());
@@ -845,16 +761,13 @@ static std::vector<PageTable> ElemTakeOutTables(std::vector<ElemWord> &words, co
 				                           on_page = w.on_page;
 				                           moved = true;
 			                           } else if (straightened) {
-				                           ElemExtend(on_page, w.on_page);
+				                           GrowBox(on_page, w.on_page);
 			                           }
 			                           return true;
 		                           }),
 		            words.end());
 		pdf_page::Word box;
-		box.x0 = table.x0;
-		box.y0 = table.y0;
-		box.x1 = table.x1;
-		box.y1 = table.y1;
+		SetBox(box, table);
 		words.emplace_back(std::move(box));
 		words.back().table = static_cast<int>(t);
 		words.back().on_page = on_page;
@@ -925,10 +838,7 @@ PdfElementPage ReadElementPage(const PdfPage &page, int page_idx, const PdfOptio
 		for (auto &b : ocr.words) {
 			pdf_page::Word box;
 			box.text = std::move(b.text);
-			box.x0 = b.upright.x0;
-			box.y0 = b.upright.y0;
-			box.x1 = b.upright.x1;
-			box.y1 = b.upright.y1;
+			SetBox(box, b.upright);
 			box.space_drawn_after = true; // Tesseract splits words at spaces only
 			box.right_to_left = b.right_to_left;
 			box.turned_run = b.turned_run;
@@ -978,10 +888,6 @@ double DocumentBodySize(const std::vector<PdfElementPage> &pages) {
 
 std::vector<PdfElementRow> ClassifyElements(const std::vector<PdfElementPage> &pages) {
 	std::vector<PdfElementRow> rows;
-	std::map<int, const PdfElementPage *> pages_by_number;
-	for (auto &page : pages) {
-		pages_by_number[page.page_number] = &page;
-	}
 	const double body_size = DocumentBodySize(pages);
 	for (auto &page : pages) {
 		double page_body_size = body_size;
@@ -995,7 +901,7 @@ std::vector<PdfElementRow> ClassifyElements(const std::vector<PdfElementPage> &p
 		}
 		ElemEmitPageBlocks(page.lines, page.page_number, page_body_size, rows);
 	}
-	ElemDemoteRunningHeaders(rows, pages_by_number);
+	ElemDemoteRunningHeaders(rows, pages);
 	return rows;
 }
 

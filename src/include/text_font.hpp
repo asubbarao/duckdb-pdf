@@ -78,6 +78,9 @@ private:
 // message naming `field` and the first letter that cannot print.
 std::string PrintableText(const std::string &text, const char *field, std::string &out);
 
+// For text that is printed on a single line: the line ends as spaces.
+std::string OneLine(std::string text);
+
 // Breaks one line at spaces, and inside a word only when the word alone is too wide. `max_width` is in ems. A line
 // that fits stays as it is, and one that does not keeps its indentation and the spaces between words.
 std::vector<std::string> WrapLine(const LetterWidths &widths, const std::string &line, double max_width);

@@ -228,9 +228,7 @@ static std::vector<PdfChunkRow> PackChunks(const std::vector<PdfElementRow> &ele
 	return out;
 }
 
-struct PdfChunksBindData : public TableFunctionData {
-	vector<string> files;
-	PdfOptions opt;
+struct PdfChunksBindData : public PdfReadBindData {
 	size_t chunk_size = CHUNK_DEFAULT_SIZE;
 	size_t overlap = CHUNK_DEFAULT_OVERLAP;
 };
@@ -240,9 +238,7 @@ using PdfChunksLane = PdfWholeFileLane<PdfChunkRow>;
 static unique_ptr<FunctionData> PdfChunksBind(ClientContext &context, TableFunctionBindInput &input,
                                               vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<PdfChunksBindData>();
-	ParseNamed(input, result->opt);
-	result->files = ResolveFiles(context, input);
-	PdfCheckOcrPaths(context, result->opt);
+	result->Parse(context, input);
 	int32_t chunk_size = CHUNK_DEFAULT_SIZE;
 	int32_t overlap = CHUNK_DEFAULT_OVERLAP;
 	for (auto &kv : input.named_parameters) {
@@ -270,11 +266,6 @@ static unique_ptr<FunctionData> PdfChunksBind(ClientContext &context, TableFunct
 	return std::move(result);
 }
 
-static unique_ptr<GlobalTableFunctionState> PdfChunksInit(ClientContext &context, TableFunctionInitInput &input) {
-	auto &bind = input.bind_data->Cast<PdfChunksBindData>();
-	return make_uniq<PdfElementScan>(context, bind.files[0], bind.opt);
-}
-
 static void PdfChunksScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind = data_p.bind_data->Cast<PdfChunksBindData>();
 	auto &g = data_p.global_state->Cast<PdfElementScan>();
@@ -293,11 +284,7 @@ static void PdfChunksScan(ClientContext &context, TableFunctionInput &data_p, Da
 		OutInt32(output.data[3], i, row.page_start);
 		OutInt32(output.data[4], i, row.page_end);
 		OutInt32(output.data[5], i, (int32_t)row.n_chars);
-		if (row.has_heading) {
-			OutString(output.data[6], i, row.heading);
-		} else {
-			OutStringNull(output.data[6], i);
-		}
+		row.has_heading ? OutString(output.data[6], i, row.heading) : OutStringNull(output.data[6], i);
 	});
 }
 
@@ -305,7 +292,8 @@ void RegisterReadChunks(PdfRegistry &registry) {
 	// read_pdf(grain := 'chunk') packs the element grain into retrieval-ready chunks; it
 	// honors the same file handling + page-range/password params as
 	// read_pdf(grain := 'element') plus its own chunk_size / overlap knobs.
-	TableFunction pdf_chunks("pdf_chunks", {LogicalType::VARCHAR}, PdfChunksScan, PdfChunksBind, PdfChunksInit);
+	TableFunction pdf_chunks("pdf_chunks", {LogicalType::VARCHAR}, PdfChunksScan, PdfChunksBind,
+	                         OpenPdfScan<PdfElementScan>);
 	AddOcrNamedParams(pdf_chunks);
 	AddNamedParameter(pdf_chunks, "ignore_errors", LogicalType::BOOLEAN);
 	AddNamedParameter(pdf_chunks, "chunk_size", LogicalType::INTEGER);

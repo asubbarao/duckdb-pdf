@@ -24,6 +24,14 @@ string DocumentText(const poppler::ustring &text);
 // Shared bind: resolve the file list and parse the named parameters.
 unique_ptr<FunctionData> PdfInspectBindCommon(ClientContext &context, TableFunctionBindInput &input);
 
+// The bind of a kind that only has to name its columns.
+template <void (*COLUMNS)(vector<LogicalType> &types, vector<Identifier> &names)>
+unique_ptr<FunctionData> PdfInspectBind(ClientContext &context, TableFunctionBindInput &input,
+                                        vector<LogicalType> &return_types, vector<Identifier> &names) {
+	COLUMNS(return_types, names);
+	return PdfInspectBindCommon(context, input);
+}
+
 // The rows of a function in the qpdf sources, for the READ of PdfRowsReader.
 template <class ROW, std::vector<ROW> (*FUNCTION)(const std::string &bytes, const std::string &password)>
 std::vector<ROW> ReadQpdfRows(ClientContext &context, const string &path, const PdfOptions &opt) {

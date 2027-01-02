@@ -49,12 +49,7 @@ static string WritePdfImpl(const string &content, const string &output_path) {
 }
 
 static string TemporaryPdf() {
-#ifdef _WIN32
-	const char sep = '\\';
-#else
-	const char sep = '/';
-#endif
-	return TempDir() + sep + "write_pdf_" + BaseUUID::ToString(UUID::GenerateRandomUUID()) + ".pdf";
+	return TempDir() + PATH_SEPARATOR + "write_pdf_" + BaseUUID::ToString(UUID::GenerateRandomUUID()) + ".pdf";
 }
 
 static void WritePdfFun(DataChunk &args, ExpressionState &state, Vector &result) {

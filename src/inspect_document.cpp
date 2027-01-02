@@ -134,21 +134,19 @@ static void OutlineWalk(const poppler::toc_item *item, int depth, int &ord, std:
 }
 
 // pdf_objects(kind := 'structure'): one row per tagged structure element, depth-first
-static unique_ptr<FunctionData> PdfStructureBind(ClientContext &context, TableFunctionBindInput &input,
-                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return_types = {LogicalType::VARCHAR,
-	                LogicalType::INTEGER,
-	                LogicalType::INTEGER,
-	                LogicalType::INTEGER,
-	                LogicalType::VARCHAR,
-	                LogicalType::VARCHAR,
-	                LogicalType::INTEGER,
-	                LogicalType::VARCHAR,
-	                LogicalType::VARCHAR,
-	                LogicalType::VARCHAR,
-	                LogicalType::LIST(LogicalType::INTEGER)};
+static void PdfStructureColumns(vector<LogicalType> &types, vector<Identifier> &names) {
+	types = {LogicalType::VARCHAR,
+	         LogicalType::INTEGER,
+	         LogicalType::INTEGER,
+	         LogicalType::INTEGER,
+	         LogicalType::VARCHAR,
+	         LogicalType::VARCHAR,
+	         LogicalType::INTEGER,
+	         LogicalType::VARCHAR,
+	         LogicalType::VARCHAR,
+	         LogicalType::VARCHAR,
+	         LogicalType::LIST(LogicalType::INTEGER)};
 	names = {"file", "ord", "depth", "parent_ord", "tag", "role", "page", "alt", "actual_text", "lang", "mcids"};
-	return PdfInspectBindCommon(context, input);
 }
 
 static std::vector<pdf_qpdf::StructureElement> ReadStructureRows(ClientContext &context, const string &path,
@@ -167,33 +165,13 @@ static void WriteStructureRow(DataChunk &output, idx_t i, const string &path, co
 	OutString(output.data[0], i, path);
 	OutInt32(output.data[1], i, row.ord);
 	OutInt32(output.data[2], i, row.depth);
-	if (row.parent_ord > 0) {
-		OutInt32(output.data[3], i, row.parent_ord);
-	} else {
-		OutInt32Null(output.data[3], i);
-	}
+	OutInt32OrNull(output.data[3], i, row.parent_ord, row.parent_ord > 0);
 	OutString(output.data[4], i, row.tag);
 	OutString(output.data[5], i, row.role);
-	if (row.page > 0) {
-		OutInt32(output.data[6], i, row.page);
-	} else {
-		OutInt32Null(output.data[6], i);
-	}
-	if (row.has_alt) {
-		OutString(output.data[7], i, row.alt);
-	} else {
-		OutStringNull(output.data[7], i);
-	}
-	if (row.has_actual_text) {
-		OutString(output.data[8], i, row.actual_text);
-	} else {
-		OutStringNull(output.data[8], i);
-	}
-	if (row.has_lang) {
-		OutString(output.data[9], i, row.lang);
-	} else {
-		OutStringNull(output.data[9], i);
-	}
+	OutInt32OrNull(output.data[6], i, row.page, row.page > 0);
+	OutStringOrNull(output.data[7], i, row.alt, row.has_alt);
+	OutStringOrNull(output.data[8], i, row.actual_text, row.has_actual_text);
+	OutStringOrNull(output.data[9], i, row.lang, row.has_lang);
 	vector<Value> mcids;
 	for (auto mcid : row.mcids) {
 		mcids.emplace_back(Value::INTEGER(mcid));
@@ -201,12 +179,10 @@ static void WriteStructureRow(DataChunk &output, idx_t i, const string &path, co
 	output.SetValue(10, i, Value::LIST(LogicalType::INTEGER, std::move(mcids)));
 }
 
-static unique_ptr<FunctionData> PdfOutlineBind(ClientContext &context, TableFunctionBindInput &input,
-                                               vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
-	                LogicalType::INTEGER};
+static void PdfOutlineColumns(vector<LogicalType> &types, vector<Identifier> &names) {
+	types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
+	         LogicalType::INTEGER};
 	names = {"file", "ord", "depth", "title", "page"};
-	return PdfInspectBindCommon(context, input);
 }
 
 static std::vector<PdfOutlineRow> ReadOutlineRows(ClientContext &context, const string &path, const PdfOptions &opt) {
@@ -238,11 +214,7 @@ static void WriteOutlineRow(DataChunk &output, idx_t i, const string &path, cons
 	OutInt32(output.data[1], i, row.ord);
 	OutInt32(output.data[2], i, row.depth);
 	OutString(output.data[3], i, row.title);
-	if (row.page > 0) {
-		OutInt32(output.data[4], i, row.page);
-	} else {
-		OutInt32Null(output.data[4], i);
-	}
+	OutInt32OrNull(output.data[4], i, row.page, row.page > 0);
 }
 
 // pdf_objects(kind := 'attachments'): one row per embedded file
@@ -268,12 +240,10 @@ static string AttachmentName(const ATTACHMENT &file, long) {
 	return file.name();
 }
 
-static unique_ptr<FunctionData> PdfAttachmentsBind(ClientContext &context, TableFunctionBindInput &input,
-                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return_types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
-	                LogicalType::BIGINT,  LogicalType::VARCHAR, LogicalType::BLOB};
+static void PdfAttachmentsColumns(vector<LogicalType> &types, vector<Identifier> &names) {
+	types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
+	         LogicalType::BIGINT,  LogicalType::VARCHAR, LogicalType::BLOB};
 	names = {"file", "name", "description", "size", "mime_type", "data"};
-	return PdfInspectBindCommon(context, input);
 }
 
 static unique_ptr<GlobalTableFunctionState> PdfAttachmentsInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -342,24 +312,19 @@ static void PdfAttachmentsScan(ClientContext &context, TableFunctionInput &data_
 struct PdfPagesInfoRow {
 	int page = 0;
 	int page_count = 0;
-	double width = 0, height = 0;
-	double media_w = 0, media_h = 0;
-	double crop_w = 0, crop_h = 0;
-	int rotation = 0;
-	string orientation;
+	poppler::rectf crop, media;
+	poppler::page::orientation_enum orientation = poppler::page::portrait;
 	string label;
 	double duration = -1;
 };
 
-static unique_ptr<FunctionData> PdfPagesInfoBind(ClientContext &context, TableFunctionBindInput &input,
-                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::DOUBLE,
-	                LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE,
-	                LogicalType::DOUBLE,  LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::VARCHAR,
-	                LogicalType::DOUBLE};
+static void PdfPagesInfoColumns(vector<LogicalType> &types, vector<Identifier> &names) {
+	types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::DOUBLE,
+	         LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE,
+	         LogicalType::DOUBLE,  LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::VARCHAR,
+	         LogicalType::DOUBLE};
 	names = {"file",       "page",        "page_count", "width",       "height", "media_width", "media_height",
 	         "crop_width", "crop_height", "rotation",   "orientation", "label",  "duration"};
-	return PdfInspectBindCommon(context, input);
 }
 
 static std::vector<PdfPagesInfoRow> ReadPagesInfoRows(ClientContext &context, const string &path,
@@ -379,17 +344,9 @@ static std::vector<PdfPagesInfoRow> ReadPagesInfoRows(ClientContext &context, co
 		PdfPagesInfoRow row;
 		row.page = i + 1;
 		row.page_count = page_count;
-		auto crop = page->page_rect(poppler::crop_box);
-		auto media = page->page_rect(poppler::media_box);
-		row.width = crop.width();
-		row.height = crop.height();
-		row.crop_w = crop.width();
-		row.crop_h = crop.height();
-		row.media_w = media.width();
-		row.media_h = media.height();
-		auto ori = page->orientation();
-		row.orientation = OrientationName(ori);
-		row.rotation = OrientationDegrees(ori);
+		row.crop = page->page_rect(poppler::crop_box);
+		row.media = page->page_rect(poppler::media_box);
+		row.orientation = page->orientation();
 		if (has_page_labels) {
 			row.label = UStringToUtf8(page->label());
 		}
@@ -403,14 +360,14 @@ static void WritePagesInfoRow(DataChunk &output, idx_t i, const string &path, co
 	OutString(output.data[0], i, path);
 	OutInt32(output.data[1], i, row.page);
 	OutInt32(output.data[2], i, row.page_count);
-	OutDouble(output.data[3], i, row.width);
-	OutDouble(output.data[4], i, row.height);
-	OutDouble(output.data[5], i, row.media_w);
-	OutDouble(output.data[6], i, row.media_h);
-	OutDouble(output.data[7], i, row.crop_w);
-	OutDouble(output.data[8], i, row.crop_h);
-	OutInt32(output.data[9], i, row.rotation);
-	OutString(output.data[10], i, row.orientation);
+	OutDouble(output.data[3], i, row.crop.width());
+	OutDouble(output.data[4], i, row.crop.height());
+	OutDouble(output.data[5], i, row.media.width());
+	OutDouble(output.data[6], i, row.media.height());
+	OutDouble(output.data[7], i, row.crop.width());
+	OutDouble(output.data[8], i, row.crop.height());
+	OutInt32(output.data[9], i, OrientationDegrees(row.orientation));
+	OutString(output.data[10], i, OrientationName(row.orientation));
 	OutStringOrNull(output.data[11], i, row.label);
 	if (row.duration < 0) {
 		OutDoubleNull(output.data[12], i);
@@ -421,20 +378,14 @@ static void WritePagesInfoRow(DataChunk &output, idx_t i, const string &path, co
 
 // pdf_objects(kind := 'fonts'): one row per font
 struct PdfFontRow {
-	int page = 0; // 1-based
-	string name;
-	string type;
-	bool embedded = false;
-	bool subset = false;
-	string file;
+	int page; // 1-based
+	poppler::font_info font;
 };
 
-static unique_ptr<FunctionData> PdfFontsBind(ClientContext &context, TableFunctionBindInput &input,
-                                             vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::VARCHAR,
-	                LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::VARCHAR};
+static void PdfFontsColumns(vector<LogicalType> &types, vector<Identifier> &names) {
+	types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::VARCHAR,
+	         LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::VARCHAR};
 	names = {"file", "page", "name", "type", "embedded", "subset", "font_file"};
-	return PdfInspectBindCommon(context, input);
 }
 
 static std::vector<PdfFontRow> ReadFontsRows(ClientContext &context, const string &path, const PdfOptions &opt) {
@@ -449,14 +400,7 @@ static std::vector<PdfFontRow> ReadFontsRows(ClientContext &context, const strin
 		pdf_interrupt::Check();
 		const int page = it->current_page() + 1;
 		for (auto &font : it->next()) {
-			PdfFontRow row;
-			row.page = page;
-			row.name = font.name();
-			row.type = FontTypeName(font.type());
-			row.embedded = font.is_embedded();
-			row.subset = font.is_subset();
-			row.file = font.file();
-			rows.push_back(std::move(row));
+			rows.push_back({page, font});
 		}
 	}
 	return rows;
@@ -465,30 +409,26 @@ static std::vector<PdfFontRow> ReadFontsRows(ClientContext &context, const strin
 static void WriteFontsRow(DataChunk &output, idx_t i, const string &path, const PdfFontRow &row) {
 	OutString(output.data[0], i, path);
 	OutInt32(output.data[1], i, row.page);
-	OutStringOrNull(output.data[2], i, row.name);
-	OutString(output.data[3], i, row.type);
-	OutBool(output.data[4], i, row.embedded);
-	OutBool(output.data[5], i, row.subset);
-	OutStringOrNull(output.data[6], i, row.file);
+	OutStringOrNull(output.data[2], i, row.font.name());
+	OutString(output.data[3], i, FontTypeName(row.font.type()));
+	OutBool(output.data[4], i, row.font.is_embedded());
+	OutBool(output.data[5], i, row.font.is_subset());
+	OutStringOrNull(output.data[6], i, row.font.file());
 }
 
 // pdf_objects(kind := 'destinations'): one row per named destination
 struct PdfDestRow {
 	string name;
-	string type;
-	int page = 0;
-	double left = 0, bottom = 0, right = 0, top = 0, zoom = 0;
-	bool change_left = false, change_top = false, change_zoom = false;
+	int page; // Poppler looks it up in the document, which is closed when the row is written
+	poppler::destination place;
 };
 
-static unique_ptr<FunctionData> PdfDestinationsBind(ClientContext &context, TableFunctionBindInput &input,
-                                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return_types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::INTEGER,
-	                LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE,
-	                LogicalType::DOUBLE,  LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN};
+static void PdfDestinationsColumns(vector<LogicalType> &types, vector<Identifier> &names) {
+	types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::INTEGER,
+	         LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE,
+	         LogicalType::DOUBLE,  LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN};
 	names = {"file",  "name", "type", "page",        "left",       "bottom",
 	         "right", "top",  "zoom", "change_left", "change_top", "change_zoom"};
-	return PdfInspectBindCommon(context, input);
 }
 
 static std::vector<PdfDestRow> ReadDestinationsRows(ClientContext &context, const string &path, const PdfOptions &opt) {
@@ -500,20 +440,8 @@ static std::vector<PdfDestRow> ReadDestinationsRows(ClientContext &context, cons
 	// create_destination_map returns by value; destinations are movable.
 	auto dest_map = doc->create_destination_map();
 	for (auto &kv : dest_map) {
-		PdfDestRow row;
-		row.name = kv.first;
-		auto &d = kv.second;
-		row.type = DestinationTypeName(d.type());
-		row.page = d.page_number();
-		row.left = d.left();
-		row.bottom = d.bottom();
-		row.right = d.right();
-		row.top = d.top();
-		row.zoom = d.zoom();
-		row.change_left = d.is_change_left();
-		row.change_top = d.is_change_top();
-		row.change_zoom = d.is_change_zoom();
-		rows.push_back(std::move(row));
+		const int page = kv.second.page_number();
+		rows.push_back({kv.first, page, std::move(kv.second)});
 	}
 	return rows;
 }
@@ -521,36 +449,36 @@ static std::vector<PdfDestRow> ReadDestinationsRows(ClientContext &context, cons
 static void WriteDestinationsRow(DataChunk &output, idx_t i, const string &path, const PdfDestRow &row) {
 	OutString(output.data[0], i, path);
 	OutString(output.data[1], i, row.name);
-	OutString(output.data[2], i, row.type);
+	OutString(output.data[2], i, DestinationTypeName(row.place.type()));
 	OutInt32(output.data[3], i, row.page);
-	OutDouble(output.data[4], i, row.left);
-	OutDouble(output.data[5], i, row.bottom);
-	OutDouble(output.data[6], i, row.right);
-	OutDouble(output.data[7], i, row.top);
-	OutDouble(output.data[8], i, row.zoom);
-	OutBool(output.data[9], i, row.change_left);
-	OutBool(output.data[10], i, row.change_top);
-	OutBool(output.data[11], i, row.change_zoom);
+	OutDouble(output.data[4], i, row.place.left());
+	OutDouble(output.data[5], i, row.place.bottom());
+	OutDouble(output.data[6], i, row.place.right());
+	OutDouble(output.data[7], i, row.place.top());
+	OutDouble(output.data[8], i, row.place.zoom());
+	OutBool(output.data[9], i, row.place.is_change_left());
+	OutBool(output.data[10], i, row.place.is_change_top());
+	OutBool(output.data[11], i, row.place.is_change_zoom());
 }
 
 void RegisterInspectDocument(PdfRegistry &registry) {
-	registry.objects.AddReader(
-	    "outline", PdfRowsReader<PdfOutlineRow, ReadOutlineRows, WriteOutlineRow>("pdf_outline", PdfOutlineBind));
+	registry.objects.AddReader("outline", PdfRowsReader<PdfOutlineRow, ReadOutlineRows, WriteOutlineRow>(
+	                                          "pdf_outline", PdfInspectBind<PdfOutlineColumns>));
 	registry.objects.AddReader("structure",
 	                           PdfRowsReader<pdf_qpdf::StructureElement, ReadStructureRows, WriteStructureRow>(
-	                               "pdf_structure", PdfStructureBind, {"first_page", "last_page"}));
-	TableFunction pdf_attachments("pdf_attachments", {LogicalType::VARCHAR}, PdfAttachmentsScan, PdfAttachmentsBind,
-	                              PdfAttachmentsInit);
+	                               "pdf_structure", PdfInspectBind<PdfStructureColumns>, {"first_page", "last_page"}));
+	TableFunction pdf_attachments("pdf_attachments", {LogicalType::VARCHAR}, PdfAttachmentsScan,
+	                              PdfInspectBind<PdfAttachmentsColumns>, PdfAttachmentsInit);
 	pdf_attachments.projection_pushdown = true;
 	AddNamedParameter(pdf_attachments, "password", LogicalType::VARCHAR);
 	AddNamedParameter(pdf_attachments, "ignore_errors", LogicalType::BOOLEAN);
 	registry.objects.AddReader("attachments", NativePdfReader<PdfInspectBindData>(std::move(pdf_attachments)));
 	registry.objects.AddReader("pages", PdfRowsReader<PdfPagesInfoRow, ReadPagesInfoRows, WritePagesInfoRow>(
-	                                        "pdf_pages_info", PdfPagesInfoBind));
-	registry.objects.AddReader("fonts",
-	                           PdfRowsReader<PdfFontRow, ReadFontsRows, WriteFontsRow>("pdf_fonts", PdfFontsBind));
+	                                        "pdf_pages_info", PdfInspectBind<PdfPagesInfoColumns>));
+	registry.objects.AddReader(
+	    "fonts", PdfRowsReader<PdfFontRow, ReadFontsRows, WriteFontsRow>("pdf_fonts", PdfInspectBind<PdfFontsColumns>));
 	registry.objects.AddReader("destinations", PdfRowsReader<PdfDestRow, ReadDestinationsRows, WriteDestinationsRow>(
-	                                               "pdf_destinations", PdfDestinationsBind));
+	                                               "pdf_destinations", PdfInspectBind<PdfDestinationsColumns>));
 }
 
 } // namespace pdf

@@ -1,4 +1,5 @@
 // pdf_redact and pdf_redact_lateral
+#include "inspect_objects.hpp"
 #include "page_image.hpp"
 #include "pdf_input.hpp"
 #include "pdf_options.hpp"
@@ -54,15 +55,6 @@ struct PdfRedactBindData : public TableFunctionData {
 	vector<RedactBox> boxes;
 };
 
-struct PdfRedactState : public GlobalTableFunctionState {
-	bool executed = false;
-	idx_t emit_idx = 0;
-	std::vector<std::vector<Value>> rows;
-	idx_t MaxThreads() const override {
-		return 1;
-	}
-};
-
 struct PdfRedactLateralBindData : public TableFunctionData {
 	// The arguments are constants instead of columns. DuckDB then offers the same input row
 	// again until a call returns no rows.
@@ -96,9 +88,6 @@ static const Value &RedactStructField(const vector<string> &field_names, const v
 
 static vector<RedactBox> ParseRedactBoxes(const Value &list_val) {
 	vector<RedactBox> boxes;
-	if (list_val.IsNull()) {
-		return boxes;
-	}
 	auto &child_type = ListType::GetChildType(list_val.type());
 	if (child_type.id() != LogicalTypeId::STRUCT) {
 		throw InvalidInputException("pdf_redact: `redactions` must be a LIST of "
@@ -114,13 +103,17 @@ static vector<RedactBox> ParseRedactBoxes(const Value &list_val) {
 			throw InvalidInputException("pdf_redact: `redactions` list contains a NULL entry");
 		}
 		auto &field_vals = StructValue::GetChildren(el);
+		auto number = [&](const char *name) {
+			return DoubleValue::Get(
+			    RedactStructField(field_names, field_vals, name).DefaultCastAs(LogicalType::DOUBLE));
+		};
 		RedactBox box;
 		box.page =
 		    IntegerValue::Get(RedactStructField(field_names, field_vals, "page").DefaultCastAs(LogicalType::INTEGER));
-		box.x = DoubleValue::Get(RedactStructField(field_names, field_vals, "x").DefaultCastAs(LogicalType::DOUBLE));
-		box.y = DoubleValue::Get(RedactStructField(field_names, field_vals, "y").DefaultCastAs(LogicalType::DOUBLE));
-		box.w = DoubleValue::Get(RedactStructField(field_names, field_vals, "w").DefaultCastAs(LogicalType::DOUBLE));
-		box.h = DoubleValue::Get(RedactStructField(field_names, field_vals, "h").DefaultCastAs(LogicalType::DOUBLE));
+		box.x = number("x");
+		box.y = number("y");
+		box.w = number("w");
+		box.h = number("h");
 		if (box.page < 1) {
 			throw InvalidInputException("pdf_redact: redaction page must be >= 1 (got %d)", box.page);
 		}
@@ -168,10 +161,6 @@ static unique_ptr<FunctionData> PdfRedactBind(ClientContext &context, TableFunct
 	return_types = {LogicalType::INTEGER, LogicalType::BOOLEAN, LogicalType::INTEGER, LogicalType::VARCHAR};
 	names = {"page", "redacted", "boxes_applied", "method"};
 	return std::move(result);
-}
-
-static unique_ptr<GlobalTableFunctionState> PdfRedactInit(ClientContext &, TableFunctionInitInput &) {
-	return make_uniq<PdfRedactState>();
 }
 
 // Fail loudly when poppler cannot resolve display fonts during redaction
@@ -349,11 +338,7 @@ static void PdfRedactExecuteFile(ClientContext &context, const string &input_pat
 	InterruptScope interrupt(context);
 	PdfCheckAccess(context, input_path);
 	PdfCheckAccess(context, output_path);
-	PdfOpsCheckInputExists("pdf_redact", input_path);
-	PdfOpsCheckOutputFile("pdf_redact", output_path);
-	if (PdfSameFile(input_path, output_path)) {
-		throw InvalidInputException("pdf_redact: output path must differ from input path '%s'", input_path);
-	}
+	PdfOpsCheckInOut("pdf_redact", input_path, output_path);
 
 	FileBytes storage;
 	const auto &bytes = BorrowAllBytes(context, input_path, storage);
@@ -433,22 +418,13 @@ static void PdfRedactExecuteFile(ClientContext &context, const string &input_pat
 
 static void PdfRedactScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind = data_p.bind_data->Cast<PdfRedactBindData>();
-	auto &st = data_p.global_state->Cast<PdfRedactState>();
+	auto &st = data_p.global_state->Cast<PdfQpdfRowsState>();
 	if (!st.executed) {
 		PdfRedactExecuteFile(context, bind.input, bind.output, bind.password, bind.dpi, bind.method, bind.boxes,
 		                     st.rows);
 		st.executed = true;
 	}
-	idx_t count = 0;
-	while (count < STANDARD_VECTOR_SIZE && st.emit_idx < st.rows.size()) {
-		auto &row = st.rows[st.emit_idx];
-		for (idx_t col = 0; col < row.size(); col++) {
-			output.SetValue(col, count, row[col]);
-		}
-		st.emit_idx++;
-		count++;
-	}
-	output.SetChildCardinality(count);
+	PdfQpdfRowsEmit(st, output);
 }
 
 // =============================================================================
@@ -485,11 +461,6 @@ static OperatorResultType PdfRedactLateralInOut(ExecutionContext &context, Table
 	if (input.size() == 0 || state.finished) {
 		output.SetChildCardinality(0);
 		return OperatorResultType::FINISHED;
-	}
-
-	if (input.ColumnCount() < 3) {
-		throw InvalidInputException("pdf_redact_lateral: expected 3 arguments (input, output, redactions), got %llu",
-		                            (unsigned long long)input.ColumnCount());
 	}
 
 	idx_t out_count = 0;
@@ -538,26 +509,12 @@ static OperatorResultType PdfRedactLateralInOut(ExecutionContext &context, Table
 			state.page_rows.clear();
 			state.emit_idx = 0;
 			state.current_row++;
-			if (out_count == 0) {
-				// Zero-page edge case: advance without returning empty mid-chunk.
-				continue;
-			}
-		}
-
-		// Exit if we filled the vector or have no more work that packs into
-		// remaining slots without a re-enter.
-		if (out_count >= STANDARD_VECTOR_SIZE || state.row_active || state.current_row >= input.size()) {
-			break;
 		}
 	}
 
 	output.SetChildCardinality(out_count);
 
-	// More page rows from the active input row?
-	if (state.row_active) {
-		return OperatorResultType::HAVE_MORE_OUTPUT;
-	}
-	// More input rows in this chunk?
+	// More page rows from the active input row, or more input rows in this chunk?
 	if (state.current_row < input.size()) {
 		return OperatorResultType::HAVE_MORE_OUTPUT;
 	}
@@ -581,7 +538,7 @@ void RegisterRedact(PdfRegistry &registry) {
 	                                          {"h", LogicalType::DOUBLE}});
 	TableFunction pdf_redact("pdf_redact",
 	                         {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::LIST(redact_struct)},
-	                         PdfRedactScan, PdfRedactBind, PdfRedactInit);
+	                         PdfRedactScan, PdfRedactBind, PdfQpdfRowsInit);
 	AddNamedParameter(pdf_redact, "dpi", LogicalType::INTEGER);
 	AddNamedParameter(pdf_redact, "password", LogicalType::VARCHAR);
 	AddNamedParameter(pdf_redact, "method", LogicalType::VARCHAR);

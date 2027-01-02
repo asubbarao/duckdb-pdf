@@ -42,6 +42,7 @@ enum class OptionType { TEXT, NUMBER, BOOLEAN, MAP };
 
 // The fields that the options STRUCT of a function takes. The one with `choices`, format or
 // mode, selects what the function does; `only_for` names the choices that a field is for.
+// Without a format or kind the first choice counts, but a mode has to be given.
 struct ScalarOption {
 	const char *function;
 	const char *name;
@@ -156,10 +157,9 @@ static void PdfFamilyResolveOptions(ResolveScalarFunctionTypesInput &input) {
 
 struct PdfFamilyOptions {
 	unordered_map<string, Value> values;
+	string selected; // the format, mode or kind in lower case, see Select
+	// `options` is a STRUCT: PdfFamilyResolveOptions lets nothing else through.
 	PdfFamilyOptions(const Value &options, const char *function) {
-		if (options.IsNull() || options.type().id() != LogicalTypeId::STRUCT) {
-			throw InvalidInputException("%s: options must be a non-NULL STRUCT", function);
-		}
 		auto &types = StructType::GetChildTypes(options.type());
 		auto &children = StructValue::GetChildren(options);
 		for (idx_t i = 0; i < types.size(); i++) {
@@ -196,20 +196,30 @@ struct PdfFamilyOptions {
 		auto it = values.find(key);
 		return it == values.end() ? fallback : BooleanValue::Get(it->second);
 	}
-	// The format or mode in lower case. Throws when it is not one of the choices, or when an
-	// option is given that is for another one. NULL is left to HasNull.
-	string Selected(const char *function, const char *selector, const char *fallback = nullptr) const {
-		const auto choices = StringUtil::Split(FindScalarOption(function, selector)->choices, ',');
-		auto given = values.find(selector);
-		if (given == values.end() && !fallback) {
-			throw InvalidInputException("%s: option '%s' is required: %s", function, selector, QuotedList(choices));
+	// Reads the option with choices, if the function has one. Throws when it is not one of them, or
+	// when an option is given that is for another one. NULL is left to HasNull.
+	void Select(const string &function) {
+		const ScalarOption *selector = nullptr;
+		for (auto &option : SCALAR_OPTIONS) {
+			if (function == option.function && option.choices) {
+				selector = &option;
+			}
+		}
+		if (!selector) {
+			return;
+		}
+		const string name = selector->name;
+		const auto choices = StringUtil::Split(selector->choices, ',');
+		auto given = values.find(name);
+		if (given == values.end() && name == "mode") {
+			throw InvalidInputException("%s: option '%s' is required: %s", function, name, QuotedList(choices));
 		}
 		if (given != values.end() && given->second.IsNull()) {
-			return "";
+			return;
 		}
-		const auto selected = StringUtil::Lower(Text(selector, fallback ? fallback : ""));
+		selected = StringUtil::Lower(Text(name, choices[0]));
 		if (std::find(choices.begin(), choices.end(), selected) == choices.end()) {
-			throw InvalidInputException("%s: unknown %s '%s'; it must be one of %s", function, selector, selected,
+			throw InvalidInputException("%s: unknown %s '%s'; it must be one of %s", function, name, selected,
 			                            QuotedList(choices));
 		}
 		for (auto &item : values) {
@@ -220,40 +230,69 @@ struct PdfFamilyOptions {
 			const auto users = StringUtil::Split(only_for, ',');
 			if (std::find(users.begin(), users.end(), selected) == users.end()) {
 				throw InvalidInputException("%s: inapplicable option '%s': it is for %s %s, not '%s'", function,
-				                            item.first, selector, QuotedList(users), selected);
+				                            item.first, name, QuotedList(users), selected);
 			}
 		}
-		return selected;
 	}
 };
 
-static void PdfFamilyOcrImage(DataChunk &args, ExpressionState &state, Vector &result) {
+// Sets each row of the result to what `answer` returns for the arguments of that row and its options.
+// The options are argument number `options_at`, counted from 0, which a call can leave out. A NULL
+// argument gives NULL; a NULL among the options is left to `answer`.
+template <class ANSWER>
+static void AnswerRowsWithNullOptions(const char *function, idx_t options_at, DataChunk &args, ExpressionState &state,
+                                      Vector &result, ANSWER answer) {
 	result.SetVectorType(VectorType::FLAT_VECTOR);
-	auto &context = state.GetContext();
 	for (idx_t row = 0; row < args.size(); row++) {
-		context.BlockingInterruptCheck();
-		auto image = args.GetValue(0, row);
-		if (image.IsNull() || (args.ColumnCount() > 1 && args.GetValue(1, row).IsNull())) {
+		state.GetContext().BlockingInterruptCheck();
+		vector<Value> arguments;
+		bool has_null = false;
+		for (idx_t i = 0; i < args.ColumnCount(); i++) {
+			arguments.push_back(args.GetValue(i, row));
+			has_null = has_null || arguments.back().IsNull();
+		}
+		Value value;
+		if (!has_null) {
+			value = answer(arguments, arguments.size() > options_at ? PdfFamilyOptions(arguments[options_at], function)
+			                                                        : PdfFamilyOptions());
+		}
+		if (value.IsNull()) {
 			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		PdfFamilyOptions opt =
-		    args.ColumnCount() > 1 ? PdfFamilyOptions(args.GetValue(1, row), "ocr_image") : PdfFamilyOptions();
-		pdf_ocr::Options o;
-		string endpoint;
-		for (auto &option : opt.values) {
-			SetOcrImageOption(o, endpoint, option.first, option.second);
-		}
-		FinishOcrImageOptions(context, o, endpoint);
-		try {
-			string_t bytes = StringValue::Get(image);
-			auto recognized = pdf_ocr::RecognizeImageBlob(
-			    reinterpret_cast<const unsigned char *>(bytes.GetDataUnsafe()), bytes.GetSize(), o);
-			result.SetValue(row, Value(recognized.text));
-		} catch (const std::exception &e) {
-			RethrowOcrImageError(e);
+		} else {
+			result.SetValue(row, value);
 		}
 	}
+}
+
+// The same, where a NULL option gives NULL too.
+template <class ANSWER>
+static void AnswerRows(const char *function, idx_t options_at, DataChunk &args, ExpressionState &state, Vector &result,
+                       ANSWER answer) {
+	AnswerRowsWithNullOptions(function, options_at, args, state, result,
+	                          [&](const vector<Value> &arguments, PdfFamilyOptions opt) {
+		                          opt.Select(function);
+		                          return opt.HasNull() ? Value() : answer(arguments, opt);
+	                          });
+}
+
+static void PdfFamilyOcrImage(DataChunk &args, ExpressionState &state, Vector &result) {
+	AnswerRowsWithNullOptions(
+	    "ocr_image", 1, args, state, result, [&](const vector<Value> &arguments, const PdfFamilyOptions &opt) {
+		    pdf_ocr::Options o;
+		    string endpoint;
+		    for (auto &option : opt.values) {
+			    SetOcrImageOption(o, endpoint, option.first, option.second);
+		    }
+		    FinishOcrImageOptions(state.GetContext(), o, endpoint);
+		    try {
+			    auto &image = StringValue::Get(arguments[0]);
+			    return Value(
+			        pdf_ocr::RecognizeImageBlob(reinterpret_cast<const unsigned char *>(image.data()), image.size(), o)
+			            .text);
+		    } catch (const std::exception &e) {
+			    RethrowOcrImageError(e);
+		    }
+	    });
 }
 
 // image_barcodes(image_blob [, {symbologies: 'EAN13,UPCE'}]) -> LIST(STRUCT)
@@ -286,28 +325,18 @@ static vector<string> SplitWords(const string &list) {
 }
 
 static void PdfFamilyImageBarcodes(DataChunk &args, ExpressionState &state, Vector &result) {
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	auto &context = state.GetContext();
 	auto barcode_type = ImageBarcodeType();
 	const int this_year = Date::ExtractYear(Timestamp::GetDate(Timestamp::GetCurrentTimestamp()));
-	for (idx_t row = 0; row < args.size(); row++) {
-		context.BlockingInterruptCheck();
-		auto image = args.GetValue(0, row);
-		if (image.IsNull() || (args.ColumnCount() > 1 && args.GetValue(1, row).IsNull())) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		PdfFamilyOptions opt =
-		    args.ColumnCount() > 1 ? PdfFamilyOptions(args.GetValue(1, row), "image_barcodes") : PdfFamilyOptions();
+	auto read = [&](const vector<Value> &arguments, const PdfFamilyOptions &opt) {
 		std::vector<std::string> symbologies;
-		if (opt.Has("symbologies") && !opt.values.at("symbologies").IsNull()) {
+		if (!opt.HasNull()) {
 			symbologies = SplitWords(opt.Text("symbologies"));
 		}
-		string_t bytes = StringValue::Get(image);
+		auto &image = StringValue::Get(arguments[0]);
 		std::vector<pdf_ocr::Barcode> found;
 		try {
-			found = pdf_ocr::DetectVisionBarcodes(reinterpret_cast<const unsigned char *>(bytes.GetDataUnsafe()),
-			                                      bytes.GetSize(), symbologies);
+			found = pdf_ocr::DetectVisionBarcodes(reinterpret_cast<const unsigned char *>(image.data()), image.size(),
+			                                      symbologies);
 		} catch (const std::exception &e) {
 			throw IOException("image_barcodes: %s", string(e.what()));
 		}
@@ -330,8 +359,9 @@ static void PdfFamilyImageBarcodes(DataChunk &args, ExpressionState &state, Vect
 			     b.has_payload ? Value(content.kind) : Value(LogicalType::VARCHAR),
 			     Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(names), std::move(values))}));
 		}
-		result.SetValue(row, Value::LIST(barcode_type, std::move(barcodes)));
-	}
+		return Value::LIST(barcode_type, std::move(barcodes));
+	};
+	AnswerRowsWithNullOptions("image_barcodes", 1, args, state, result, read);
 }
 
 //===--------------------------------------------------------------------===//
@@ -430,39 +460,23 @@ static Value ImageDocumentValue(const pdf_ocr::VisionDocument &document) {
 // Calls `read` with each picture and its options. A NULL picture or option gives NULL.
 template <class READ>
 static void ReadPictures(const char *function, DataChunk &args, ExpressionState &state, Vector &result, READ read) {
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	auto &context = state.GetContext();
-	for (idx_t row = 0; row < args.size(); row++) {
-		context.BlockingInterruptCheck();
-		auto image = args.GetValue(0, row);
-		if (image.IsNull() || (args.ColumnCount() > 1 && args.GetValue(1, row).IsNull())) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		PdfFamilyOptions opt =
-		    args.ColumnCount() > 1 ? PdfFamilyOptions(args.GetValue(1, row), function) : PdfFamilyOptions();
-		if (opt.HasNull()) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		string_t bytes = StringValue::Get(image);
+	AnswerRows(function, 1, args, state, result, [&](const vector<Value> &arguments, const PdfFamilyOptions &opt) {
+		auto &image = StringValue::Get(arguments[0]);
 		try {
-			result.SetValue(row,
-			                read(reinterpret_cast<const unsigned char *>(bytes.GetDataUnsafe()), bytes.GetSize(), opt));
+			return read(reinterpret_cast<const unsigned char *>(image.data()), image.size(), opt);
 		} catch (const InvalidInputException &) {
 			throw;
 		} catch (const std::exception &e) {
 			throw IOException("%s: %s", function, string(e.what()));
 		}
-	}
+	});
 }
 
 static void PdfFamilyImageObjects(DataChunk &args, ExpressionState &state, Vector &result) {
 	ReadPictures("image_objects", args, state, result,
 	             [](const unsigned char *data, size_t size, const PdfFamilyOptions &opt) {
 		             vector<Value> objects;
-		             const auto kind = opt.Selected("image_objects", "kind", "labels");
-		             for (auto &object : pdf_ocr::DetectVisionObjects(data, size, kind)) {
+		             for (auto &object : pdf_ocr::DetectVisionObjects(data, size, opt.selected)) {
 			             vector<Value> fields {object.has_label ? Value(object.label) : Value(LogicalType::VARCHAR),
 			                                   Value::DOUBLE(object.confidence)};
 			             AddBox(fields, object.box, object.has_box);
@@ -565,47 +579,33 @@ private:
 };
 
 static void PdfFamilyText(DataChunk &args, ExpressionState &state, Vector &result) {
-	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto &context = state.GetContext();
-	bool blob = args.data[0].GetType().id() == LogicalTypeId::BLOB;
+	const bool blob = args.data[0].GetType().id() == LogicalTypeId::BLOB;
 	LastDocument last(context, "pdf_text", blob);
-	for (idx_t row = 0; row < args.size(); row++) {
-		context.BlockingInterruptCheck();
-		auto input = args.GetValue(0, row);
-		if (input.IsNull() || (args.ColumnCount() > 1 && args.GetValue(1, row).IsNull())) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		PdfFamilyOptions opt =
-		    args.ColumnCount() > 1 ? PdfFamilyOptions(args.GetValue(1, row), "pdf_text") : PdfFamilyOptions();
-		const auto format = opt.Selected("pdf_text", "format", "text");
-		if (opt.HasNull()) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
+	AnswerRows("pdf_text", 1, args, state, result, [&](const vector<Value> &arguments, const PdfFamilyOptions &opt) {
+		const auto &format = opt.selected;
 		const auto options = TextOptions(opt);
-		auto value = StringValue::Get(input);
+		const auto &value = StringValue::Get(arguments[0]);
 		if (format != "json" && format != "markdown") {
 			auto &doc = last.Open(value, options.password);
-			result.SetValue(row, Value(format == "text"   ? DocToText(doc, options)
-			                           : format == "html" ? DocToHtml(doc, options)
-			                                              : DocToXml(doc, options)));
-			continue;
+			return Value(format == "text"   ? DocToText(doc, options)
+			             : format == "html" ? DocToHtml(doc, options)
+			                                : DocToXml(doc, options));
 		}
 		if (!blob)
 			PdfCheckAccess(context, value);
 		FileBytes storage;
 		const auto &bytes = blob ? value : BorrowAllBytes(context, value, storage);
-		if (format == "json") {
-			try {
-				result.SetValue(row, Value(pdf_qpdf::WriteJson(bytes, options.password, 2)));
-			} catch (const std::exception &e) {
-				ThrowPdfError("pdf_text", blob ? "<blob>" : value, e);
-			}
-			continue;
+		const string path = blob ? "<blob>" : value;
+		if (format == "markdown") {
+			return Value(DocToMarkdown(context, bytes, path, options));
 		}
-		result.SetValue(row, Value(DocToMarkdown(context, bytes, blob ? "<blob>" : value, options)));
-	}
+		try {
+			return Value(pdf_qpdf::WriteJson(bytes, options.password, 2));
+		} catch (const std::exception &e) {
+			ThrowPdfError("pdf_text", path, e);
+		}
+	});
 }
 
 // Preserve pdf_to_text(input[, layout]) while sharing the consolidated executor.
@@ -625,153 +625,75 @@ static void PdfLegacyText(DataChunk &args, ExpressionState &state, Vector &resul
 }
 
 static void PdfFamilyRender(DataChunk &args, ExpressionState &state, Vector &result) {
-	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto &context = state.GetContext();
-	bool blob = args.data[0].GetType().id() == LogicalTypeId::BLOB;
-	LastDocument last(context, "pdf_render", blob);
-	for (idx_t row = 0; row < args.size(); row++) {
-		context.BlockingInterruptCheck();
-		auto input = args.GetValue(0, row), page = args.GetValue(1, row);
-		if (input.IsNull() || page.IsNull() || (args.ColumnCount() > 2 && args.GetValue(2, row).IsNull())) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		PdfFamilyOptions opt =
-		    args.ColumnCount() > 2 ? PdfFamilyOptions(args.GetValue(2, row), "pdf_render") : PdfFamilyOptions();
-		const auto format = opt.Selected("pdf_render", "format", "png");
-		if (opt.HasNull()) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		auto &doc = last.Open(StringValue::Get(input), opt.Text("password"));
-		auto output = RenderPage(context, doc, IntegerValue::Get(page), opt.Int("dpi", 150), format);
-		result.SetValue(row, Value::BLOB(const_data_ptr_cast(output.data()), output.size()));
-	}
+	LastDocument last(context, "pdf_render", args.data[0].GetType().id() == LogicalTypeId::BLOB);
+	AnswerRows("pdf_render", 2, args, state, result, [&](const vector<Value> &arguments, const PdfFamilyOptions &opt) {
+		auto &doc = last.Open(StringValue::Get(arguments[0]), opt.Text("password"));
+		auto output = RenderPage(context, doc, IntegerValue::Get(arguments[1]), opt.Int("dpi", 150), opt.selected);
+		return Value::BLOB(const_data_ptr_cast(output.data()), output.size());
+	});
 }
 
 // pdf_page_count(input [, {password: ...}]): how many pages a file or a BLOB has.
 static void PdfFamilyPageCount(DataChunk &args, ExpressionState &state, Vector &result) {
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	auto &context = state.GetContext();
-	LastDocument last(context, "pdf_page_count", args.data[0].GetType().id() == LogicalTypeId::BLOB);
-	for (idx_t row = 0; row < args.size(); row++) {
-		context.BlockingInterruptCheck();
-		auto input = args.GetValue(0, row);
-		if (input.IsNull() || (args.ColumnCount() > 1 && args.GetValue(1, row).IsNull())) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		PdfFamilyOptions opt =
-		    args.ColumnCount() > 1 ? PdfFamilyOptions(args.GetValue(1, row), "pdf_page_count") : PdfFamilyOptions();
-		if (opt.HasNull()) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		result.SetValue(row, Value::INTEGER(last.Open(StringValue::Get(input), opt.Text("password"))->pages()));
-	}
+	LastDocument last(state.GetContext(), "pdf_page_count", args.data[0].GetType().id() == LogicalTypeId::BLOB);
+	AnswerRows("pdf_page_count", 1, args, state, result,
+	           [&](const vector<Value> &arguments, const PdfFamilyOptions &opt) {
+		           return Value::INTEGER(last.Open(StringValue::Get(arguments[0]), opt.Text("password"))->pages());
+	           });
 }
 
 static void PdfFamilyMerge(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &context = state.GetContext();
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	for (idx_t row = 0; row < args.size(); row++) {
-		context.BlockingInterruptCheck();
-		auto input = args.GetValue(0, row), output = args.GetValue(1, row);
-		if (input.IsNull() || output.IsNull() || (args.ColumnCount() > 2 && args.GetValue(2, row).IsNull())) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		PdfFamilyOptions opt =
-		    args.ColumnCount() > 2 ? PdfFamilyOptions(args.GetValue(2, row), "pdf_merge") : PdfFamilyOptions();
-		if (opt.HasNull()) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		const auto out = StringValue::Get(output);
+	AnswerRows("pdf_merge", 2, args, state, result, [&](const vector<Value> &arguments, const PdfFamilyOptions &opt) {
+		const auto &out = StringValue::Get(arguments[1]);
 		PdfCheckAccess(context, out);
 		vector<string> paths;
-		for (auto &path : ListValue::GetChildren(input)) {
+		for (auto &path : ListValue::GetChildren(arguments[0])) {
 			if (path.IsNull()) {
 				throw InvalidInputException("pdf_merge: input list contains a NULL path");
 			}
 			paths.push_back(StringValue::Get(path));
 			PdfCheckAccess(context, paths.back());
 		}
-		result.SetValue(row, Value(PdfMergeImpl(paths, out, opt.Text("password"))));
-	}
+		return Value(PdfMergeImpl(paths, out, opt.Text("password")));
+	});
 }
 
+// The third argument is a range of pages, or the options of a call that keeps all pages.
 static void PdfFamilyPages(DataChunk &args, ExpressionState &state, Vector &result) {
 	PdfCheckPairArgs(state.GetContext(), args);
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	for (idx_t row = 0; row < args.size(); row++) {
-		state.GetContext().BlockingInterruptCheck();
-		auto input = args.GetValue(0, row), output = args.GetValue(1, row), ranges = args.GetValue(2, row);
-		if (input.IsNull() || output.IsNull() || ranges.IsNull() ||
-		    (args.ColumnCount() > 3 && args.GetValue(3, row).IsNull())) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		if (ranges.type().id() == LogicalTypeId::STRUCT) {
-			PdfFamilyOptions opt(ranges, "pdf_pages");
-			if (opt.HasNull()) {
-				FlatVector::SetNull(result, row, true);
-				continue;
-			}
-			if (!opt.Has("rotate"))
-				throw InvalidInputException("pdf_pages: without a range of pages, option 'rotate' is required");
-			result.SetValue(
-			    row, Value(PdfRotateImpl(StringValue::Get(input), StringValue::Get(output), nullptr,
-			                             opt.Int("rotate", 0), opt.Text("rotate_pages", "all"), opt.Text("password"))));
-			continue;
-		}
-		PdfFamilyOptions opt =
-		    args.ColumnCount() > 3 ? PdfFamilyOptions(args.GetValue(3, row), "pdf_pages") : PdfFamilyOptions();
-		if (opt.HasNull()) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		if (opt.Has("rotate_pages") && !opt.Has("rotate"))
-			throw InvalidInputException("pdf_pages: rotate_pages requires rotate");
-		string in = StringValue::Get(input), out = StringValue::Get(output), range = StringValue::Get(ranges);
-		if (!opt.Has("rotate")) {
-			result.SetValue(row, Value(PdfPagesImpl(in, out, range, opt.Text("password"))));
-			continue;
-		}
-		result.SetValue(row, Value(PdfRotateImpl(in, out, &range, opt.Int("rotate", 0), opt.Text("rotate_pages", "all"),
-		                                         opt.Text("password"))));
-	}
+	const bool all_pages = args.data[2].GetType().id() == LogicalTypeId::STRUCT;
+	AnswerRows("pdf_pages", all_pages ? 2 : 3, args, state, result,
+	           [&](const vector<Value> &arguments, const PdfFamilyOptions &opt) {
+		           auto &in = StringValue::Get(arguments[0]), &out = StringValue::Get(arguments[1]);
+		           const string *ranges = all_pages ? nullptr : &StringValue::Get(arguments[2]);
+		           if (opt.Has("rotate")) {
+			           return Value(PdfRotateImpl(in, out, ranges, opt.Int("rotate", 0),
+			                                      opt.Text("rotate_pages", "all"), opt.Text("password")));
+		           }
+		           if (!ranges)
+			           throw InvalidInputException("pdf_pages: without a range of pages, option 'rotate' is required");
+		           if (opt.Has("rotate_pages"))
+			           throw InvalidInputException("pdf_pages: rotate_pages requires rotate");
+		           return Value(PdfPagesImpl(in, out, *ranges, opt.Text("password")));
+	           });
 }
 
 static void PdfFamilyStamp(DataChunk &args, ExpressionState &state, Vector &result) {
 	PdfCheckPairArgs(state.GetContext(), args);
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	for (idx_t row = 0; row < args.size(); row++) {
-		state.GetContext().BlockingInterruptCheck();
-		auto input = args.GetValue(0, row), output = args.GetValue(1, row), options = args.GetValue(2, row);
-		if (input.IsNull() || output.IsNull() || options.IsNull()) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		PdfFamilyOptions opt(options, "pdf_stamp");
-		const auto mode = opt.Selected("pdf_stamp", "mode");
-		if (opt.HasNull()) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		string in = StringValue::Get(input), out = StringValue::Get(output);
-		if (mode == "watermark") {
+	AnswerRows("pdf_stamp", 2, args, state, result, [&](const vector<Value> &arguments, const PdfFamilyOptions &opt) {
+		auto &in = StringValue::Get(arguments[0]), &out = StringValue::Get(arguments[1]);
+		if (opt.selected == "watermark") {
 			if (!opt.Has("text"))
 				throw InvalidInputException("pdf_stamp: watermark requires text");
-			result.SetValue(row, Value(PdfWatermarkImpl(in, out, opt.Text("text"), opt.Double("opacity", 0.30),
-			                                            opt.Text("password"))));
-		} else {
-			if (!opt.Has("prefix") || !opt.Has("start"))
-				throw InvalidInputException("pdf_stamp: bates requires prefix and start");
-			result.SetValue(
-			    row, Value(PdfBatesImpl(in, out, opt.Text("prefix"), opt.BigInt("start", 0), opt.Text("password"))));
+			return Value(
+			    PdfWatermarkImpl(in, out, opt.Text("text"), opt.Double("opacity", 0.30), opt.Text("password")));
 		}
-	}
+		if (!opt.Has("prefix") || !opt.Has("start"))
+			throw InvalidInputException("pdf_stamp: bates requires prefix and start");
+		return Value(PdfBatesImpl(in, out, opt.Text("prefix"), opt.BigInt("start", 0), opt.Text("password")));
+	});
 }
 
 // The file as it was after one of its revisions: later ones are only appended, so it is the start of the file.
@@ -793,45 +715,29 @@ static void WriteRevision(ClientContext &context, const string &input, const str
 
 static void PdfFamilyRewrite(DataChunk &args, ExpressionState &state, Vector &result) {
 	PdfCheckPairArgs(state.GetContext(), args);
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	for (idx_t row = 0; row < args.size(); row++) {
-		state.GetContext().BlockingInterruptCheck();
-		auto input = args.GetValue(0, row), output = args.GetValue(1, row), options = args.GetValue(2, row);
-		if (input.IsNull() || output.IsNull() || options.IsNull()) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		PdfFamilyOptions opt(options, "pdf_rewrite");
-		const auto mode = opt.Selected("pdf_rewrite", "mode");
-		if (opt.HasNull()) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		string in = StringValue::Get(input), out = StringValue::Get(output);
-		if (mode == "compress") {
-			result.SetValue(row, Value(PdfCompressImpl(in, out, opt.Text("password"))));
-		} else if (mode == "encrypt") {
-			if (!opt.Has("password"))
-				throw InvalidInputException("pdf_rewrite: encrypt requires password");
-			result.SetValue(row, Value(PdfEncryptImpl(in, out, opt.Text("password"), opt.Text("owner_password"))));
-		} else if (mode == "decrypt") {
-			if (!opt.Has("password"))
-				throw InvalidInputException("pdf_rewrite: decrypt requires password");
-			result.SetValue(row, Value(PdfDecryptImpl(in, out, opt.Text("password"))));
-		} else if (mode == "revision") {
-			if (!opt.Has("revision"))
-				throw InvalidInputException("pdf_rewrite: mode 'revision' requires revision, the revision_index of "
-				                            "pdf_objects kind revisions");
-			const auto revision = opt.Int("revision", 0);
-			result.SetValue(row, Value(PdfStagedOperation("pdf_rewrite", in, out, [&](const string &path) {
-				                WriteRevision(state.GetContext(), in, path, revision);
-			                })));
-		} else {
-			result.SetValue(row, Value(PdfStagedOperation("pdf_rewrite", in, out, [&](const string &path) {
-				                pdf_qpdf::Repair(in, path, opt.Text("password"));
-			                })));
-		}
-	}
+	AnswerRows("pdf_rewrite", 2, args, state, result, [&](const vector<Value> &arguments, const PdfFamilyOptions &opt) {
+		auto &in = StringValue::Get(arguments[0]), &out = StringValue::Get(arguments[1]);
+		const auto &mode = opt.selected;
+		const auto password = opt.Text("password");
+		if ((mode == "encrypt" || mode == "decrypt") && !opt.Has("password"))
+			throw InvalidInputException("pdf_rewrite: %s requires password", mode);
+		if (mode == "compress")
+			return Value(PdfCompressImpl(in, out, password));
+		if (mode == "encrypt")
+			return Value(PdfEncryptImpl(in, out, password, opt.Text("owner_password")));
+		if (mode == "decrypt")
+			return Value(PdfDecryptImpl(in, out, password));
+		if (mode == "repair")
+			return Value(PdfStagedOperation("pdf_rewrite", in, out,
+			                                [&](const string &path) { pdf_qpdf::Repair(in, path, password); }));
+		if (!opt.Has("revision"))
+			throw InvalidInputException("pdf_rewrite: mode 'revision' requires revision, the revision_index of "
+			                            "pdf_objects kind revisions");
+		const auto revision = opt.Int("revision", 0);
+		return Value(PdfStagedOperation("pdf_rewrite", in, out, [&](const string &path) {
+			WriteRevision(state.GetContext(), in, path, revision);
+		}));
+	});
 }
 
 // Field names and values as text; NULL is empty, which clears the field.
@@ -857,141 +763,79 @@ static std::vector<pdf_qpdf::FormValue> PdfFormValues(const Value &fields) {
 
 static void PdfFamilyFillForm(DataChunk &args, ExpressionState &state, Vector &result) {
 	PdfCheckPairArgs(state.GetContext(), args);
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	for (idx_t row = 0; row < args.size(); row++) {
-		state.GetContext().BlockingInterruptCheck();
-		auto input = args.GetValue(0, row), output = args.GetValue(1, row), fields = args.GetValue(2, row);
-		if (input.IsNull() || output.IsNull() || fields.IsNull() ||
-		    (args.ColumnCount() > 3 && args.GetValue(3, row).IsNull())) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		PdfFamilyOptions opt =
-		    args.ColumnCount() > 3 ? PdfFamilyOptions(args.GetValue(3, row), "pdf_fill_form") : PdfFamilyOptions();
-		if (opt.HasNull()) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		string in = StringValue::Get(input), out = StringValue::Get(output);
-		auto flatten = opt.Has("flatten") && BooleanValue::Get(opt.values.at("flatten"));
-		result.SetValue(row, Value(PdfStagedOperation("pdf_fill_form", in, out, [&](const string &path) {
-			                pdf_qpdf::FillForm(in, path, PdfFormValues(fields), flatten, opt.Text("password"));
-		                })));
-	}
+	AnswerRows("pdf_fill_form", 3, args, state, result,
+	           [&](const vector<Value> &arguments, const PdfFamilyOptions &opt) {
+		           auto &in = StringValue::Get(arguments[0]), &out = StringValue::Get(arguments[1]);
+		           return Value(PdfStagedOperation("pdf_fill_form", in, out, [&](const string &path) {
+			           pdf_qpdf::FillForm(in, path, PdfFormValues(arguments[2]), opt.Bool("flatten", false),
+			                              opt.Text("password"));
+		           }));
+	           });
+}
+
+// An overload with an options STRUCT after the other arguments.
+static ScalarFunction WithOptions(vector<LogicalType> arguments, const LogicalType &type, scalar_function_t function) {
+	arguments.push_back(LogicalType::ANY);
+	ScalarFunction with_options(std::move(arguments), type, std::move(function));
+	with_options.SetResolveTypesCallback(PdfFamilyResolveOptions);
+	return with_options;
+}
+
+static void AddWithAndWithoutOptions(ScalarFunctionSet &functions, const vector<LogicalType> &arguments,
+                                     const LogicalType &type, scalar_function_t function) {
+	functions.AddFunction(ScalarFunction(arguments, type, function));
+	functions.AddFunction(WithOptions(arguments, type, function));
 }
 
 void RegisterScalarFamilies(PdfRegistry &registry) {
-	ScalarFunctionSet image_ocr("ocr_image");
-	image_ocr.AddFunction(ScalarFunction({LogicalType::BLOB}, LogicalType::VARCHAR, PdfFamilyOcrImage));
-	ScalarFunction image_ocr_options({LogicalType::BLOB, LogicalType::ANY}, LogicalType::VARCHAR, PdfFamilyOcrImage);
-	image_ocr_options.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	image_ocr.AddFunction(std::move(image_ocr_options));
-	registry.RegisterFunction(std::move(image_ocr));
-	ScalarFunctionSet image_barcodes("image_barcodes");
-	image_barcodes.AddFunction(
-	    ScalarFunction({LogicalType::BLOB}, LogicalType::LIST(ImageBarcodeType()), PdfFamilyImageBarcodes));
-	ScalarFunction image_barcodes_options({LogicalType::BLOB, LogicalType::ANY}, LogicalType::LIST(ImageBarcodeType()),
-	                                      PdfFamilyImageBarcodes);
-	image_barcodes_options.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	image_barcodes.AddFunction(std::move(image_barcodes_options));
-	registry.RegisterFunction(std::move(image_barcodes));
+	const LogicalType varchar = LogicalType::VARCHAR, blob = LogicalType::BLOB, any = LogicalType::ANY;
 	auto register_picture_reader = [&](const char *name, const LogicalType &type, scalar_function_t function) {
 		ScalarFunctionSet functions(name);
-		functions.AddFunction(ScalarFunction({LogicalType::BLOB}, type, function));
-		ScalarFunction with_options({LogicalType::BLOB, LogicalType::ANY}, type, function);
-		with_options.SetResolveTypesCallback(PdfFamilyResolveOptions);
-		functions.AddFunction(std::move(with_options));
+		AddWithAndWithoutOptions(functions, {blob}, type, function);
 		registry.RegisterFunction(std::move(functions));
 	};
+	register_picture_reader("ocr_image", varchar, PdfFamilyOcrImage);
+	register_picture_reader("image_barcodes", LogicalType::LIST(ImageBarcodeType()), PdfFamilyImageBarcodes);
 	register_picture_reader("image_objects", LogicalType::LIST(ImageObjectType()), PdfFamilyImageObjects);
 	register_picture_reader("image_document", ImageDocumentType(), PdfFamilyImageDocument);
+	registry.RegisterFunction(ScalarFunction("image_quality", {blob}, ImageQualityType(), PdfFamilyImageQuality));
 	registry.RegisterFunction(
-	    ScalarFunction("image_quality", {LogicalType::BLOB}, ImageQualityType(), PdfFamilyImageQuality));
-	registry.RegisterFunction(ScalarFunction("image_embedding", {LogicalType::BLOB},
-	                                         LogicalType::LIST(LogicalType::FLOAT), PdfFamilyImageEmbedding));
-	registry.RegisterFunction(
-	    ScalarFunction("image_straighten", {LogicalType::BLOB}, LogicalType::BLOB, PdfFamilyImageStraighten));
-	ScalarFunctionSet text_set("pdf_text"), render_set("pdf_render"), count_set("pdf_page_count");
-	for (auto input : {LogicalType::VARCHAR, LogicalType::BLOB}) {
-		count_set.AddFunction(ScalarFunction({input}, LogicalType::INTEGER, PdfFamilyPageCount));
-		count_set.AddFunction(ScalarFunction({input, LogicalType::ANY}, LogicalType::INTEGER, PdfFamilyPageCount));
-		text_set.AddFunction(ScalarFunction({input}, LogicalType::VARCHAR, PdfFamilyText));
-		text_set.AddFunction(ScalarFunction({input, LogicalType::ANY}, LogicalType::VARCHAR, PdfFamilyText));
-		render_set.AddFunction(ScalarFunction({input, LogicalType::INTEGER}, LogicalType::BLOB, PdfFamilyRender));
-		render_set.AddFunction(
-		    ScalarFunction({input, LogicalType::INTEGER, LogicalType::ANY}, LogicalType::BLOB, PdfFamilyRender));
+	    ScalarFunction("image_embedding", {blob}, LogicalType::LIST(LogicalType::FLOAT), PdfFamilyImageEmbedding));
+	registry.RegisterFunction(ScalarFunction("image_straighten", {blob}, blob, PdfFamilyImageStraighten));
+
+	ScalarFunctionSet text("pdf_text"), render("pdf_render"), count("pdf_page_count"), legacy_text("pdf_to_text");
+	for (auto &input : {varchar, blob}) {
+		AddWithAndWithoutOptions(count, {input}, LogicalType::INTEGER, PdfFamilyPageCount);
+		AddWithAndWithoutOptions(text, {input}, varchar, PdfFamilyText);
+		AddWithAndWithoutOptions(render, {input, LogicalType::INTEGER}, blob, PdfFamilyRender);
+		legacy_text.AddFunction(ScalarFunction({input}, varchar, PdfLegacyText));
+		legacy_text.AddFunction(ScalarFunction({input, varchar}, varchar, PdfLegacyText));
 	}
-	count_set.ApplyToFunctions([](ScalarFunction &f) {
-		f.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
-		if (f.GetSignature().GetParameterCount() == 2)
-			f.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	});
-	registry.RegisterFunction(std::move(count_set));
-	text_set.ApplyToFunctions([](ScalarFunction &f) {
-		f.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
-		if (f.GetSignature().GetParameterCount() == 2)
-			f.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	});
-	render_set.ApplyToFunctions([](ScalarFunction &f) {
-		f.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
-		if (f.GetSignature().GetParameterCount() == 3)
-			f.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	});
-	registry.RegisterFunction(std::move(text_set));
-	ScalarFunctionSet legacy_text("pdf_to_text");
-	for (auto input : {LogicalType::VARCHAR, LogicalType::BLOB}) {
-		legacy_text.AddFunction(ScalarFunction({input}, LogicalType::VARCHAR, PdfLegacyText));
-		legacy_text.AddFunction(ScalarFunction({input, LogicalType::VARCHAR}, LogicalType::VARCHAR, PdfLegacyText));
+	for (auto *reader : {&count, &text, &legacy_text, &render}) {
+		reader->ApplyToFunctions([](ScalarFunction &f) { f.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY); });
+		registry.RegisterFunction(std::move(*reader));
 	}
-	legacy_text.ApplyToFunctions([](ScalarFunction &f) { f.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY); });
-	registry.RegisterFunction(std::move(legacy_text));
-	registry.RegisterFunction(std::move(render_set));
-	ScalarFunctionSet merge("pdf_merge");
-	const auto paths = LogicalType::LIST(LogicalType::VARCHAR);
-	merge.AddFunction(ScalarFunction({paths, LogicalType::VARCHAR}, LogicalType::VARCHAR, PdfFamilyMerge));
-	ScalarFunction merge_options({paths, LogicalType::VARCHAR, LogicalType::ANY}, LogicalType::VARCHAR, PdfFamilyMerge);
-	merge_options.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	merge.AddFunction(std::move(merge_options));
-	registry.RegisterVolatile(std::move(merge));
-	ScalarFunctionSet pages("pdf_pages");
-	pages.AddFunction(ScalarFunction({LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR},
-	                                 LogicalType::VARCHAR, PdfFamilyPages));
-	ScalarFunction rotate({LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::ANY}, LogicalType::VARCHAR,
-	                      PdfFamilyPages);
-	rotate.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	pages.AddFunction(std::move(rotate));
-	pages.AddFunction(
-	    ScalarFunction({LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::ANY},
-	                   LogicalType::VARCHAR, PdfFamilyPages));
-	pages.ApplyToFunctions([](ScalarFunction &f) {
-		f.SetVolatile();
-		if (f.GetSignature().GetParameterCount() == 4)
-			f.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	});
-	registry.RegisterFunction(std::move(pages));
-	ScalarFunction stamp("pdf_stamp", {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::ANY},
-	                     LogicalType::VARCHAR, PdfFamilyStamp);
-	stamp.SetVolatile();
-	stamp.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	registry.RegisterFunction(std::move(stamp));
-	ScalarFunctionSet fill_form("pdf_fill_form");
-	ScalarFunction fill({LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::ANY}, LogicalType::VARCHAR,
-	                    PdfFamilyFillForm);
+
+	ScalarFunctionSet merge("pdf_merge"), pages("pdf_pages"), stamp("pdf_stamp"), fill_form("pdf_fill_form"),
+	    rewrite("pdf_rewrite");
+	AddWithAndWithoutOptions(merge, {LogicalType::LIST(varchar), varchar}, varchar, PdfFamilyMerge);
+	pages.AddFunction(ScalarFunction({varchar, varchar, varchar}, varchar, PdfFamilyPages));
+	pages.AddFunction(WithOptions({varchar, varchar}, varchar, PdfFamilyPages));
+	pages.AddFunction(WithOptions({varchar, varchar, varchar}, varchar, PdfFamilyPages));
+	stamp.AddFunction(WithOptions({varchar, varchar}, varchar, PdfFamilyStamp));
+	ScalarFunction fill({varchar, varchar, any}, varchar, PdfFamilyFillForm);
 	fill.SetResolveTypesCallback(PdfFillFormResolveFields);
 	fill_form.AddFunction(std::move(fill));
-	ScalarFunction fill_options({LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::ANY, LogicalType::ANY},
-	                            LogicalType::VARCHAR, PdfFamilyFillForm);
+	ScalarFunction fill_options({varchar, varchar, any, any}, varchar, PdfFamilyFillForm);
 	fill_options.SetResolveTypesCallback([](ResolveScalarFunctionTypesInput &input) {
 		PdfFillFormResolveFields(input);
 		PdfFamilyResolveOptions(input);
 	});
 	fill_form.AddFunction(std::move(fill_options));
-	registry.RegisterVolatile(std::move(fill_form));
-	ScalarFunction rewrite("pdf_rewrite", {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::ANY},
-	                       LogicalType::VARCHAR, PdfFamilyRewrite);
-	rewrite.SetVolatile();
-	rewrite.SetResolveTypesCallback(PdfFamilyResolveOptions);
-	registry.RegisterFunction(std::move(rewrite));
+	rewrite.AddFunction(WithOptions({varchar, varchar}, varchar, PdfFamilyRewrite));
+	for (auto *writer : {&merge, &pages, &stamp, &fill_form, &rewrite}) {
+		registry.RegisterVolatile(std::move(*writer));
+	}
 }
 
 } // namespace pdf

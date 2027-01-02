@@ -42,21 +42,11 @@ struct LayoutWord {
 	string text;
 };
 
-// Where a word sits along the direction its line is read, so that sorting a line's
-// words by this key reads them in order. Upright text runs left to right; a quarter
-// turn runs top to bottom (1) or bottom to top (3), and upside-down text right to left.
-// Sorting a turned line by x0 instead, which every caller used to do, gives an
-// arbitrary order: all its words share one x.
-double LayoutReadingKey(int rotation, double x0, double y0, double x1, double y1);
-
-double LayoutReadingKey(const LayoutWord &w);
-
 // Whether a space belongs between two neighbouring words of a line.
 bool LayoutSpaceBetween(const LayoutWord &word, const LayoutWord &next);
 
-// A word joins a line when it overlaps that line vertically by at least this
-// fraction of the shorter of the two heights.
-static constexpr double LAYOUT_LINE_OVERLAP_MIN_RATIO = 0.5;
+// The line of each word when the page is read straight across, whatever columns it has.
+std::vector<int32_t> LayoutLinesAcross(const std::vector<LayoutWord> &words);
 
 // Poppler reports a ligature run, or a superscript such as "26" + "th", as separate
 // boxes and the extension would join them with a space. Merge them back into one word.

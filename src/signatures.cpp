@@ -249,9 +249,6 @@ static unique_ptr<FunctionData> PdfSignBind(ClientContext &context, TableFunctio
 	result->key_path = StringValue::Get(input.inputs[3]);
 	for (auto &kv : input.named_parameters) {
 		auto key = StringUtil::Lower(kv.first.GetIdentifierName());
-		if (kv.second.IsNull()) {
-			continue;
-		}
 		if (key == "key_password") {
 			result->key_password = StringValue::Get(kv.second);
 		} else if (key == "reason") {

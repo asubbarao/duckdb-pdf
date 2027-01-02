@@ -8,6 +8,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -51,6 +52,10 @@ auto DocumentStream(const std::string &bytes) {
 	} else {
 		return static_cast<BaseStream *>(stream.release());
 	}
+}
+
+inline std::optional<GooString> OptionalPassword(const std::string &password) {
+	return password.empty() ? std::optional<GooString>() : std::optional<GooString>(GooString(password));
 }
 
 } // namespace pdf_page

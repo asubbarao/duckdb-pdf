@@ -30,13 +30,6 @@ void KeepOnly(QPDFObjectHandle dict, const std::set<std::string> &keys) {
 
 namespace {
 
-std::vector<QPDFObjectHandle> Items(QPDFObjectHandle value) {
-	if (value.isArray()) {
-		return value.getArrayAsVector();
-	}
-	return value.isNull() ? std::vector<QPDFObjectHandle>() : std::vector<QPDFObjectHandle> {value};
-}
-
 bool IsOneOf(QPDFObjectHandle name, const std::set<std::string> &names) {
 	return name.isName() && names.count(name.getName()) != 0;
 }

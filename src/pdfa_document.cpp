@@ -58,8 +58,7 @@ static void CheckForm(Checker &checker, QPDFObjectHandle form) {
 	if (!form.isDictionary()) {
 		return;
 	}
-	auto need = form.getKey("/NeedAppearances");
-	if (need.isBool() && need.getBoolValue()) {
+	if (IsTrue(form.getKey("/NeedAppearances"))) {
 		checker.Broken(NEED_APPEARANCES, "NeedAppearances true", form);
 	}
 	if (form.hasKey("/XFA")) {
@@ -250,8 +249,7 @@ void CheckDocument(Checker &checker) {
 	if (catalog.hasKey("/AA")) {
 		checker.Broken(NO_EXTRA_ACTIONS_CATALOG, "has AA", catalog);
 	}
-	auto rendering = catalog.getKey("/NeedsRendering");
-	if (rendering.isBool() && rendering.getBoolValue()) {
+	if (IsTrue(catalog.getKey("/NeedsRendering"))) {
 		checker.Broken(NO_NEEDS_RENDERING, "NeedsRendering true", catalog);
 	}
 	CheckForm(checker, catalog.getKey("/AcroForm"));

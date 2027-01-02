@@ -21,4 +21,13 @@ void Check() {
 	}
 }
 
+bool IsCancelled() {
+	try {
+		Check();
+		return false;
+	} catch (...) {
+		return true;
+	}
+}
+
 } // namespace pdf_interrupt
