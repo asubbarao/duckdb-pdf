@@ -3611,6 +3611,7 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 			tesseract.vars.clear();
 		}
 		first.one_pass = true;
+		first.best_effort = true; // the page has been read: a part that fails must not take it away
 		Options vision = first;
 		if (opt.any_language) {
 			vision.language = "auto";
