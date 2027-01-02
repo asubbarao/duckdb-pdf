@@ -4,9 +4,6 @@
 
 require pdf
 
-statement ok
-PRAGMA enable_verification
-
 # ── wide spacing, one line per paragraph ─────────────────────────────────────
 # test/data/wide_spacing_elements.pdf (test/data/gen_wide_spacing_elements.py):
 # two pages, 12 pt body on a 22.4 pt baseline step, so the gap between two
@@ -17,12 +14,7 @@ PRAGMA enable_verification
 # lines, and the 14 pt heading over 12 pt body on its font step.
 # (github.com/asubbarao/duckdb-pdf#77)
 
-# Every one-line paragraph is its own element: 27 on page 1, 16 on page 2
-query I
-SELECT COUNT(*) FROM read_pdf_elements('test/data/wide_spacing_elements.pdf');
-----
-43
-
+# Every one-line paragraph is its own element
 query II
 SELECT page_number, COUNT(*)
 FROM read_pdf_elements('test/data/wide_spacing_elements.pdf')

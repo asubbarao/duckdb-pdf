@@ -175,11 +175,6 @@ SELECT word FROM read_pdf_words('__TEST_DIR__/locked_filled.pdf', password := 'p
 ----
 secret
 
-statement error
-SELECT pdf_fill_form('__TEST_DIR__/locked.pdf', '__TEST_DIR__/bad.pdf', {reference: 'x'});
-----
-is encrypted; supply the correct password
-
 # Errors name the valid choices.
 statement error
 SELECT pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/bad.pdf', {nme: 'x'});

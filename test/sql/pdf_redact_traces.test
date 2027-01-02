@@ -97,6 +97,11 @@ SELECT count(*) FROM pdf_objects('{TEST_DIR}/traces_image.pdf', kind := 'annotat
 ----
 0
 
+query II
+SELECT field_name, value FROM pdf_objects('{TEST_DIR}/traces_image.pdf', kind := 'form_fields');
+----
+person.city	KEEPCITY
+
 # Its picture is upright, though all pages take their rotation from the same place.
 query II
 SELECT page, rotation FROM pdf_objects('{TEST_DIR}/traces_image.pdf', kind := 'pages');
@@ -106,13 +111,15 @@ SELECT page, rotation FROM pdf_objects('{TEST_DIR}/traces_image.pdf', kind := 'p
 
 # What a signature shows stays as a stamp, since the new file is not the one that was signed.
 statement ok
-FROM pdf_sign('test/data/redact_traces.pdf', '{TEST_DIR}/traces_signed.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
+FROM pdf_sign('test/data/form.pdf', '{TEST_DIR}/traces_signed.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem',
+              field_name := 'signature', signer_name := 'Ada Stamp');
 
 statement ok
 FROM pdf_redact('{TEST_DIR}/traces_signed.pdf', '{TEST_DIR}/traces_signed_out.pdf',
-                [{page: 1, x: 70, y: 697, w: 47, h: 16}], method := 'text');
+                [{page: 2, x: 10, y: 10, w: 10, h: 10}], method := 'text');
 
-query I
-SELECT count(*) FROM pdf_objects('{TEST_DIR}/traces_signed_out.pdf', kind := 'signatures');
+query II
+SELECT contains(pdf_text('{TEST_DIR}/traces_signed_out.pdf'), 'Signed by Ada Stamp'),
+       (SELECT count(*) FROM pdf_objects('{TEST_DIR}/traces_signed_out.pdf', kind := 'signatures'));
 ----
-0
+true	0

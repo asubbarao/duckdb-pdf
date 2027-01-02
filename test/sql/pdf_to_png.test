@@ -1,101 +1,52 @@
 # name: test/sql/pdf_to_png.test
-# description: pdf_to_png raster render of page to PNG BLOB (reuses pdf_to_svg render path)
+# description: pdf_render draws pages as PNG of the asked resolution
 # group: [sql]
 
 require pdf
 
-statement ok
-PRAGMA enable_verification
-
-# ── basic render + size + magic ─────────────────────────────────────────────
-
-query I
-SELECT octet_length(pdf_render('test/data/hello.pdf', 1)) > 100;
+# An A4 page, 595.28 by 841.89 points.
+query IIII
+SELECT dpi, hex(png[1:8]), image_quality(png).width, image_quality(png).height
+FROM (SELECT unnest([50, 72, 300]) AS dpi), LATERAL (SELECT pdf_render('test/data/hello.pdf', 1, {dpi: dpi}) AS png)
+ORDER BY dpi;
 ----
-true
+50	89504E470D0A1A0A	413	585
+72	89504E470D0A1A0A	595	842
+300	89504E470D0A1A0A	2480	3508
 
-# PNG magic via slice (no case-insens substr op anywhere in this file)
-query I
-SELECT pdf_render('test/data/hello.pdf', 1)[1:4] = '\x89PNG'::BLOB;
+# The page that was asked for, from a path and from a BLOB.
+query II
+SELECT page, ocr_image(pdf_render(content, page)) LIKE '%' || heading || '%'
+       AND ocr_image(pdf_render('test/data/two_pages.pdf', page)) LIKE '%' || heading || '%'
+FROM read_blob('test/data/two_pages.pdf'), (VALUES (1, 'Alpha'), (2, 'Beta')) AS pages(page, heading) ORDER BY page;
 ----
-true
+1	true
+2	true
 
-# ── dpi scaling changes size (higher dpi = more bytes) ──────────────────────
-
-query I
-SELECT octet_length(pdf_render('test/data/hello.pdf', 1, {dpi: 300})) > octet_length(pdf_render('test/data/hello.pdf', 1, {dpi: 50}));
+# As a table function it gives every page, and its size.
+query IIIIIII
+SELECT page, page_count, dpi, width, height, image_quality(png).width, image_quality(png).height
+FROM pdf_render('test/data/two_pages.pdf', dpi := 72) ORDER BY page;
 ----
-true
-
-# ── dpi validation (1..2400) ────────────────────────────────────────────────
+1	2	72	595	842	595	842
+2	2	72	595	842	595	842
 
 statement error
 SELECT pdf_render('test/data/hello.pdf', 1, {dpi: 0});
 ----
-dpi must be between
-
-statement error
-SELECT pdf_render('test/data/hello.pdf', 1, {dpi: 2401});
-----
-dpi must be between
-
-# ── page validation (1-based, in range) ─────────────────────────────────────
+pdf_render: dpi must be between 1 and 2400 (got 0)
 
 statement error
 SELECT pdf_render('test/data/hello.pdf', 0);
 ----
-out of range
+pdf_render: page 0 is out of range (document has 1 page)
 
 statement error
-SELECT pdf_render('test/data/hello.pdf', 99);
+SELECT pdf_render('test/data/two_pages.pdf', 3);
 ----
-out of range
+pdf_render: page 3 is out of range (document has 2 pages)
 
-# ── BLOB overload ───────────────────────────────────────────────────────────
-
-query I
-SELECT octet_length(pdf_render((SELECT content FROM read_blob('test/data/hello.pdf')), 1)) > 100;
+query II
+SELECT pdf_render(NULL, 1) IS NULL, pdf_render('test/data/hello.pdf', NULL) IS NULL;
 ----
-true
-
-# ── garbage input (not a PDF) ───────────────────────────────────────────────
-
-statement error
-SELECT pdf_render('test/data/text_as_pdf.pdf', 1);
-----
-could not open
-
-# ── NULL propagation ────────────────────────────────────────────────────────
-
-query I
-SELECT pdf_render(NULL, 1) IS NULL;
-----
-true
-
-query I
-SELECT pdf_render('test/data/hello.pdf', NULL) IS NULL;
-----
-true
-
-# ── distinct inputs in one query (proves TempFileGuard/UUID avoids collisions) ─
-
-# Verification re-runs the query unoptimized and compares byte-for-byte, but
-# poppler's rasterizer is not bit-stable across repeated renders on Windows
-# (font-cache/antialiasing state drifts between runs), so identical calls can
-# yield PNGs that differ in a few pixels. The assertion below only checks the
-# PNG magic, which is stable — exempt just this block from verification.
-statement ok
-PRAGMA disable_verification
-
-query I
-SELECT bool_and(p[1:4] = '\x89PNG'::BLOB)
-FROM (
-  SELECT pdf_render('test/data/hello.pdf', 1) AS p
-  UNION ALL
-  SELECT pdf_render('test/data/two_pages.pdf', 2) AS p
-);
-----
-true
-
-statement ok
-PRAGMA enable_verification
+true	true

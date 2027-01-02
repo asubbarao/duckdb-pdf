@@ -1,441 +1,131 @@
 # name: test/sql/read_pdf_elements.test
-# description: read_pdf_elements layout-element grain (heading/paragraph/list_item/other)
+# description: the element grain: headings, paragraphs, list items and the rest
 # group: [sql]
 
 require pdf
 
-statement ok
-PRAGMA enable_verification
-
-# ── deterministic fixture built with the extension's own writer ──────────────
-# Single-line blocks separated by blank lines: every text line is its own
-# element regardless of the gap-merge threshold, so per-type counts are exact.
-# Layout: 3 multi-word paragraphs, 2 list items ('- ' bullet + 'N.' marker),
-# 1 isolated fragment ('42' -> other). Single font size => no headings.
+# ── One font: blocks parted by blank lines ───────────────────────────────────
 
 statement ok
-COPY (
-  SELECT line FROM (VALUES
-    ('The quick brown fox jumps over the lazy dog'),
-    (''),
-    ('Pack my box with five dozen liquor jugs today'),
-    (''),
-    ('A third short paragraph sentence with several words here'),
-    (''),
-    ('- alpha beta gamma'),
-    (''),
-    ('1. numbered item text'),
-    (''),
-    ('42')
-  ) t(line)
-) TO '__TEST_DIR__/elements_fixture.pdf' (FORMAT pdf);
+COPY (SELECT unnest([
+    'The quick brown fox jumps over the lazy dog', '',
+    'Pack my box with five dozen liquor jugs today', '',
+    '- alpha beta gamma', '',
+    '1. numbered item text', '',
+    '42'])
+) TO '{TEST_DIR}/one_font.pdf' (FORMAT pdf);
 
-# Exact element counts per type
-query II
-SELECT element_type, COUNT(*)
-FROM read_pdf('__TEST_DIR__/elements_fixture.pdf', grain := 'element')
-GROUP BY element_type
-ORDER BY element_type;
+query IIIII
+SELECT page_number, element_idx, element_type, font_size, text
+FROM read_pdf('{TEST_DIR}/one_font.pdf', grain := 'element');
 ----
-list_item	2
-other	1
-paragraph	3
+1	1	paragraph	10.0	The quick brown fox jumps over the lazy dog
+1	2	paragraph	10.0	Pack my box with five dozen liquor jugs today
+1	3	list_item	10.0	- alpha beta gamma
+1	4	list_item	10.0	1. numbered item text
+1	5	other	10.0	42
 
-# No headings in a single-font document
-query I
-SELECT COUNT(*) FROM read_pdf('__TEST_DIR__/elements_fixture.pdf', grain := 'element')
-WHERE element_type = 'heading';
+# ── Headings ─────────────────────────────────────────────────────────────────
+
+# By the size of their type (test/data/gen_markdown_fixture.c). Of two fonts in a block the
+# one with more characters is named.
+query IIII
+SELECT element_type, font_name, font_size, text
+FROM read_pdf('test/data/markdown_fixture.pdf', grain := 'element') WHERE element_idx <= 7;
 ----
-0
+heading	Helvetica-Bold	24.0	Markdown Fixture Title
+heading	Helvetica-Bold	14.0	Introduction Section
+paragraph	Helvetica	10.0	This document tests layout-aware markdown extraction.
+paragraph	Helvetica	10.0	The word important is bold here.
+list_item	Helvetica	10.0	- item one
+list_item	Helvetica	10.0	- item two
+list_item	Helvetica	10.0	- item three
 
-# Reading order: element_idx is 1-based, dense, and follows top-down y order
-query I
-SELECT COUNT(*) = MAX(element_idx) AND MIN(element_idx) = 1
-FROM read_pdf('__TEST_DIR__/elements_fixture.pdf', grain := 'element');
+# The box of a block holds those of its words, as pdftotext -bbox gives them.
+query IIII
+SELECT round(bbox_x0, 1), round(bbox_y0, 1), round(bbox_x1, 1), round(bbox_y1, 1)
+FROM read_pdf('test/data/markdown_fixture.pdf', grain := 'element') WHERE element_idx = 4;
 ----
-true
+72.0	138.8	246.5	148.1
 
-query I
-SELECT COUNT(*) = 0 FROM (
-  SELECT element_idx, bbox_y0,
-         LAG(bbox_y0) OVER (PARTITION BY file, page_number ORDER BY element_idx) AS prev_y0
-  FROM read_pdf('__TEST_DIR__/elements_fixture.pdf', grain := 'element')
-) WHERE prev_y0 IS NOT NULL AND bbox_y0 < prev_y0;
-----
-true
-
-# First element in reading order is the topmost paragraph
-query I
-SELECT contains(lower(text), 'quick brown fox')
-FROM read_pdf('__TEST_DIR__/elements_fixture.pdf', grain := 'element')
-WHERE element_idx = 1 AND page_number = 1;
-----
-true
-
-# The bullet and numbered lines are the list items
-query I
-SELECT COUNT(*) = 2
-FROM read_pdf('__TEST_DIR__/elements_fixture.pdf', grain := 'element')
-WHERE element_type = 'list_item'
-  AND (starts_with(text, '- alpha') OR starts_with(text, '1. numbered'));
-----
-true
-
-# The isolated fragment is 'other'
-query I
-SELECT element_type FROM read_pdf('__TEST_DIR__/elements_fixture.pdf', grain := 'element')
-WHERE text = '42';
-----
-other
-
-# bbox monotonicity: x0 < x1 and y0 < y1 on every element
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('__TEST_DIR__/elements_fixture.pdf', grain := 'element')
-WHERE NOT (bbox_x0 < bbox_x1 AND bbox_y0 < bbox_y1);
-----
-true
-
-# ── OCR word source ─────────────────────────────────────────────────────────
-# The bundled English model keeps these tests independent of host tessdata.
-# OCR words are ordered by the shared geometric line ids, not Tesseract's raw
-# result order, so element text must be a lossless grouping of those words.
-
-# Scans are read without being asked, as with every other grain.
-query I
-SELECT count() > 0
-FROM read_pdf('test/data/scanned.pdf', grain := 'element');
-----
-true
-
-query I
-SELECT count() > 0
-FROM read_pdf('test/data/scanned.pdf', grain := 'chunk');
-----
-true
-
-query I
-SELECT count() = 0
-FROM read_pdf('test/data/scanned.pdf', auto_ocr := false, grain := 'element');
-----
-true
-
-query I
-WITH words AS (
-  SELECT page, string_agg(word, ' ' ORDER BY line, column_index, x0) AS text
-  FROM read_pdf_words('test/data/scanned.pdf', ocr := true)
-  GROUP BY page
-), elements AS (
-  SELECT page_number AS page, string_agg(text, ' ' ORDER BY element_idx) AS text,
-         bool_and(font_size IS NULL AND font_name IS NULL) AS null_fonts
-  FROM read_pdf('test/data/scanned.pdf', ocr := true, grain := 'element')
-  GROUP BY page_number
-)
-SELECT count() > 0 AND bool_and(words.text = elements.text AND elements.null_fonts)
-FROM words
-JOIN elements USING (page);
-----
-true
-
-query I
-SELECT count() > 0
-FROM read_pdf('test/data/scanned.pdf', ocr := true, grain := 'element')
-WHERE element_type = 'paragraph';
-----
-true
-
-query I
-WITH words AS (
-  SELECT page, string_agg(word, ' ' ORDER BY line, column_index, x0) AS text
-  FROM read_pdf_words('test/data/skewed_scan.pdf', ocr := true)
-  GROUP BY page
-), elements AS (
-  SELECT page_number AS page, string_agg(text, ' ' ORDER BY element_idx) AS text,
-         bool_and(font_size IS NULL AND font_name IS NULL) AS null_fonts
-  FROM read_pdf('test/data/skewed_scan.pdf', ocr := true, grain := 'element')
-  GROUP BY page_number
-)
-SELECT count() > 0 AND bool_and(words.text = elements.text AND elements.null_fonts)
-FROM words
-JOIN elements USING (page);
-----
-true
-
-query I
-SELECT count() > 0
-FROM read_pdf('test/data/skewed_scan.pdf', ocr := true, grain := 'element')
-WHERE element_type = 'paragraph';
-----
-true
-
-# Native text layer: font_size present and near the writer's 10pt default
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('__TEST_DIR__/elements_fixture.pdf', grain := 'element')
-WHERE font_size IS NULL OR font_size < 9 OR font_size > 11;
-----
-true
-
-# Native text layer: one-font elements report their font name
-query I
-SELECT font_name FROM read_pdf('test/data/markdown_fixture.pdf', grain := 'element')
-WHERE text = 'Markdown Fixture Title';
-----
-Helvetica-Bold
-
-# ── multi-font fixture: heading detection ─────────────────────────────────────
-# markdown_fixture.pdf: 24pt title, 14pt subheading, 10pt body/list/table.
-
-# Exactly the two oversized short blocks classify as headings
-query I
-SELECT COUNT(*) FROM read_pdf('test/data/markdown_fixture.pdf', grain := 'element')
-WHERE element_type = 'heading';
-----
-2
-
-query I
-SELECT element_type FROM read_pdf('test/data/markdown_fixture.pdf', grain := 'element')
-WHERE text = 'Markdown Fixture Title';
-----
-heading
-
-query I
-SELECT element_type FROM read_pdf('test/data/markdown_fixture.pdf', grain := 'element')
-WHERE text = 'Introduction Section';
-----
-heading
-
-# Mixed-font elements report the font carrying the most characters
-query I
-SELECT font_name FROM read_pdf('test/data/markdown_fixture.pdf', grain := 'element')
-WHERE text = 'The word important is bold here.';
-----
-Helvetica
-
-# The title is the first element in reading order
-query I
-SELECT text = 'Markdown Fixture Title'
-FROM read_pdf('test/data/markdown_fixture.pdf', grain := 'element')
-WHERE page_number = 1 AND element_idx = 1;
-----
-true
-
-# The three '- item ...' bullets classify as list items
-query I
-SELECT COUNT(*) FROM read_pdf('test/data/markdown_fixture.pdf', grain := 'element')
-WHERE element_type = 'list_item' AND starts_with(text, '- item');
-----
-3
-
-# Body prose classifies as paragraph
-query I
-SELECT element_type FROM read_pdf('test/data/markdown_fixture.pdf', grain := 'element')
-WHERE contains(lower(text), 'layout-aware markdown');
-----
-paragraph
-
-# Font-size sanity: every heading is larger than every paragraph
-query I
-SELECT (SELECT MIN(font_size) FROM read_pdf('test/data/markdown_fixture.pdf', grain := 'element') WHERE element_type = 'heading')
-     > (SELECT MAX(font_size) FROM read_pdf('test/data/markdown_fixture.pdf', grain := 'element') WHERE element_type = 'paragraph');
-----
-true
-
-# bbox monotonicity holds on the multi-font fixture too
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('test/data/markdown_fixture.pdf', grain := 'element')
-WHERE NOT (bbox_x0 < bbox_x1 AND bbox_y0 < bbox_y1);
-----
-true
-
-# ── multi-page + page-range params ───────────────────────────────────────────
-
-query I
-SELECT COUNT(DISTINCT page_number) FROM read_pdf('test/data/two_pages.pdf', grain := 'element');
-----
-2
-
-query I
-SELECT MAX(page_number) FROM read_pdf('test/data/two_pages.pdf', last_page := 1, grain := 'element');
-----
-1
-
-query I
-SELECT MIN(page_number) FROM read_pdf('test/data/two_pages.pdf', first_page := 2, grain := 'element');
-----
-2
-
-# ── glob / multi-file ─────────────────────────────────────────────────────────
-
+# By capitals alone, in the size of the text: fewer than six words, and at least four letters.
 statement ok
-COPY (SELECT 'first glob file body text here' AS line)
-TO '__TEST_DIR__/elements_glob1.pdf' (FORMAT pdf);
-
-statement ok
-COPY (SELECT 'second glob file body text here' AS line)
-TO '__TEST_DIR__/elements_glob2.pdf' (FORMAT pdf);
-
-query I
-SELECT COUNT(DISTINCT file) FROM read_pdf('__TEST_DIR__/elements_glob*.pdf', grain := 'element');
-----
-2
-
-# Every row carries the file it came from
-query I
-SELECT COUNT(*) = 0 FROM read_pdf('__TEST_DIR__/elements_glob*.pdf', grain := 'element')
-WHERE NOT contains(file, 'elements_glob');
-----
-true
-
-# ── ALL-CAPS heading rule (rule 4b) ──────────────────────────────────────────
-# Short shouty section headers at BODY font size classify as heading:
-# < ELEM_CAPS_HEADING_MAX_WORDS words, >= ELEM_CAPS_HEADING_MIN_ALPHA alpha
-# chars, >= ELEM_CAPS_HEADING_UPPER_RATIO of alpha chars uppercase.
-
-statement ok
-COPY (
-  SELECT line FROM (VALUES
-    ('PROFESSIONAL SUMMARY'),
-    (''),
-    ('Body text paragraph in regular case with plenty of words'),
-    (''),
-    ('CAREER HIGHLIGHTS'),
-    (''),
-    ('More regular body prose follows the second caps header'),
-    (''),
-    ('IV'),
-    (''),
-    ('ALPHA BETA GAMMA DELTA EPSILON ZETA')
-  ) t(line)
-) TO '__TEST_DIR__/elements_caps.pdf' (FORMAT pdf);
-
-# Both caps headers are headings despite body-size font
-query I
-SELECT element_type FROM read_pdf('__TEST_DIR__/elements_caps.pdf', grain := 'element')
-WHERE text = 'PROFESSIONAL SUMMARY';
-----
-heading
-
-query I
-SELECT element_type FROM read_pdf('__TEST_DIR__/elements_caps.pdf', grain := 'element')
-WHERE text = 'CAREER HIGHLIGHTS';
-----
-heading
-
-# 'IV' has only 2 alphabetic chars (< ELEM_CAPS_HEADING_MIN_ALPHA) -> other
-query I
-SELECT element_type FROM read_pdf('__TEST_DIR__/elements_caps.pdf', grain := 'element')
-WHERE text = 'IV';
-----
-other
-
-# 6 caps words is not "fewer than ELEM_CAPS_HEADING_MAX_WORDS" -> paragraph
-query I
-SELECT element_type FROM read_pdf('__TEST_DIR__/elements_caps.pdf', grain := 'element')
-WHERE text = 'ALPHA BETA GAMMA DELTA EPSILON ZETA';
-----
-paragraph
-
-# Mixed-case body prose is untouched by the caps rule
-query I
-SELECT COUNT(*) FROM read_pdf('__TEST_DIR__/elements_caps.pdf', grain := 'element')
-WHERE element_type = 'paragraph';
-----
-3
-
-# A smaller running header must not become a heading just because it contains
-# an all-caps word; an all-caps line at body size remains a heading.
-statement ok
-COPY (
-  SELECT line FROM (VALUES
-    ('BODY SIZE CAPS'),
-    (''),
-    ('Regular body text with enough words to establish the body size')
-  ) t(line)
-) TO '__TEST_DIR__/elements_caps_running_header.pdf'
-  (FORMAT pdf, FONT_SIZE 9, HEADER '4.1 CUDA 97', USE_TMP_FILE false);
-
-query I
-SELECT COUNT(text) = 1
-FROM read_pdf('__TEST_DIR__/elements_caps_running_header.pdf', grain := 'element')
-WHERE text = '4.1 CUDA 97' AND element_type <> 'heading';
-----
-true
-
-query I
-SELECT element_type
-FROM read_pdf('__TEST_DIR__/elements_caps_running_header.pdf', grain := 'element')
-WHERE text = 'BODY SIZE CAPS';
-----
-heading
-
-# ── Google Docs / Word list markers (● + ZWSP, 1.<ZWSP>) ─────────────────────
-# Fixture: test/data/gdocs_lists.pdf (Arial; COPY FORMAT pdf is WinAnsi and
-# drops U+25CF / U+200B). Word/Docs emit ● and stick ZWSP after the marker.
-
-query I
-SELECT COUNT(*) FROM read_pdf('test/data/gdocs_lists.pdf', grain := 'element')
-WHERE element_type = 'list_item';
-----
-2
-
-query I
-SELECT COUNT(*) FROM read_pdf('test/data/gdocs_lists.pdf', grain := 'element')
-WHERE element_type = 'list_item'
-  AND (contains(text, 'Black circle') OR contains(text, 'Numbered zwsp'));
-----
-2
-
-# ── running-header demotion ──────────────────────────────────────────────────
-# Fixture: test/data/running_header.pdf — 6 pages, "RUNNING HEADER" in the
-# top band every page plus a mid-page byline on page 1. Band instances
-# become other; the cover byline stays heading.
-
-query I
-SELECT COUNT(*) FROM read_pdf('test/data/running_header.pdf', grain := 'element')
-WHERE element_type = 'heading' AND text = 'RUNNING HEADER';
-----
-1
-
-query I
-SELECT COUNT(*) FROM read_pdf('test/data/running_header.pdf', grain := 'element')
-WHERE element_type = 'other' AND text = 'RUNNING HEADER';
-----
-6
-
-query I
-SELECT page_number FROM read_pdf('test/data/running_header.pdf', grain := 'element')
-WHERE element_type = 'heading' AND text = 'RUNNING HEADER';
-----
-1
-
-# The same pages turned: the bands are where the text is read, not where it is displayed.
-
-foreach turn 90 180 270
-
-statement ok
-SELECT pdf_pages('test/data/running_header.pdf', '__TEST_DIR__/running_header_${turn}.pdf', {rotate: ${turn}});
+COPY (SELECT unnest([
+    'PROFESSIONAL SUMMARY', '',
+    'Body text paragraph in regular case with plenty of words', '',
+    'IV', '',
+    'ALPHA BETA GAMMA DELTA EPSILON', '',
+    'ALPHA BETA GAMMA DELTA EPSILON ZETA'])
+) TO '{TEST_DIR}/capitals.pdf' (FORMAT pdf);
 
 query II
-SELECT element_type, COUNT(*) FROM read_pdf('__TEST_DIR__/running_header_${turn}.pdf', grain := 'element')
+SELECT element_type, text FROM read_pdf('{TEST_DIR}/capitals.pdf', grain := 'element');
+----
+heading	PROFESSIONAL SUMMARY
+paragraph	Body text paragraph in regular case with plenty of words
+other	IV
+heading	ALPHA BETA GAMMA DELTA EPSILON
+paragraph	ALPHA BETA GAMMA DELTA EPSILON ZETA
+
+# A running header in smaller type is none for the capitals in it.
+statement ok
+COPY (SELECT unnest(['BODY SIZE CAPS', '', 'Regular body text with enough words to establish the body size']))
+TO '{TEST_DIR}/running_capitals.pdf' (FORMAT pdf, FONT_SIZE 9, HEADER '4.1 CUDA 97');
+
+query II
+SELECT element_type = 'heading', text FROM read_pdf('{TEST_DIR}/running_capitals.pdf', grain := 'element');
+----
+false	4.1 CUDA 97
+true	BODY SIZE CAPS
+false	Regular body text with enough words to establish the body size
+
+# ── Lists of Google Docs and Word, with a zero-width space behind the marker ──
+
+query II
+SELECT element_type, replace(text, chr(8203), '') FROM read_pdf('test/data/gdocs_lists.pdf', grain := 'element');
+----
+paragraph	Lead paragraph with enough words to stay a paragraph
+list_item	● Black circle item one
+list_item	1. Numbered zwsp item two
+paragraph	Trailing paragraph with enough words after the list
+
+# ── Running headers ──────────────────────────────────────────────────────────
+
+# Six pages with "RUNNING HEADER" at the top, and as a title in the middle of the first. On
+# turned pages the top is where the text is read, not where it is displayed.
+foreach turn 0 90 180 270
+
+statement ok
+SELECT pdf_pages('test/data/running_header.pdf', '{TEST_DIR}/running_header_${turn}.pdf', {rotate: ${turn}});
+
+query II
+SELECT element_type, list(page_number ORDER BY page_number)
+FROM read_pdf('{TEST_DIR}/running_header_${turn}.pdf', grain := 'element')
 WHERE text = 'RUNNING HEADER' GROUP BY element_type ORDER BY element_type;
 ----
-heading	1
-other	6
+heading	[1]
+other	[1, 2, 3, 4, 5, 6]
 
 endloop
 
-# ── error handling ────────────────────────────────────────────────────────────
+# ── Pages ────────────────────────────────────────────────────────────────────
 
-# Native filesystem errors may normalize this to an absolute Windows path.
-# Assert the missing path while accepting either directory separator.
-statement error
-SELECT * FROM read_pdf('test/data/no_such_file.pdf', grain := 'element');
+query III
+SELECT page_number, element_idx, text FROM read_pdf('test/data/two_pages.pdf', first_page := 2, grain := 'element');
 ----
-<REGEX>:.*test[/\\]data[/\\]no_such_file\.pdf.*
+2	1	Page Two: Beta Section
+2	2	Pack my box with five dozen liquor jugs.
 
-statement error
-SELECT * FROM read_pdf('test/data/two_pages.pdf', first_page := 0, grain := 'element');
+# ── Scans ────────────────────────────────────────────────────────────────────
+
+# A scan is read without being asked, and has no fonts.
+query II
+SELECT contains(string_agg(text, ' '), 'Bananas'), count(font_size) + count(font_name)
+FROM read_pdf('test/data/scanned.pdf', grain := 'element');
 ----
-first_page
+true	0
+
+query I
+SELECT count(*) FROM read_pdf('test/data/scanned.pdf', auto_ocr := false, grain := 'element');
+----
+0

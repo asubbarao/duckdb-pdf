@@ -7,6 +7,35 @@ require pdf
 statement ok
 COPY (SELECT 'Stamp source marker' AS t) TO '{TEST_DIR}/stamp_text_src.pdf' (FORMAT pdf);
 
+# A watermark is on every page, over the text that was there, and parentheses and backslashes are safe in it.
+statement ok
+SELECT pdf_stamp('test/data/two_pages.pdf', '{TEST_DIR}/stamp_two.pdf', {mode: 'watermark', text: 'DRAFT (v1)\ COPY'});
+
+query III
+SELECT s.page, contains(s.text, 'DRAFT (v1)\ COPY'), list_has_all(string_split_regex(s.text, '\s+'), string_split_regex(trim(o.text), '\s+'))
+FROM read_pdf('{TEST_DIR}/stamp_two.pdf', auto_ocr := false) s JOIN read_pdf('test/data/two_pages.pdf', auto_ocr := false) o USING (page)
+ORDER BY ALL;
+----
+1	true	true
+2	true	true
+
+# It can be seen, not only read, and more so with more opacity.
+query I
+SELECT count(DISTINCT md5(pdf_render(file, 1, {dpi: 20}))) FROM unnest(['test/data/two_pages.pdf',
+  pdf_stamp('test/data/two_pages.pdf', '{TEST_DIR}/stamp_faint.pdf', {mode: 'watermark', text: 'DRAFT', opacity: 0.1}),
+  pdf_stamp('test/data/two_pages.pdf', '{TEST_DIR}/stamp_strong.pdf', {mode: 'watermark', text: 'DRAFT', opacity: 0.9})]) t(file);
+----
+3
+
+foreach opacity 0.0 1.5
+
+statement error
+SELECT pdf_stamp('test/data/hello.pdf', '{TEST_DIR}/bad.pdf', {mode: 'watermark', text: 'x', opacity: {opacity}});
+----
+pdf_stamp: opacity must be in (0, 1]
+
+endloop
+
 # Watermark text round-trips exactly through the invisible horizontal text copy.
 statement ok
 SELECT pdf_stamp('{TEST_DIR}/stamp_text_src.pdf', '{TEST_DIR}/stamp_text_watermark.pdf',
@@ -26,6 +55,14 @@ query I
 SELECT contains(pdf_text('{TEST_DIR}/stamp_text_bates.pdf'), 'Señal–000001');
 ----
 true
+
+# The pages are numbered on from the start, and a number of more than six digits keeps them all.
+query I
+SELECT list(word ORDER BY page) FROM read_pdf_words(
+  pdf_stamp('test/data/two_pages.pdf', '{TEST_DIR}/stamp_numbers.pdf', {mode: 'bates', prefix: 'DOC-', start: 999999}), auto_ocr := false)
+WHERE starts_with(word, 'DOC-');
+----
+[DOC-999999, DOC-1000000]
 
 # Letters outside cp1252 are embedded.
 query I

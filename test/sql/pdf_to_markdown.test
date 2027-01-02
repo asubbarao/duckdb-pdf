@@ -1,130 +1,70 @@
 # name: test/sql/pdf_to_markdown.test
-# description: pdf_to_markdown layout-aware GitHub Markdown extraction
+# description: whole small pages as Markdown
 # group: [sql]
 
 require pdf
 
-statement ok
-PRAGMA enable_verification
-
-# ── NULL propagation ─────────────────────────────────────────────────────────
-
+# title, subheading, a bold word, a list and a table (test/data/gen_markdown_fixture.c)
 query I
-SELECT pdf_text(NULL, {format: 'markdown'}) IS NULL;
+SELECT unnest(string_split(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), chr(10)));
 ----
-true
+# Markdown Fixture Title
+(empty)
+## Introduction Section
+(empty)
+This document tests layout-aware markdown extraction.
+(empty)
+The word **important** is bold here.
+(empty)
+- item one
+- item two
+- item three
+(empty)
+|Name|Quantity|Price|
+|---|---|---|
+|Apples|50|1.20|
+|Bananas|30|0.50|
+|Cherries|100|3.99|
+(empty)
 
-# ── fixture: heading structure ───────────────────────────────────────────────
-
-# Output contains a level-1 heading (# ...) containing the title text
+# the lists of Google Docs: a black circle or a number, each with a zero-width space behind it
 query I
-SELECT contains(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), '# Markdown Fixture Title');
+SELECT line FROM (SELECT unnest(string_split(pdf_text('test/data/gdocs_lists.pdf', {format: 'markdown'}), chr(10))) AS line)
+WHERE line <> '';
 ----
-true
-
-# Output contains a level-2 or level-3 heading containing the subheading text
-query I
-SELECT contains(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), 'Introduction Section')
-   AND (contains(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), '## Introduction Section')
-     OR contains(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), '### Introduction Section'));
-----
-true
-
-# ── fixture: body text present ───────────────────────────────────────────────
-
-query I
-SELECT contains(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), 'layout-aware markdown');
-----
-true
-
-# ── fixture: bold span ───────────────────────────────────────────────────────
-
-# The inline bold text "important" (from gen_markdown_fixture.c) must be exactly **important**
-query I
-SELECT contains(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), '**important**');
-----
-true
-
-# ── fixture: bullet list ─────────────────────────────────────────────────────
-
-# Output contains markdown list items (- prefix)
-query I
-SELECT contains(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), '- item one');
-----
-true
-
-# Google Docs ● + ZWSP and 1.<ZWSP> normalize to markdown list lines
-query I
-SELECT contains(pdf_text('test/data/gdocs_lists.pdf', {format: 'markdown'}), '- Black circle item one');
-----
-true
-
-query I
-SELECT contains(pdf_text('test/data/gdocs_lists.pdf', {format: 'markdown'}), '1. Numbered zwsp item two');
-----
-true
-
-query I
-SELECT contains(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), '- item two');
-----
-true
-
-query I
-SELECT contains(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), '- item three');
-----
-true
-
-# ── fixture: table ───────────────────────────────────────────────────────────
-
-# Output contains a pipe table separator row
-query I
-SELECT contains(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), '|---|');
-----
-true
-
-# Output contains at least one pipe-delimited data row
-query I
-SELECT contains(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), '|');
-----
-true
-
-# Table cell values are present
-query I
-SELECT contains(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), 'Apples');
-----
-true
-
-query I
-SELECT contains(pdf_text('test/data/markdown_fixture.pdf', {format: 'markdown'}), 'Cherries');
-----
-true
-
-# ── error: missing file ───────────────────────────────────────────────────────
-
-statement error
-SELECT pdf_text('test/data/does_not_exist.pdf', {format: 'markdown'});
-----
+Lead paragraph with enough words to stay a paragraph
+- Black circle item one
+1. Numbered zwsp item two
+Trailing paragraph with enough words after the list
 
 # Prose sharing the vertical span of a table must not be suppressed.
 query I
-SELECT contains(md, 'SENTINELALPHA') AND contains(md, 'SENTINELBETA')
-   AND contains(md, 'SENTINELGAMMA') AND contains(md, 'SENTINELDELTA')
+SELECT contains(md, 'SENTINELALPHA first sentence') AND contains(md, 'SENTINELBETA second sentence')
+   AND contains(md, 'SENTINELGAMMA third sentence') AND contains(md, 'SENTINELDELTA fourth sentence')
    AND contains(md, '|Apples|10|')
 FROM (SELECT pdf_text('test/data/markdown_prose_table.pdf', {format: 'markdown'}) AS md);
 ----
 true
 
-# Independent tables on the same page should both be emitted.
+# A line between two tables, and the rows of both, are kept.
 query I
-SELECT contains(md, '|Almond|11|') AND contains(md, '|Orange|21|')
-   AND contains(md, 'Between tables')
+SELECT contains(md, '|Almond|11|') AND contains(md, '|Orange|21|') AND contains(md, 'Between tables')
 FROM (SELECT pdf_text('test/data/markdown_two_tables.pdf', {format: 'markdown'}) AS md);
 ----
 true
 
+# Two tables that only a gap parts are two.
 query I
-SELECT contains(md, '|First|Count|') AND contains(md, '|Second|Count|')
-   AND contains(md, '|Almond|11|') AND contains(md, '|Orange|21|')
-FROM (SELECT pdf_text('test/data/markdown_two_tables_gap.pdf', {format: 'markdown'}) AS md);
+SELECT line FROM (SELECT unnest(string_split(pdf_text('test/data/markdown_two_tables_gap.pdf', {format: 'markdown'}), chr(10))) AS line)
+WHERE line <> '';
 ----
-true
+|First|Count|
+|---|---|
+|Almond|11|
+|Pecan|12|
+|Walnut|13|
+|Second|Count|
+|---|---|
+|Orange|21|
+|Lemon|22|
+|Lime|23|

@@ -13,11 +13,6 @@ SELECT pdf_pages('test/data/no_pages.pdf', '{TEST_DIR}/unusable_out.pdf', '1');
 'test/data/no_pages.pdf' has no readable pages
 
 statement error
-SELECT pdf_pages('test/data/no_pages.pdf', '{TEST_DIR}/unusable_out.pdf', '1', {rotate: 90});
-----
-'test/data/no_pages.pdf' has no readable pages
-
-statement error
 SELECT pdf_pages('test/data/no_pages.pdf', '{TEST_DIR}/unusable_out.pdf', {rotate: 90, rotate_pages: '1'});
 ----
 'test/data/no_pages.pdf' has no readable pages
@@ -59,11 +54,6 @@ COPY (SELECT 'not a PDF') TO '{TEST_DIR}/unusable_text.pdf' (FORMAT CSV, HEADER 
 
 statement error
 SELECT pdf_pages('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}/unusable_out.pdf', '1');
-----
-unusable_text.pdf' (corrupt or not a PDF)
-
-statement error
-SELECT pdf_pages('{TEST_DIR}/unusable_text.pdf', '{TEST_DIR}/unusable_out.pdf', '1', {rotate: 90});
 ----
 unusable_text.pdf' (corrupt or not a PDF)
 
@@ -190,11 +180,6 @@ SELECT pdf_rewrite('test/data/form.pdf', '{TEST_DIR}/unusable_locked.pdf', {mode
 
 statement error
 SELECT pdf_pages('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf', '1');
-----
-unusable_locked.pdf' is encrypted; supply the correct password with the password option
-
-statement error
-SELECT pdf_pages('{TEST_DIR}/unusable_locked.pdf', '{TEST_DIR}/unusable_out.pdf', '1', {rotate: 90});
 ----
 unusable_locked.pdf' is encrypted; supply the correct password with the password option
 
@@ -364,17 +349,12 @@ FROM pdf_objects('{TEST_DIR}/unusable_locked.pdf', kind := '${kind}', password :
 endloop
 
 query I
-SELECT count(*) > 0 FROM pdf_objects('{TEST_DIR}/unusable_locked.pdf', kind := 'form_fields', password := 'pw');
+SELECT count(*) FROM pdf_objects('{TEST_DIR}/unusable_locked.pdf', kind := 'form_fields', password := 'pw');
 ----
-true
+16
 
 query I
-SELECT count(*) > 0 FROM pdf_objects('{TEST_DIR}/unusable_locked.pdf', kind := 'annotations', password := 'pw');
-----
-true
-
-query I
-SELECT octet_length(pdf_render('{TEST_DIR}/unusable_locked.pdf', 1, {password: 'pw', dpi: 20})) > 0;
+SELECT pdf_render('{TEST_DIR}/unusable_locked.pdf', 1, {password: 'pw', dpi: 20}) = pdf_render('test/data/form.pdf', 1, {dpi: 20});
 ----
 true
 

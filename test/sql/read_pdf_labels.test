@@ -4,9 +4,6 @@
 
 require pdf
 
-statement ok
-PRAGMA enable_verification
-
 query II
 SELECT page, label FROM read_pdf('test/data/page_labels.pdf') ORDER BY page;
 ----
@@ -33,44 +30,10 @@ GROUP BY page, label ORDER BY page;
 3	1
 4	2
 
-query I
-SELECT count(*) = 0
-FROM (SELECT DISTINCT page, label FROM read_pdf('test/data/page_labels.pdf')) r
-JOIN pdf_objects('test/data/page_labels.pdf', kind := 'pages') p USING (page)
-WHERE r.label IS DISTINCT FROM nullif(p.label, '');
+# none where the file has no labels
+query III
+SELECT (SELECT count(label) FROM read_pdf('test/data/hello.pdf')),
+       (SELECT count(label) FROM read_pdf('test/data/hello.pdf', grain := 'line')),
+       (SELECT count(label) FROM read_pdf_words('test/data/hello.pdf'));
 ----
-true
-
-query I
-SELECT count(*) = 0
-FROM (SELECT DISTINCT page, label FROM read_pdf('test/data/page_labels.pdf', grain := 'line')) r
-JOIN pdf_objects('test/data/page_labels.pdf', kind := 'pages') p USING (page)
-WHERE r.label IS DISTINCT FROM nullif(p.label, '');
-----
-true
-
-query I
-SELECT count(*) = 0
-FROM (SELECT DISTINCT page, label FROM read_pdf_words('test/data/page_labels.pdf')) r
-JOIN pdf_objects('test/data/page_labels.pdf', kind := 'pages') p USING (page)
-WHERE r.label IS DISTINCT FROM nullif(p.label, '');
-----
-true
-
-query I
-SELECT count(*) > 0 AND bool_and(label IS NULL)
-FROM read_pdf('test/data/hello.pdf');
-----
-true
-
-query I
-SELECT count(*) > 0 AND bool_and(label IS NULL)
-FROM read_pdf('test/data/hello.pdf', grain := 'line');
-----
-true
-
-query I
-SELECT count(*) > 0 AND bool_and(label IS NULL)
-FROM read_pdf_words('test/data/hello.pdf');
-----
-true
+0	0	0

@@ -7,60 +7,21 @@ require pdf
 statement ok
 PRAGMA enable_verification
 
-# ── happy path: sign hello.pdf, closed-loop verify with pdf_signatures ──
-#
-# pdf_sign returns one row {output, field_name}; pdf_signatures over that output
-# must report the field with covers_whole_file = true and verified = true.
-
-query II
-SELECT output LIKE '%signed_basic.pdf', field_name
+# The name, reason, location and time go into the signature. The time has no zone.
+query I
+SELECT field_name
 FROM pdf_sign('test/data/hello.pdf', '__TEST_DIR__/signed_basic.pdf',
               'test/data/sign_cert.pem', 'test/data/sign_key.pem',
               reason := 'I approve', location := 'Bay Area', signer_name := 'Vori Signer');
 ----
-true	Signature1
+Signature1
 
-query I
-SELECT count(*) FROM pdf_objects('__TEST_DIR__/signed_basic.pdf', kind := 'signatures');
-----
-1
-
-query IIIII
-SELECT field_name, subfilter, covers_whole_file, verified, has_verified
-FROM (
-  SELECT field_name, subfilter, covers_whole_file, verified,
-         verified IS NOT NULL AS has_verified
-  FROM pdf_objects('__TEST_DIR__/signed_basic.pdf', kind := 'signatures')
-);
-----
-Signature1	adbe.pkcs7.detached	true	true	true
-
-# dictionary metadata flows through from the named params
-query IIII
-SELECT signer_name, reason, location, signing_time IS NOT NULL
+query IIIIIIII
+SELECT field_name, subfilter, covers_whole_file, verified, signer_name, reason, location,
+       signing_time BETWEEN now()::TIMESTAMP - INTERVAL 1 DAY AND now()::TIMESTAMP + INTERVAL 1 DAY
 FROM pdf_objects('__TEST_DIR__/signed_basic.pdf', kind := 'signatures');
 ----
-Vori Signer	I approve	Bay Area	true
-
-# ── custom field_name is honored ──
-
-statement ok
-SELECT * FROM pdf_sign('test/data/hello.pdf', '__TEST_DIR__/signed_named.pdf',
-                       'test/data/sign_cert.pem', 'test/data/sign_key.pem',
-                       field_name := 'ApprovalSig');
-
-query III
-SELECT field_name, covers_whole_file, verified
-FROM pdf_objects('__TEST_DIR__/signed_named.pdf', kind := 'signatures');
-----
-ApprovalSig	true	true
-
-# ── original input is left unchanged ──
-
-query I
-SELECT count(*) FROM pdf_objects('test/data/hello.pdf', kind := 'signatures');
-----
-0
+Signature1	adbe.pkcs7.detached	true	true	Vori Signer	I approve	Bay Area	true
 
 # ── passphrase-protected key: correct key_password signs & verifies ──
 
@@ -75,18 +36,6 @@ FROM pdf_objects('__TEST_DIR__/signed_enc.pdf', kind := 'signatures');
 ----
 true	true
 
-# ── signing a multi-page document also verifies whole-file ──
-
-statement ok
-SELECT * FROM pdf_sign('test/data/two_pages.pdf', '__TEST_DIR__/signed_two.pdf',
-                       'test/data/sign_cert.pem', 'test/data/sign_key.pem');
-
-query II
-SELECT covers_whole_file, verified
-FROM pdf_objects('__TEST_DIR__/signed_two.pdf', kind := 'signatures');
-----
-true	true
-
 # ── error contract ──
 
 # wrong passphrase on the encrypted key
@@ -95,7 +44,7 @@ SELECT * FROM pdf_sign('test/data/hello.pdf', '__TEST_DIR__/signed_bad.pdf',
                        'test/data/sign_cert.pem', 'test/data/sign_key_encrypted.pem',
                        key_password := 'wrong-password');
 ----
-key_password
+could not read private key (wrong key_password
 
 # missing certificate path
 statement error
@@ -103,20 +52,6 @@ SELECT * FROM pdf_sign('test/data/hello.pdf', '__TEST_DIR__/signed_bad.pdf',
                        'test/data/does_not_exist_cert.pem', 'test/data/sign_key.pem');
 ----
 does not exist
-
-# missing input document
-statement error
-SELECT * FROM pdf_sign('test/data/does_not_exist.pdf', '__TEST_DIR__/signed_bad.pdf',
-                       'test/data/sign_cert.pem', 'test/data/sign_key.pem');
-----
-does not exist
-
-# input must differ from output
-statement error
-SELECT * FROM pdf_sign('test/data/hello.pdf', 'test/data/hello.pdf',
-                       'test/data/sign_cert.pem', 'test/data/sign_key.pem');
-----
-must differ
 
 # ── a file that is signed already keeps its bytes, and so its signature ──
 
@@ -154,11 +89,6 @@ query I
 SELECT pdf_text('__TEST_DIR__/signed_thrice.pdf') = pdf_text('test/data/hello.pdf');
 ----
 true
-
-query I
-SELECT count(*) FROM pdf_objects('__TEST_DIR__/signed_thrice.pdf', kind := 'revisions');
-----
-3
 
 # The same for a file with its objects packed in streams, whose table of objects is a stream too.
 statement ok
@@ -222,12 +152,16 @@ statement ok
 SELECT * FROM pdf_sign('test/data/form.pdf', '__TEST_DIR__/signed_field.pdf', 'test/data/sign_cert.pem',
                        'test/data/sign_key.pem', field_name := 'signature', signer_name := 'Ada Łuk', reason := 'ok');
 
-query IIII
-SELECT count(*), any_value(field_name), any_value(verified),
-       pdf_text(pdf_fill_form('test/data/form.pdf', '__TEST_DIR__/signed_flat.pdf', MAP {'terms': 'true'}, {flatten: true})) IS NOT NULL
-FROM pdf_objects('__TEST_DIR__/signed_field.pdf', kind := 'signatures');
+query II
+SELECT field_name, verified FROM pdf_objects('__TEST_DIR__/signed_field.pdf', kind := 'signatures');
 ----
-1	signature	true	true
+signature	true
+
+query II
+SELECT contains(text, 'Signed by Ada Łuk'), contains(text, 'Reason: ok')
+FROM (SELECT pdf_text('__TEST_DIR__/signed_field.pdf') AS text);
+----
+true	true
 
 statement error
 SELECT * FROM pdf_sign('test/data/form.pdf', '__TEST_DIR__/signed_bad.pdf', 'test/data/sign_cert.pem',

@@ -11,11 +11,6 @@ PRAGMA enable_verification
 #    7 pages: [DOC A p1, DOC A p2, blank, DOC B p1, blank, blank, DOC C p1]
 #    -> 3 documents: pages 1-2, page 4, page 7 ─────────────────────────────────
 
-query I
-SELECT max(page_count) FROM read_pdf('test/data/blank_split.pdf');
-----
-7
-
 query IIIII
 SELECT document, first_page, last_page, page_count,
        ends_with(file, 'blank_split_doc' || document || '.pdf')
@@ -42,12 +37,6 @@ query I
 SELECT list(text ORDER BY page) FROM read_pdf('__TEST_DIR__/blank_split_doc3.pdf');
 ----
 [DOC C PAGE 1]
-
-# consecutive blanks (pages 5-6) never produced a 4th (empty) document
-query I
-SELECT count(*) FROM pdf_split('test/data/blank_split.pdf', '__TEST_DIR__', mode := 'blank');
-----
-3
 
 # ── no-blank file: exactly 1 document spanning the whole file ────────────────
 

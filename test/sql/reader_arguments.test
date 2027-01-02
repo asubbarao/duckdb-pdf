@@ -1,5 +1,5 @@
 # name: test/sql/reader_arguments.test
-# description: File lists, NULL, and columns or subqueries as arguments of the table functions
+# description: file lists, NULL, and columns or subqueries as arguments of the table functions
 # group: [sql]
 
 require pdf
@@ -12,39 +12,58 @@ FROM read_pdf(['test/data/hello.pdf', 'test/data/form_*.pdf'], auto_ocr := false
 ----
 [form_annots.pdf, hello.pdf]
 
+# Each reader has a form for lists of its own.
 foreach grain page line element chunk
 
 query I
-SELECT count(*) > 0 FROM read_pdf(['test/data/hello.pdf'], grain := '${grain}');
+SELECT DISTINCT parse_filename(filename) AS name FROM read_pdf(['test/data/hello.pdf', 'test/data/two_pages.pdf'], grain := '{grain}') ORDER BY name;
 ----
-true
+hello.pdf
+two_pages.pdf
 
 endloop
 
 query I
-SELECT count(DISTINCT file) FROM pdf_info(['test/data/hello.pdf', 'test/data/form.pdf']);
+SELECT DISTINCT parse_filename(filename) AS name FROM read_pdf_words(['test/data/hello.pdf', 'test/data/two_pages.pdf']) ORDER BY name;
 ----
-2
+hello.pdf
+two_pages.pdf
+
+query II
+SELECT parse_filename(filename), cells[1] FROM read_pdf(['test/data/table.pdf', 'test/data/table.pdf'], grain := 'table', force := true)
+WHERE row_index = 1;
+----
+table.pdf	Apples
+table.pdf	Apples
+
+foreach detail basic qpdf
+
+query II
+SELECT parse_filename(file), page_count FROM pdf_info(['test/data/hello.pdf', 'test/data/two_pages.pdf'], detail := '{detail}') ORDER BY ALL;
+----
+hello.pdf	1
+two_pages.pdf	2
+
+endloop
+
+query II
+SELECT parse_filename(file) AS name, count(*) FROM pdf_objects(['test/data/hello.pdf', 'test/data/two_pages.pdf'], kind := 'pages') GROUP BY name ORDER BY name;
+----
+hello.pdf	1
+two_pages.pdf	2
 
 query I
-SELECT count(DISTINCT file) FROM pdf_objects(['test/data/form.pdf', 'test/data/form_annots.pdf'], kind := 'form_fields');
+SELECT DISTINCT parse_filename(file) AS name FROM pdf_check(['test/data/hello.pdf', 'test/data/two_pages.pdf'], standard := 'pdfa-2b') ORDER BY name;
 ----
-2
+hello.pdf
+two_pages.pdf
 
-query I
-SELECT count(*) > 0 FROM read_pdf_words(['test/data/hello.pdf']);
+query II
+SELECT parse_filename(file) AS name, page FROM pdf_render(['test/data/hello.pdf', 'test/data/two_pages.pdf'], dpi := 20) ORDER BY ALL;
 ----
-true
-
-query I
-SELECT count(*) > 0 FROM pdf_check(['test/data/hello.pdf'], standard := 'pdfa-2b');
-----
-true
-
-query I
-SELECT count(*) > 0 FROM pdf_render(['test/data/hello.pdf'], dpi := 20);
-----
-true
+hello.pdf	1
+two_pages.pdf	1
+two_pages.pdf	2
 
 statement error
 FROM read_pdf([]);
@@ -98,8 +117,9 @@ must not be NULL
 endloop
 
 # ── Columns and subqueries, which DuckDB does not pass to readers ────────────
+# The functions that choose a variant when they are bound have to refuse these, and not with an internal error.
 
-foreach function read_pdf read_pdf_words pdf_info pdf_check pdf_render
+foreach function read_pdf pdf_info pdf_render
 
 statement error
 FROM (SELECT 'test/data/hello.pdf' AS path) files, ${function}(files.path);
@@ -112,12 +132,3 @@ FROM ${function}((SELECT 'test/data/hello.pdf'));
 cannot contain subqueries
 
 endloop
-
-# The way to read files that a query names.
-statement ok
-SET VARIABLE paths = (SELECT list(file) FROM glob('test/data/hello.pdf'));
-
-query I
-SELECT count(*) > 0 FROM read_pdf(getvariable('paths'));
-----
-true

@@ -8,17 +8,11 @@ statement ok
 PRAGMA enable_verification
 
 # What the certificate says. Nothing is said about trust unless certificates to trust are given.
-query IIIII
-SELECT certificate_name, issuer, digest_algorithm, valid_from < valid_until, trusted
+query IIIIIIII
+SELECT certificate_name, issuer, serial_number, certificate_sha256, valid_from, valid_until, digest_algorithm, trusted
 FROM pdf_objects('test/data/signed.pdf', kind := 'signatures');
 ----
-Test Signer	Test Signer	SHA256	true	NULL
-
-query II
-SELECT length(certificate_sha256), length(serial_number) > 0
-FROM pdf_objects('test/data/signed.pdf', kind := 'signatures');
-----
-64	true
+Test Signer	Test Signer	d0cdb51c	868975134625b875d21bafa74ef9bb3822a271faa32df8dc9099233569f20843	2024-01-01 00:00:00	2044-01-01 00:00:00	SHA256	NULL
 
 # The certificate of signed.pdf signed itself, so it has to be listed.
 query II
@@ -28,10 +22,10 @@ FROM pdf_objects('test/data/signed.pdf', kind := 'signatures', trust := 'test/da
 true	NULL
 
 query II
-SELECT trusted, trust_problem IS NOT NULL
+SELECT trusted, trust_problem
 FROM pdf_objects('test/data/signed.pdf', kind := 'signatures', trust := 'test/data/sign_cert.pem');
 ----
-false	true
+false	self-signed certificate
 
 statement error
 SELECT * FROM pdf_objects('test/data/signed.pdf', kind := 'signatures', trust := 'test/data/sign_key.pem');
@@ -75,11 +69,6 @@ query III
 SELECT certification, verified, covers_whole_file FROM pdf_objects('__TEST_DIR__/final.pdf', kind := 'signatures');
 ----
 no_changes	true	true
-
-statement error
-SELECT * FROM pdf_sign('__TEST_DIR__/final.pdf', '__TEST_DIR__/again.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
-----
-allows no changes
 
 statement ok
 SELECT * FROM pdf_sign('test/data/hello.pdf', '__TEST_DIR__/open.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem',

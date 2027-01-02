@@ -1,0 +1,29 @@
+# name: test/sql/pdf_info_qpdf.test
+# description: pdf_info with detail := 'qpdf' counts the objects of a file and says how it is encrypted
+# group: [sql]
+
+require pdf
+
+# two_pages.pdf has ten objects in a plain table, and no encryption.
+query IIIIIIIII
+SELECT page_count, object_count, xref_total, xref_uncompressed, xref_compressed, is_linearized, is_encrypted, enc_R, stream_method
+FROM pdf_info('test/data/two_pages.pdf', detail := 'qpdf');
+----
+2	10	10	10	0	false	false	0	none
+
+# Encryption adds its dictionary as the eleventh. Revision 6 of version 5 is AES with 256 bits, and all is allowed.
+statement ok
+SELECT pdf_rewrite('test/data/two_pages.pdf', '{TEST_DIR}/encrypted.pdf', {mode: 'encrypt', password: 'secret'});
+
+query IIIIIIII
+SELECT object_count, is_encrypted, enc_R, enc_V, stream_method, string_method, file_method, allow_extract AND allow_print_high AND allow_modify_all
+FROM pdf_info('{TEST_DIR}/encrypted.pdf', password := 'secret', detail := 'qpdf');
+----
+11	true	6	5	aesv3	aesv3	aesv3	true
+
+# What an author forbids. The file has /P -3388: of the bits for rights, 4 (print) and 512 (accessibility) are set.
+query IIIIII
+SELECT allow_extract, allow_print_low, allow_print_high, allow_modify_annotation, allow_modify_form, allow_accessibility
+FROM pdf_info('test/data/restricted_permissions.pdf', password := 'reader', detail := 'qpdf');
+----
+false	true	false	false	false	true

@@ -59,9 +59,9 @@ FROM read_pdf('test/data/sideways_table_scan.pdf', grain := 'element', auto_ocr 
 ----
 true
 
-# Without preprocessing nothing is straightened.
+# Without preprocessing nothing is straightened, and the rows fall apart.
 query I
-SELECT count(*) > 0 FROM read_pdf_words('test/data/tilted_table_scan.pdf', ocr_preprocess := false, ocr_backend := 'tesseract');
+SELECT count(DISTINCT line) > 8 FROM read_pdf_words('test/data/tilted_table_scan.pdf', ocr_preprocess := false, ocr_backend := 'tesseract');
 ----
 true
 

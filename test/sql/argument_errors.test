@@ -31,11 +31,6 @@ the path is an empty string
 
 endloop
 
-statement error
-FROM read_pdf(['test/data/hello.pdf', '']);
-----
-read_pdf: the path is an empty string
-
 # A file whose name looks like a glob.
 statement ok
 COPY (SELECT content FROM read_blob('test/data/hello.pdf')) TO '{TEST_DIR}/report[1].pdf' (FORMAT blob);
@@ -118,6 +113,21 @@ statement error
 SELECT pdf_rewrite('test/data/hello.pdf', '{TEST_DIR}/x.pdf', {mode: 'shrink'});
 ----
 pdf_rewrite: unknown mode 'shrink'; it must be one of 'compress', 'repair', 'encrypt', 'decrypt'
+
+# A NULL for an option that applies gives NULL; one for an option that does not is still an error.
+query IIIII
+SELECT pdf_text('test/data/hello.pdf', {layout: NULL}),
+       pdf_render('test/data/hello.pdf', 1, {dpi: NULL}),
+       pdf_pages('test/data/hello.pdf', '{TEST_DIR}/x.pdf', {rotate: NULL}),
+       pdf_stamp('test/data/hello.pdf', '{TEST_DIR}/x.pdf', {mode: 'watermark', text: NULL}),
+       pdf_rewrite('test/data/hello.pdf', '{TEST_DIR}/x.pdf', {mode: 'encrypt', password: NULL});
+----
+NULL	NULL	NULL	NULL	NULL
+
+statement error
+SELECT pdf_text('test/data/hello.pdf', {format: 'html', layout: NULL});
+----
+pdf_text: inapplicable option 'layout'
 
 # Both formats check the resolution the same way; SVG had no upper limit.
 foreach format png svg

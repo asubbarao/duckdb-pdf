@@ -1,221 +1,108 @@
 # name: test/sql/pdf_chunks.test
-# description: pdf_chunks retrieval-ready chunking over the element grain
+# description: how read_pdf(grain := 'chunk') packs the elements of a file
 # group: [sql]
 
 require pdf
 
-statement ok
-PRAGMA enable_verification
+# The rules are in src/read_chunks.cpp, and the expected chunks were worked out from them by hand.
 
-# ── fixtures built with the extension's own writer ───────────────────────────
-# chunks_caps.pdf: two ALL-CAPS section headers (classified heading by rule
-# 4b) each followed by body paragraphs — exercises heading attribution and
-# the headings-glue-forward rule.
+# ── One paragraph longer than a chunk ────────────────────────────────────────
 
 statement ok
-COPY (
-  SELECT line FROM (VALUES
-    ('PROFESSIONAL SUMMARY'),
-    (''),
-    ('First summary paragraph with a handful of words in it'),
-    (''),
-    ('Second summary paragraph also with several words inside'),
-    (''),
-    ('CAREER HIGHLIGHTS'),
-    (''),
-    ('Shipped many systems with a small team over many years')
-  ) t(line)
-) TO '__TEST_DIR__/chunks_caps.pdf' (FORMAT pdf);
+COPY (SELECT repeat('alpha bravo charlie delta echo ', 4)) TO '{TEST_DIR}/short.pdf' (FORMAT pdf);
 
-# chunks_med.pdf: one ~930-char paragraph -> fits a single default chunk.
-
-statement ok
-COPY (SELECT repeat('alpha bravo charlie delta echo ', 30) AS c)
-TO '__TEST_DIR__/chunks_med.pdf' (FORMAT pdf);
-
-# chunks_long.pdf: one ~1240-char paragraph -> a single element that
-# exceeds small chunk_size values and must be split at whitespace.
-
-statement ok
-COPY (SELECT repeat('alpha bravo charlie delta echo ', 40) AS c)
-TO '__TEST_DIR__/chunks_long.pdf' (FORMAT pdf);
-
-# ── param defaults: whole medium doc = exactly one chunk ─────────────────────
-
+# It is cut between words, and a chunk may be exactly as long as allowed. Each one starts
+# with the last whole words of the one before, which n_chars counts.
 query IIII
-SELECT chunk_idx, page_start, page_end, n_chars = length(text)
-FROM read_pdf('__TEST_DIR__/chunks_med.pdf', grain := 'chunk');
+SELECT chunk_idx, n_chars, heading, replace(text, chr(10), '|')
+FROM read_pdf('{TEST_DIR}/short.pdf', chunk_size := 50, overlap := 12, grain := 'chunk');
 ----
-1	1	1	true
-
-# Default chunk has no overlap prefix and starts at the document start
-query I
-SELECT starts_with(text, 'alpha bravo charlie')
-FROM read_pdf('__TEST_DIR__/chunks_med.pdf', grain := 'chunk');
-----
-true
-
-# No heading anywhere in this fixture -> heading is NULL
-query I
-SELECT heading IS NULL FROM read_pdf('__TEST_DIR__/chunks_med.pdf', grain := 'chunk');
-----
-true
-
-# ── single element exceeding chunk_size: split at whitespace ─────────────────
-
-query I
-SELECT COUNT(*) > 1 FROM read_pdf('__TEST_DIR__/chunks_long.pdf', chunk_size := 200, overlap := 50, grain := 'chunk');
-----
-true
-
-# SIZE INVARIANT (contract C5): n_chars <= chunk_size + overlap + 1
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('__TEST_DIR__/chunks_long.pdf', chunk_size := 200, overlap := 50, grain := 'chunk')
-WHERE n_chars > 200 + 50 + 1;
-----
-true
-
-# n_chars is the length of the full emitted text, overlap included
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('__TEST_DIR__/chunks_long.pdf', chunk_size := 200, overlap := 50, grain := 'chunk')
-WHERE n_chars != length(text);
-----
-true
-
-# chunk_idx is dense from 1
-query I
-SELECT MIN(chunk_idx) = 1 AND MAX(chunk_idx) = COUNT(*)
-FROM read_pdf('__TEST_DIR__/chunks_long.pdf', chunk_size := 200, overlap := 50, grain := 'chunk');
-----
-true
-
-# Whitespace-boundary splits: no chunk core starts or ends mid-word — every
-# chunk boundary piece is one of the five fixture words.
-query I
-SELECT COUNT(*) = 0 FROM (
-  SELECT split_part(split_part(text, chr(10), -1), ' ', -1) AS last_word
-  FROM read_pdf('__TEST_DIR__/chunks_long.pdf', chunk_size := 200, overlap := 50, grain := 'chunk')
-) WHERE last_word NOT IN ('alpha', 'bravo', 'charlie', 'delta', 'echo');
-----
-true
-
-# OVERLAP (contract C4): the first line of chunk N (its overlap prefix) is
-# a suffix of chunk N-1's emitted text, non-empty, and <= overlap chars.
-query I
-SELECT COUNT(*) = 0 FROM (
-  SELECT text, LAG(text) OVER (ORDER BY chunk_idx) AS prev_text
-  FROM read_pdf('__TEST_DIR__/chunks_long.pdf', chunk_size := 200, overlap := 50, grain := 'chunk')
-) WHERE prev_text IS NOT NULL
-    AND NOT (ends_with(prev_text, split_part(text, chr(10), 1))
-             AND length(split_part(text, chr(10), 1)) BETWEEN 1 AND 50);
-----
-true
-
-# overlap := 0 disables the prefix entirely (single-line chunks here)
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('__TEST_DIR__/chunks_long.pdf', chunk_size := 200, overlap := 0, grain := 'chunk')
-WHERE contains(text, chr(10)) OR n_chars > 200;
-----
-true
-
-# ── heading attribution (contract C6) ────────────────────────────────────────
-
-# Default params: whole caps doc fits one chunk; the first element IS the
-# first heading, so it attributes.
-query I
-SELECT heading FROM read_pdf('__TEST_DIR__/chunks_caps.pdf', grain := 'chunk');
-----
-PROFESSIONAL SUMMARY
-
-# Small chunks: each chunk reports the section it starts in
-query I
-SELECT heading FROM read_pdf('__TEST_DIR__/chunks_caps.pdf', chunk_size := 120, overlap := 0, grain := 'chunk')
-WHERE contains(text, 'First summary paragraph');
-----
-PROFESSIONAL SUMMARY
-
-query I
-SELECT heading FROM read_pdf('__TEST_DIR__/chunks_caps.pdf', chunk_size := 120, overlap := 0, grain := 'chunk')
-WHERE contains(text, 'Shipped many systems');
-----
-CAREER HIGHLIGHTS
-
-# HEADINGS GLUE FORWARD (contract C3): a heading followed by content never
-# ends a chunk — 'CAREER HIGHLIGHTS' starts the chunk that holds its body.
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('__TEST_DIR__/chunks_caps.pdf', chunk_size := 120, overlap := 0, grain := 'chunk')
-WHERE ends_with(text, 'PROFESSIONAL SUMMARY') OR ends_with(text, 'CAREER HIGHLIGHTS');
-----
-true
-
-query I
-SELECT starts_with(text, 'CAREER HIGHLIGHTS')
-FROM read_pdf('__TEST_DIR__/chunks_caps.pdf', chunk_size := 120, overlap := 0, grain := 'chunk')
-WHERE contains(text, 'Shipped many systems');
-----
-true
-
-# ── multi-page spans ─────────────────────────────────────────────────────────
-
-query I
-SELECT MIN(page_start) = 1 AND MAX(page_end) = 2
-FROM read_pdf('test/data/two_pages.pdf', grain := 'chunk');
-----
-true
-
-query I
-SELECT MAX(page_end) = 1
-FROM read_pdf('test/data/two_pages.pdf', last_page := 1, grain := 'chunk');
-----
-true
-
-# OCR options flow through the shared element builder.
-query I
-SELECT count() > 0
-FROM read_pdf('test/data/scanned.pdf', ocr := true, grain := 'chunk');
-----
-true
-
-# ── glob / multi-file: chunk_idx restarts per file ───────────────────────────
-
-statement ok
-COPY (SELECT 'first glob chunk body text here' AS c)
-TO '__TEST_DIR__/chunks_glob1.pdf' (FORMAT pdf);
-
-statement ok
-COPY (SELECT 'second glob chunk body text here' AS c)
-TO '__TEST_DIR__/chunks_glob2.pdf' (FORMAT pdf);
+1	50	NULL	alpha bravo charlie delta echo alpha bravo charlie
+2	55	NULL	charlie|delta echo alpha bravo charlie delta echo alpha
+3	35	NULL	echo alpha|bravo charlie delta echo
 
 query II
-SELECT COUNT(DISTINCT file), COUNT(*) FILTER (chunk_idx = 1)
-FROM read_pdf('__TEST_DIR__/chunks_glob*.pdf', grain := 'chunk');
+SELECT n_chars, replace(text, chr(10), '|')
+FROM read_pdf('{TEST_DIR}/short.pdf', chunk_size := 50, overlap := 0, grain := 'chunk');
+----
+50	alpha bravo charlie delta echo alpha bravo charlie
+47	delta echo alpha bravo charlie delta echo alpha
+24	bravo charlie delta echo
+
+# 1200 and 150 characters are the defaults.
+statement ok
+COPY (SELECT repeat('alpha bravo charlie delta echo ', 40)) TO '{TEST_DIR}/long.pdf' (FORMAT pdf);
+
+query II
+SELECT chunk_idx, n_chars FROM read_pdf('{TEST_DIR}/long.pdf', grain := 'chunk');
+----
+1	1197
+2	190
+
+# A character of two bytes is not cut, even where a chunk has room for one byte.
+query I
+SELECT text FROM read_pdf('test/data/chunks_utf8.pdf', chunk_size := 1, overlap := 0, grain := 'chunk');
+----
+é
+é
+é
+
+# ── Headings ─────────────────────────────────────────────────────────────────
+
+statement ok
+COPY (SELECT unnest([
+    'PROFESSIONAL SUMMARY', '',
+    'First summary paragraph with a handful of words in it', '',
+    'Second summary paragraph also with several words inside', '',
+    'CAREER HIGHLIGHTS', '',
+    'Shipped many systems with a small team over many years'])
+) TO '{TEST_DIR}/headings.pdf' (FORMAT pdf);
+
+# A heading moves on to the chunk of its text, and a chunk is said to be of the section it starts in.
+query II
+SELECT heading, replace(text, chr(10), '|')
+FROM read_pdf('{TEST_DIR}/headings.pdf', chunk_size := 120, overlap := 0, grain := 'chunk');
+----
+PROFESSIONAL SUMMARY	PROFESSIONAL SUMMARY|First summary paragraph with a handful of words in it
+PROFESSIONAL SUMMARY	Second summary paragraph also with several words inside
+CAREER HIGHLIGHTS	CAREER HIGHLIGHTS|Shipped many systems with a small team over many years
+
+# A heading alone in a chunk takes its text with it, even past the limit.
+query I
+SELECT replace(text, chr(10), '|')
+FROM read_pdf('{TEST_DIR}/headings.pdf', chunk_size := 60, overlap := 0, grain := 'chunk');
+----
+PROFESSIONAL SUMMARY|First summary paragraph with a handful of words in it
+Second summary paragraph also with several words inside
+CAREER HIGHLIGHTS|Shipped many systems with a small team over many years
+
+# ── Pages and files ──────────────────────────────────────────────────────────
+
+query IIII
+SELECT parse_filename(file), chunk_idx, page_start, page_end
+FROM read_pdf('test/data/mixed_glob/good*.pdf', grain := 'chunk');
+----
+good1.pdf	1	1	1
+good2.pdf	1	1	2
+
+query II
+SELECT page_start, page_end FROM read_pdf('test/data/two_pages.pdf', first_page := 2, grain := 'chunk');
 ----
 2	2
 
-# ── validation ───────────────────────────────────────────────────────────────
+# ── Options ──────────────────────────────────────────────────────────────────
 
 statement error
-SELECT * FROM read_pdf('__TEST_DIR__/chunks_med.pdf', chunk_size := 0, grain := 'chunk');
+SELECT * FROM read_pdf('{TEST_DIR}/short.pdf', chunk_size := 0, grain := 'chunk');
 ----
-chunk_size
+read_pdf: chunk_size must be >= 1 (got 0)
 
 statement error
-SELECT * FROM read_pdf('__TEST_DIR__/chunks_med.pdf', chunk_size := 100, overlap := 100, grain := 'chunk');
+SELECT * FROM read_pdf('{TEST_DIR}/short.pdf', overlap := -1, grain := 'chunk');
 ----
-overlap
+read_pdf: overlap must be >= 0 (got -1)
 
 statement error
-SELECT * FROM read_pdf('test/data/no_such_file.pdf', grain := 'chunk');
+SELECT * FROM read_pdf('{TEST_DIR}/short.pdf', chunk_size := 100, overlap := 100, grain := 'chunk');
 ----
-<REGEX>:.*test[/\\]data[/\\]no_such_file\.pdf.*
-
-# A byte budget smaller than a UTF-8 codepoint emits the whole codepoint.
-query I
-SELECT count(*) = 3 AND bool_and(text = 'é')
-FROM read_pdf('test/data/chunks_utf8.pdf', chunk_size := 1, overlap := 0, grain := 'chunk');
-----
-true
+read_pdf: overlap (100) must be smaller than chunk_size (100)

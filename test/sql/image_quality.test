@@ -17,11 +17,11 @@ SELECT image_quality(pdf_render('test/data/scan_small_blurred.pdf', 1, {dpi: 300
 ----
 true
 
-# Clockwise degrees that straighten the page.
+# Clockwise degrees that straighten the page. This one was turned by 3 degrees to the right.
 query I
-SELECT abs(image_quality(pdf_render('test/data/tilted_table_scan.pdf', 1, {dpi: 200})).tilt) BETWEEN 2 AND 3;
+SELECT round(image_quality(pdf_render('test/data/tilted_table_scan.pdf', 1, {dpi: 200})).tilt);
 ----
-true
+-3.0
 
 query I
 SELECT image_quality(NULL::BLOB) IS NULL;

@@ -1,5 +1,5 @@
 # name: test/sql/pdf_ocr_descreen_vars.test
-# description: OCR halftone descreening and per-call Tesseract variable restoration
+# description: ocr_smooth reads through a halftone screen, and a Tesseract variable holds for one call only
 # group: [sql]
 
 require pdf
@@ -12,30 +12,19 @@ PRAGMA enable_verification
 # over each gray row. The PDF embeds that raster. This tuned pattern gives a
 # reproducible miss without preprocessing and recovery with smoothing.
 
-# False-first: without smoothing the first claim number remains unreadable.
+# The radius is in tenths of a pixel at 300 dpi: 4.9 rounds to none, 5 to one pixel.
+foreach smooth,found 0,false 4.9,false 5,true 10,true
+
 query I
-SELECT NOT contains(text, '4137337')
-FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_backend := 'tesseract');
+SELECT (contains(text, '4137337') AND contains(text, '5281049') AND contains(text, '6672091')
+   AND contains(text, '7315086') AND contains(text, '8942163')) = {found}
+FROM read_pdf('test/data/halftone_claims.pdf', ocr_retry := false, ocr_smooth := {smooth}, ocr_backend := 'tesseract');
 ----
 true
 
-# A 1 px smoothing radius at 300 DPI recovers all five claim numbers.
-query I
-SELECT contains(text, '4137337') AND contains(text, '5281049') AND contains(text, '6672091')
-   AND contains(text, '7315086') AND contains(text, '8942163')
-FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_smooth:=10, ocr_backend := 'tesseract');
-----
-true
+endloop
 
-# The encoded-image OCR path accepts the same smoothing radius.
-query I
-SELECT contains(text, '4137337') AND contains(text, '5281049') AND contains(text, '6672091')
-   AND contains(text, '7315086') AND contains(text, '8942163')
-FROM ocr_image(pdf_render('test/data/halftone_claims.pdf', 1, {dpi: 300}), dpi:=300, ocr_smooth:=10);
-----
-true
-
-# The STRUCT form accepts descreening and sends it through to OCR preprocessing.
+# ocr_image takes it too.
 query I
 SELECT contains(text, '4137337') AND contains(text, '5281049') AND contains(text, '6672091')
    AND contains(text, '7315086') AND contains(text, '8942163')
@@ -43,114 +32,48 @@ FROM (SELECT ocr_image(pdf_render('test/data/halftone_claims.pdf', 1), {ocr_smoo
 ----
 true
 
-# At 300 DPI, 4.9 rounds to radius 0 while 5 rounds to radius 1.
-query I
-SELECT count(DISTINCT text) = 2
-FROM (
-    SELECT text FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_smooth:=4.9, ocr_backend := 'tesseract')
-    UNION ALL
-    SELECT text FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_smooth:=5, ocr_backend := 'tesseract')
-);
-----
-true
-
-# Zero is an exact opt-out: its text bytes match the default pipeline output.
-query I
-WITH defaults AS (
-    SELECT text FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_backend := 'tesseract')
-), explicit_zero AS (
-    SELECT text FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_smooth:=0, ocr_backend := 'tesseract')
-)
-SELECT count(DISTINCT text) = 1
-FROM (
-    SELECT text FROM defaults
-    UNION ALL
-    SELECT text FROM explicit_zero
-);
-----
-true
-
 statement error
-SELECT * FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_smooth:=-0.1, ocr_backend := 'tesseract');
+SELECT * FROM read_pdf('test/data/halftone_claims.pdf', ocr_smooth := -0.1);
 ----
 ocr_smooth must be between 0 and 50
 
 statement error
-SELECT * FROM ocr_image(pdf_render('test/data/halftone_claims.pdf', 1), ocr_smooth:=50.1);
+SELECT * FROM ocr_image(pdf_render('test/data/halftone_claims.pdf', 1), ocr_smooth := 50.1);
 ----
 ocr_smooth must be between 0 and 50
 
-# Keep each call as its own statement so Tesseract's process-global parameter is
-# set between two identical reads in this one DuckDB process.
+# Tesseract's variables belong to the process. Each call is a statement of its own, so that what one sets
+# would still be set in the next. This variable changes what is read from the scan.
 statement ok
-CREATE TABLE ocr_descreen_leak_before AS
-SELECT ocr_image(pdf_render(content, 1, {dpi: 150}), {format: 'tsv'}) AS text
-FROM read_blob('test/data/scanned.pdf');
+SET VARIABLE scan = (SELECT pdf_render(content, 1, {dpi: 150}) FROM read_blob('test/data/scanned.pdf'));
 
 statement ok
-CREATE TABLE ocr_descreen_leak_override AS
-SELECT ocr_image(pdf_render(content, 1, {dpi: 150}), {format: 'tsv', vars: MAP {'textord_heavy_nr': '1'}}) AS text
-FROM read_blob('test/data/scanned.pdf');
+CREATE TABLE plain AS SELECT ocr_image(getvariable('scan'), {format: 'tsv'}) AS text;
 
 statement ok
-CREATE TABLE ocr_descreen_leak_after AS
-SELECT ocr_image(pdf_render(content, 1, {dpi: 150}), {format: 'tsv'}) AS text
-FROM read_blob('test/data/scanned.pdf');
+CREATE TABLE changed AS
+SELECT ocr_image(getvariable('scan'), {format: 'tsv', vars: MAP {'textord_heavy_nr': '1'}}) AS text;
 
-# This variable changes the middle call on the fixture; after it returns, the
-# next default call is byte-identical to the first.
+query II
+SELECT text = (FROM plain), text = (FROM changed) FROM (SELECT ocr_image(getvariable('scan'), {format: 'tsv'}) AS text);
+----
+true	false
+
+# The same from a file of settings.
 query I
-SELECT count(DISTINCT text) = 2
-FROM (
-    SELECT text FROM ocr_descreen_leak_before
-    UNION ALL
-    SELECT text FROM ocr_descreen_leak_override
-);
+SELECT ocr_image(getvariable('scan'), {format: 'tsv', config: 'test/data/ocr_heavy_nr.config'}) = (FROM changed);
 ----
 true
 
 query I
-SELECT count(DISTINCT text) = 1
-FROM (
-    SELECT text FROM ocr_descreen_leak_before
-    UNION ALL
-    SELECT text FROM ocr_descreen_leak_after
-);
-----
-true
-
-statement ok
-CREATE TABLE ocr_config_override AS
-SELECT ocr_image(pdf_render(content, 1, {dpi: 150}), {format: 'tsv', config: 'test/data/ocr_heavy_nr.config'}) AS text
-FROM read_blob('test/data/scanned.pdf');
-
-# A config must produce the same override as vars, then restore the default for the next call.
-query I
-SELECT count(text) = 1 FROM ocr_config_override JOIN ocr_descreen_leak_override USING (text);
-----
-true
-
-query I
-SELECT count(text) = 1 FROM ocr_descreen_leak_before JOIN (
-    SELECT ocr_image(pdf_render(content, 1, {dpi: 150}), {format: 'tsv'}) AS text FROM read_blob('test/data/scanned.pdf')
-) after_config USING (text);
+SELECT ocr_image(getvariable('scan'), {format: 'tsv'}) = (FROM plain);
 ----
 true
 
 # Explicit vars win when the config sets the same key.
 query I
-SELECT count(text) = 1 FROM ocr_descreen_leak_before JOIN ocr_image(
-    pdf_render('test/data/scanned.pdf', 1, {dpi: 150}), format:='tsv',
-    ocr_config:='test/data/ocr_heavy_nr.config', ocr_vars:=MAP {'textord_heavy_nr': '0'}
-) USING (text);
+SELECT text = (FROM plain)
+FROM ocr_image(getvariable('scan'), format := 'tsv', ocr_config := 'test/data/ocr_heavy_nr.config',
+               ocr_vars := MAP {'textord_heavy_nr': '0'});
 ----
 true
-
-statement ok
-DROP TABLE ocr_descreen_leak_before;
-
-statement ok
-DROP TABLE ocr_descreen_leak_override;
-
-statement ok
-DROP TABLE ocr_descreen_leak_after;

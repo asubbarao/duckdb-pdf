@@ -39,27 +39,6 @@ WHERE before.page = 1 AND NOT starts_with(before.word, 'ZQ') AND after.word IS N
 ----
 0
 
-# The default stays the picture, for every page with a box.
-query IIII
-FROM pdf_redact('test/data/redact_text.pdf', '{TEST_DIR}/redact_text_image.pdf', getvariable('boxes'));
-----
-1	true	6	image
-2	true	1	image
-
-# A form field, link or comment stays when no box touches it.
-query II
-SELECT redacted, method
-FROM pdf_redact('test/data/redact_form_secret.pdf', '{TEST_DIR}/redact_form.pdf',
-                [{'page': 1, 'x': 10.0, 'y': 10.0, 'w': 30.0, 'h': 10.0}], method := 'text')
-WHERE page = 1;
-----
-true	text
-
-query III
-SELECT page, field_name, value FROM pdf_objects('{TEST_DIR}/redact_form.pdf', kind := 'form_fields');
-----
-1	Account	SECRET-ACCOUNT-98765
-
 statement error
 FROM pdf_redact('test/data/redact_text.pdf', '{TEST_DIR}/x.pdf', getvariable('boxes'), method := 'blur');
 ----

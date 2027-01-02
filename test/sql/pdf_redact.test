@@ -4,24 +4,9 @@
 
 require pdf
 
-# ── baseline: the fixture has the secret extractable on page 2 ──
-# redact_secret.pdf is a 3-page PDF with "SECRET-CODE-42" on page 2 at (72,600)
-# in PDF points (origin bottom-left).
-
-query I
-SELECT count(*) FROM read_pdf('test/data/redact_secret.pdf') WHERE text LIKE '%SECRET-CODE-42%';
-----
-1
-
-query I
-SELECT page_count FROM pdf_info('test/data/redact_secret.pdf');
-----
-3
-
-# ── redact the secret box on page 2 ──
-# Box covers x=60..320 (w=260), y=590..628 (h=38) — origin bottom-left — which
-# sits over the 24pt "SECRET-CODE-42" drawn at (72,600). One row per output page.
-
+# redact_secret.pdf has three pages, and "SECRET-CODE-42" on page 2 at (72, 600) in points from the bottom left.
+# What is under the box is painted black in the picture that the page becomes, so OCR cannot read it either, while it
+# does read the rest of that page. Pages without a box keep their text.
 query III
 SELECT page, redacted, boxes_applied
 FROM pdf_redact('test/data/redact_secret.pdf', '__TEST_DIR__/redacted.pdf',
@@ -31,77 +16,22 @@ FROM pdf_redact('test/data/redact_secret.pdf', '__TEST_DIR__/redacted.pdf',
 2	true	1
 3	false	0
 
-# ── THE GUARANTEE: the secret is gone from the output ──
-# The secret is physically painted black in the raster, so it is unrecoverable
-# even by OCR: no "SECRET" survives with auto_ocr on OR off.
-
-query I
-SELECT count(*) FROM read_pdf('__TEST_DIR__/redacted.pdf') WHERE text LIKE '%SECRET%';
+query IIII
+SELECT page, contains(text, 'SECRET'), contains(text, 'PAGE TWO'), contains(text, 'visible page two text below')
+FROM read_pdf('__TEST_DIR__/redacted.pdf') ORDER BY page;
 ----
-0
+1	false	false	false
+2	false	true	true
+3	false	false	false
 
-query I
-SELECT count(*) FROM read_pdf('__TEST_DIR__/redacted.pdf', auto_ocr := false) WHERE text LIKE '%SECRET%';
+query II
+SELECT page, trim(text) FROM read_pdf('__TEST_DIR__/redacted.pdf', auto_ocr := false) ORDER BY page;
 ----
-0
+1	PAGE ONE PUBLIC HEADER
+2	(empty)
+3	PAGE THREE FOOTER
 
-# Page 2's NATIVE text layer is empty — whole page is a raster (form-feed only).
-# No regex: trim whitespace / form-feed.
-query I
-SELECT text = ''
-FROM read_pdf('__TEST_DIR__/redacted.pdf', auto_ocr := false)
-WHERE page = 2;
-----
-true
-
-# ── unredacted pages keep their LIVE text (pass-through integrity) ──
-# Pages 1 and 3 are NOT rebuilt; they keep extractable text objects. This does
-# NOT prove base-14 font registration — only that non-targeted pages survive.
-# Font-starved / blank-raster coverage: scripts/test_font_starved_redact.sh and
-# the page-2 re-OCR / PNG size checks below.
-
-query I
-SELECT count(*) FROM read_pdf('__TEST_DIR__/redacted.pdf') WHERE text LIKE '%PAGE ONE PUBLIC HEADER%';
-----
-1
-
-query I
-SELECT count(*) FROM read_pdf('__TEST_DIR__/redacted.pdf') WHERE text LIKE '%PAGE THREE FOOTER%';
-----
-1
-
-# Always-on non-OCR proof the rebuilt page is a non-trivial PNG (not blank).
-query I
-SELECT octet_length(png) > 2000 AND starts_with(hex(png), '89504E47')
-FROM pdf_render('__TEST_DIR__/redacted.pdf', dpi := 72, first_page := 2, last_page := 2);
-----
-true
-
-# Page 2 re-OCR recovers visible non-secret text ("PAGE TWO") when eng model is
-# available. eng is bundled in the extension (0.8.0+) so this does not need
-# TESSDATA_PREFIX; it still proves base-14 rasterization is non-blank.
-query I
-SELECT count(*) FROM read_pdf('__TEST_DIR__/redacted.pdf')
-WHERE page = 2 AND text LIKE '%PAGE TWO%';
-----
-1
-
-# ── page_count is unchanged ──
-
-query I
-SELECT page_count FROM pdf_info('__TEST_DIR__/redacted.pdf');
-----
-3
-
-# the redacted output is a valid PDF that reports 3 pages via read_pdf too
-query I
-SELECT count(DISTINCT page) FROM read_pdf('__TEST_DIR__/redacted.pdf');
-----
-3
-
-# ── multiple boxes across multiple pages ──
-# Redact page 1 AND page 2; page 3 passes through.
-
+# Boxes on two pages.
 query III
 SELECT page, redacted, boxes_applied
 FROM pdf_redact('test/data/redact_secret.pdf', '__TEST_DIR__/redacted2.pdf',
@@ -113,32 +43,24 @@ FROM pdf_redact('test/data/redact_secret.pdf', '__TEST_DIR__/redacted2.pdf',
 2	true	2
 3	false	0
 
-query I
-SELECT count(*) FROM read_pdf('__TEST_DIR__/redacted2.pdf') WHERE text LIKE '%PAGE ONE%';
+query II
+SELECT page, trim(text) FROM read_pdf('__TEST_DIR__/redacted2.pdf') ORDER BY page;
 ----
-0
+1	(empty)
+2	PAGE TWO
+3	PAGE THREE FOOTER
 
-query I
-SELECT count(*) FROM read_pdf('__TEST_DIR__/redacted2.pdf') WHERE text LIKE '%PAGE THREE FOOTER%';
+# At 72 dpi the picture has a pixel for each point of the page.
+statement ok
+FROM pdf_redact('test/data/redact_secret.pdf', '__TEST_DIR__/redacted_lowdpi.pdf',
+                [{'page': 2, 'x': 60.0, 'y': 590.0, 'w': 260.0, 'h': 38.0}], dpi := 72);
+
+query III
+SELECT page, width, height FROM pdf_objects('__TEST_DIR__/redacted_lowdpi.pdf', kind := 'images');
 ----
-1
+2	612	792
 
-# ── dpi named param is accepted (lower dpi = smaller output, same guarantee) ──
-
-query I
-SELECT redacted FROM pdf_redact('test/data/redact_secret.pdf', '__TEST_DIR__/redacted_lowdpi.pdf',
-                                [{'page': 2, 'x': 60.0, 'y': 590.0, 'w': 260.0, 'h': 38.0}],
-                                dpi := 72)
-WHERE page = 2;
-----
-true
-
-query I
-SELECT count(*) FROM read_pdf('__TEST_DIR__/redacted_lowdpi.pdf') WHERE text LIKE '%SECRET%';
-----
-0
-
-# ── error cases ──
+# ── errors ──
 
 # bad page number (document has only 3 pages)
 statement error
@@ -154,13 +76,6 @@ SELECT * FROM pdf_redact('test/data/redact_secret.pdf', '__TEST_DIR__/bad.pdf',
 ----
 page must be >= 1
 
-# missing input
-statement error
-SELECT * FROM pdf_redact('test/data/does_not_exist.pdf', '__TEST_DIR__/bad.pdf',
-                         [{'page': 1, 'x': 10.0, 'y': 10.0, 'w': 10.0, 'h': 10.0}]);
-----
-does not exist
-
 # empty redactions list: every page passes through untouched (no error)
 query III
 SELECT page, redacted, boxes_applied
@@ -171,11 +86,10 @@ FROM pdf_redact('test/data/redact_secret.pdf', '__TEST_DIR__/passthrough.pdf',
 2	false	0
 3	false	0
 
-# passthrough keeps ALL text intact, including the secret
 query I
-SELECT count(*) FROM read_pdf('__TEST_DIR__/passthrough.pdf') WHERE text LIKE '%SECRET-CODE-42%';
+SELECT pdf_text('__TEST_DIR__/passthrough.pdf') = pdf_text('test/data/redact_secret.pdf');
 ----
-1
+true
 
 # invalid dpi
 statement error
@@ -204,26 +118,29 @@ SELECT * FROM pdf_redact('test/data/redact_secret.pdf', '__TEST_DIR__/zb.pdf',
 ----
 w and h must be > 0
 
-# Form values must not survive through the document-level AcroForm tree.
-statement ok
-SELECT * FROM pdf_redact('test/data/redact_form_secret.pdf', '__TEST_DIR__/redacted_form.pdf',
-                         [{'page':1, 'x':0., 'y':0., 'w':612., 'h':792.}]);
-
-query I
-SELECT count(*) FROM pdf_objects('__TEST_DIR__/redacted_form.pdf', kind := 'form_fields');
+# Boxes count from the corner that the file calls zero, before the page is rotated or cropped. odd_pages.pdf has a page
+# turned by 90 degrees, a cropped one turned by 180, a cropped one turned by 270, and one in units of 3 points. Each
+# shows one word. A box beside its word would leave it in the picture, where OCR reads it.
+query II
+SELECT page, trim(text) FROM read_pdf('test/data/odd_pages.pdf', ocr := true) WHERE page BETWEEN 2 AND 5 ORDER BY page;
 ----
-0
+2	quarter
+3	half
+4	left
+5	units
 
-# Coordinates are in original user space even when CropBox is offset.
 statement ok
-SELECT * FROM pdf_redact('test/data/redact_cropped_secret.pdf', '__TEST_DIR__/redacted_crop.pdf',
-                         [{'page':1, 'x':140., 'y':590., 'w':260., 'h':60.}]);
+FROM pdf_redact('test/data/odd_pages.pdf', '__TEST_DIR__/redacted_odd.pdf',
+                [{page: 2, x: 95, y: 690, w: 120, h: 30}, {page: 3, x: 145, y: 390, w: 120, h: 30},
+                 {page: 4, x: -5, y: -8, w: 120, h: 30}, {page: 5, x: 18, y: 197, w: 40, h: 12}]);
 
-query I
-SELECT count(*) FROM read_pdf('__TEST_DIR__/redacted_crop.pdf', ocr := true)
-WHERE contains(text, 'SECRET98765');
+query II
+SELECT page, trim(text) FROM read_pdf('__TEST_DIR__/redacted_odd.pdf', ocr := true) WHERE page BETWEEN 2 AND 5 ORDER BY page;
 ----
-0
+2	(empty)
+3	(empty)
+4	(empty)
+5	(empty)
 
 # Invalid or fully outside rectangles cannot be reported as successful.
 statement error

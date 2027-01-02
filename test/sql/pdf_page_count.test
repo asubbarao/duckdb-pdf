@@ -50,11 +50,11 @@ SELECT count(DISTINCT md5(png)) FROM drawn;
 ----
 2
 
-# A change of file, and a wrong file between two good ones.
+# The file that was opened last is not taken for the next one.
 query II
-SELECT pdf_page_count(f), octet_length(pdf_render(f, 1, {dpi: 10})) > 0
+SELECT pdf_page_count(f), md5(pdf_render(f, 1, {dpi: 10})) = md5(pdf_render('test/data/hello.pdf', 1, {dpi: 10}))
 FROM unnest(['test/data/two_pages.pdf', 'test/data/hello.pdf', 'test/data/two_pages.pdf']) AS t(f);
 ----
-2	true
+2	false
 1	true
-2	true
+2	false

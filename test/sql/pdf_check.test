@@ -1,5 +1,5 @@
 # name: test/sql/pdf_check.test
-# description: pdf_check lists what breaks PDF/A, and nothing for files that follow it
+# description: pdf_check lists what breaks PDF/A, and nothing for files that follow it; pdf_info says what a file claims
 # group: [sql]
 
 require pdf
@@ -34,6 +34,13 @@ SELECT DISTINCT standard FROM pdf_check('test/data/pdf_check_broken.pdf');
 ----
 PDF/A-2u
 
+# pdf_info says what a file claims, whether that is true or not.
+query II
+SELECT pdfa_part, pdfa_conformance FROM pdf_info(['test/data/pdfa.pdf', 'test/data/two_pages.pdf']) ORDER BY file;
+----
+2	B
+NULL	NULL
+
 # A level can be asked for. Level B does not want Unicode values, and part 1 numbers its clauses differently.
 query I
 SELECT count(file) FROM pdf_check('test/data/pdf_check_broken.pdf', standard := 'pdfa-2b') WHERE clause = '6.2.11.7.2';
@@ -47,11 +54,10 @@ SELECT clause, detail FROM pdf_check('test/data/pdf_check_3b.pdf', standard := '
 6.7.11	part 3
 
 # A file that claims nothing is checked as PDF/A-2b, and told that it claims nothing.
-query I
-SELECT count(file) > 0 AND bool_and(standard = 'PDF/A-2b') AND list_contains(list(clause), '6.6.2.1')
-FROM pdf_check('test/data/form.pdf');
+query II
+SELECT DISTINCT standard, detail FROM pdf_check('test/data/form.pdf') WHERE clause = '6.6.2.1';
 ----
-true
+PDF/A-2b	none
 
 # Links may have an action, and buttons a look for each state. Only a field may not do things by itself.
 query IIII
@@ -72,11 +78,6 @@ statement error
 SELECT * FROM pdf_check('test/data/pdf_check_2u.pdf', standard := 'pdfa-4');
 ----
 standard must be 'pdfa', 'pdfa-1b', 'pdfa-2b', 'pdfa-2u', 'pdfa-3b' or 'pdfa-3u' (got 'pdfa-4')
-
-statement error
-SELECT * FROM pdf_check('test/data/text_as_pdf.pdf');
-----
-pdf_check
 
 # Many files side by side. They shared one FreeType library, which is made for one thread: now and then a good font
 # 'could not be read'.

@@ -60,45 +60,11 @@ SELECT pdf_rewrite('', '{TEST_DIR}/we.pdf', {mode: 'compress'});
 ----
 Invalid Input Error: pdf_rewrite: the input path is empty
 
-statement error
-SELECT pdf_pages('test/data/hello.pdf', '', '1');
-----
-Invalid Input Error: pdf_pages: the output path is empty
-
-statement error
-SELECT pdf_pages('test/data/hello.pdf', 'test/data', '1');
-----
-Invalid Input Error: pdf_pages: output 'test/data' is a directory; add a file name
-
-statement error
-SELECT pdf_pages('test/data/hello.pdf', 'no/such/dir/x.pdf', '1');
-----
-Invalid Input Error: pdf_pages: output directory 'no/such/dir' does not exist
-
+# The others check them too.
 statement error
 SELECT pdf_pages('test/data', '{TEST_DIR}/we.pdf', '1');
 ----
 Invalid Input Error: pdf_pages: input 'test/data' is a directory, not a file
-
-statement error
-SELECT pdf_pages('', '{TEST_DIR}/we.pdf', '1');
-----
-Invalid Input Error: pdf_pages: the input path is empty
-
-statement error
-SELECT pdf_merge(['test/data/hello.pdf'], '');
-----
-Invalid Input Error: pdf_merge: the output path is empty
-
-statement error
-SELECT pdf_merge(['test/data/hello.pdf'], 'test/data');
-----
-Invalid Input Error: pdf_merge: output 'test/data' is a directory; add a file name
-
-statement error
-SELECT pdf_merge(['test/data/hello.pdf'], 'no/such/dir/x.pdf');
-----
-Invalid Input Error: pdf_merge: output directory 'no/such/dir' does not exist
 
 statement error
 SELECT pdf_merge(['test/data'], '{TEST_DIR}/we.pdf');
@@ -106,24 +72,9 @@ SELECT pdf_merge(['test/data'], '{TEST_DIR}/we.pdf');
 Invalid Input Error: pdf_merge: input 'test/data' is a directory, not a file
 
 statement error
-SELECT pdf_merge([''], '{TEST_DIR}/we.pdf');
+SELECT pdf_merge(['test/data/hello.pdf'], '');
 ----
-Invalid Input Error: pdf_merge: the input path is empty
-
-statement error
-FROM pdf_redact('test/data/hello.pdf', '', [{page: 1, x: 1, y: 1, w: 9, h: 9}]);
-----
-Invalid Input Error: pdf_redact: the output path is empty
-
-statement error
-FROM pdf_redact('test/data/hello.pdf', 'test/data', [{page: 1, x: 1, y: 1, w: 9, h: 9}]);
-----
-Invalid Input Error: pdf_redact: output 'test/data' is a directory; add a file name
-
-statement error
-FROM pdf_redact('test/data/hello.pdf', 'no/such/dir/x.pdf', [{page: 1, x: 1, y: 1, w: 9, h: 9}]);
-----
-Invalid Input Error: pdf_redact: output directory 'no/such/dir' does not exist
+Invalid Input Error: pdf_merge: the output path is empty
 
 statement error
 FROM pdf_redact('test/data', '{TEST_DIR}/we.pdf', [{page: 1, x: 1, y: 1, w: 9, h: 9}]);
@@ -131,24 +82,9 @@ FROM pdf_redact('test/data', '{TEST_DIR}/we.pdf', [{page: 1, x: 1, y: 1, w: 9, h
 Invalid Input Error: pdf_redact: input 'test/data' is a directory, not a file
 
 statement error
-FROM pdf_redact('', '{TEST_DIR}/we.pdf', [{page: 1, x: 1, y: 1, w: 9, h: 9}]);
+FROM pdf_redact('test/data/hello.pdf', '', [{page: 1, x: 1, y: 1, w: 9, h: 9}]);
 ----
-Invalid Input Error: pdf_redact: the input path is empty
-
-statement error
-FROM pdf_sign('test/data/hello.pdf', '', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
-----
-Invalid Input Error: pdf_sign: the output path is empty
-
-statement error
-FROM pdf_sign('test/data/hello.pdf', 'test/data', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
-----
-Invalid Input Error: pdf_sign: output 'test/data' is a directory; add a file name
-
-statement error
-FROM pdf_sign('test/data/hello.pdf', 'no/such/dir/x.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
-----
-Invalid Input Error: pdf_sign: output directory 'no/such/dir' does not exist
+Invalid Input Error: pdf_redact: the output path is empty
 
 statement error
 FROM pdf_sign('test/data', '{TEST_DIR}/we.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
@@ -156,19 +92,9 @@ FROM pdf_sign('test/data', '{TEST_DIR}/we.pdf', 'test/data/sign_cert.pem', 'test
 Invalid Input Error: pdf_sign: input 'test/data' is a directory, not a file
 
 statement error
-FROM pdf_sign('', '{TEST_DIR}/we.pdf', 'test/data/sign_cert.pem', 'test/data/sign_key.pem');
-----
-Invalid Input Error: pdf_sign: the input path is empty
-
-statement error
 COPY (SELECT 1) TO 'no/such/dir/x.pdf' (FORMAT pdf);
 ----
 COPY TO (FORMAT pdf): output directory 'no/such/dir' does not exist
-
-statement error
-SELECT write_pdf('x', 'no/such/dir/x.pdf');
-----
-Invalid Input Error: write_pdf: output directory 'no/such/dir' does not exist
 
 statement error
 SELECT write_pdf('x', '');

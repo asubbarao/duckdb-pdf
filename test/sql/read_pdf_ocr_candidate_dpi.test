@@ -1,32 +1,18 @@
 # name: test/sql/read_pdf_ocr_candidate_dpi.test
-# description: candidate OCR resolutions and provenance columns
+# description: at which resolution a page is read
 # group: [sql]
 
 require pdf
 
-query I
-WITH candidates AS (
-  SELECT page, ocr_confidence, ocr_dpi_used
-  FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_retry := false, ocr_dpi := [300, 200], ocr_backend := 'tesseract')
-), single_300 AS (
-  SELECT page, ocr_confidence FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_retry := false, ocr_dpi := 300, ocr_backend := 'tesseract')
-), single_200 AS (
-  SELECT page, ocr_confidence FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_retry := false, ocr_dpi := 200, ocr_backend := 'tesseract')
-)
-SELECT bool_and(c.ocr_dpi_used IN (300, 200))
-   AND bool_and(c.ocr_confidence = greatest(a.ocr_confidence, b.ocr_confidence))
-FROM candidates c
-JOIN single_300 a USING (page)
-JOIN single_200 b USING (page);
-----
-true
+# Of several resolutions the surest reading is kept, whatever the order. At 40 dpi the letters are 6 pixels high.
+foreach list [40,150] [150,40]
 
 query I
-SELECT bool_and(ocr_dpi_used IS NULL) AND bool_and(layer_agreement IS NULL)
-FROM read_pdf('test/data/two_pages.pdf', auto_ocr := false);
+SELECT ocr_dpi_used FROM read_pdf('test/data/scanned.pdf', ocr_retry := false, ocr_dpi := {list}, ocr_backend := 'tesseract');
 ----
-true
+150
 
+endloop
 
 # A photo that was made a page of 53 inches has 72 dots per inch. Drawn at 300, its 6 megapixels would be 101. It is read at
 # 96, which gives 5,100 pixels. A letter page stays at 300.

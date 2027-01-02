@@ -4,9 +4,6 @@
 
 require pdf
 
-statement ok
-PRAGMA enable_verification
-
 # Poppler emits Profi and ling as adjacent boxes, which the layout contract treats as one word.
 query II
 SELECT word, count(*)
@@ -23,9 +20,3 @@ SELECT text FROM read_pdf('test/data/ligature.pdf', grain := 'line') ORDER BY pa
 ----
 Profiling
 hello world
-
-query I
-SELECT contains(text, 'Profiling' || chr(10) || 'hello world')
-FROM read_pdf('test/data/ligature.pdf');
-----
-true

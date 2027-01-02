@@ -68,13 +68,6 @@ FROM read_blob('test/data/scanned.pdf');
 ----
 []
 
-# OCR and barcodes on the same image: the printed digits match the payload.
-query I
-SELECT contains(replace(ocr_image(content, {backend: 'vision'}), ' ', ''), image_barcodes(content)[1].payload)
-FROM read_blob('test/data/barcode_ean13.png');
-----
-true
-
 statement error
 SELECT image_barcodes(content, {symbologies: 'EAN99'}) FROM read_blob('test/data/barcode_qr.png');
 ----

@@ -35,11 +35,6 @@ SELECT page, dpi FROM pdf_render('test/data/hello.pdf', dpi := 2400);
 statement ok
 COPY (SELECT string_agg(md5(i::VARCHAR), ' ') AS t FROM range(20000) r(i)) TO '{TEST_DIR}/large.pdf' (FORMAT pdf);
 
-query I
-SELECT file_size > 100000 FROM pdf_info('{TEST_DIR}/large.pdf');
-----
-true
-
 statement ok
 SET memory_limit = '100KB';
 

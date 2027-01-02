@@ -1,0 +1,62 @@
+# name: test/sql/ocr_external.test
+# description: ocr_backend 'external' without a server or plugin that answers, and its wrong options
+# group: [sql]
+
+require pdf
+
+# Forced OCR says what is missing; as a fallback for a page without text it leaves the page empty.
+statement error
+SELECT * FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_backend := 'external');
+----
+external OCR: give ocr_endpoint := 
+
+query II
+SELECT text, used_ocr FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'external');
+----
+(empty)	false
+
+# A server that is not there is an error, also where OCR is only a fallback: a page without its text
+# would look like an empty one.
+statement error
+SELECT * FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'external', ocr_endpoint := 'http://127.0.0.1:9/v1/chat/completions');
+----
+read_pdf: ocr_endpoint
+
+statement error
+SELECT * FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'external', ocr_endpoint := 'http://127.0.0.1:9/v1', ocr_vars := MAP {'temperature': '1'});
+----
+unknown ocr_vars key 'temperature'
+
+# One picture through a model, so that a query can choose the pages.
+statement error
+SELECT ocr_image(pdf_render('test/data/scanned.pdf', 1), {backend: 'external', endpoint: 'http://127.0.0.1:9/v1/chat/completions'});
+----
+<REGEX>:^IO Error: ocr_image: ocr_endpoint .*
+
+statement ok
+SET VARIABLE photo = (SELECT content FROM read_blob('test/data/page_photo.jpg'));
+
+statement error
+FROM ocr_image(getvariable('photo'), backend := 'external', endpoint := 'http://127.0.0.1:9/v1');
+----
+<REGEX>:^IO Error: ocr_image: ocr_endpoint .*
+
+statement error
+SELECT ocr_image('no picture'::BLOB, {backend: 'external', endpoint: 'http://127.0.0.1:9/v1'});
+----
+could not decode image BLOB
+
+statement error
+SELECT ocr_image(getvariable('photo'), {backend: 'external'});
+----
+needs endpoint
+
+statement error
+SELECT ocr_image(getvariable('photo'), {endpoint: 'http://127.0.0.1:9/v1'});
+----
+endpoint needs backend: 'external'
+
+statement error
+SELECT ocr_image(getvariable('photo'), {backend: 'external', endpoint: 'http://127.0.0.1:9/v1', format: 'tsv'});
+----
+format must be 'text'

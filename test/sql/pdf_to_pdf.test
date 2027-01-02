@@ -1,67 +1,40 @@
 # name: test/sql/pdf_to_pdf.test
-# description: to_pdf scalar — convert office/markup docs to PDF via LibreOffice
+# description: to_pdf converts office and markup documents through LibreOffice
 # group: [sql]
 
 require pdf
 
-statement ok
-PRAGMA enable_verification
-
-# ── graceful-require (CI-safe, no converter installed) ────────────────────
-#
-# When no LibreOffice converter is available, to_pdf must fail loudly with an
-# actionable message naming LibreOffice — never silently. This is the default
-# Missing input errors BEFORE LibreOffice is ever resolved or launched — this
-# keeps the error path spawn-free on machines that DO have LibreOffice (a
-# headless soffice launch per call bounces the macOS Dock) and makes the test
-# uniform on CI runners that have no soffice at all.
-
+# A missing input is an error before LibreOffice is looked for or started: on a Mac each start bounces an icon in the
+# Dock, and CI has no LibreOffice at all.
 statement error
 SELECT to_pdf('test/data/does_not_exist.docx');
 ----
-does not exist
+to_pdf: input file 'test/data/does_not_exist.docx' does not exist
 
-statement error
-SELECT to_pdf('test/data/does_not_exist.docx', '/tmp/out.pdf');
-----
-does not exist
-
-# ── positive path (opt-in; only runs when LibreOffice is wired up) ─────────
-#
-# Set LIBREOFFICE_PATH to the soffice binary to exercise a real conversion, e.g.
-#   brew install --cask libreoffice
+# The path of the soffice binary, for a real conversion:
 #   LIBREOFFICE_PATH=/Applications/LibreOffice.app/Contents/MacOS/soffice make test
-# Everything below is skipped unless that env var is present, so the suite stays
-# green on machines (and CI) with no converter installed.
 require-env LIBREOFFICE_PATH
 
-# Generate a tiny HTML fixture at test time (LibreOffice converts html -> pdf),
-# so nothing binary is checked into the repo.
 statement ok
 COPY (SELECT '<html><body><h1>to_pdf hello</h1><p>DuckDB pdf extension</p></body></html>' AS html)
 TO '__TEST_DIR__/to_pdf_fixture.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER '');
 
-# Two-arg form: explicit output path. Result is the output path and ends in .pdf.
 query I
-SELECT ends_with(to_pdf('__TEST_DIR__/to_pdf_fixture.html', '__TEST_DIR__/to_pdf_explicit.pdf'), '.pdf');
+SELECT ends_with(to_pdf('__TEST_DIR__/to_pdf_fixture.html', '__TEST_DIR__/to_pdf_explicit.pdf'), 'to_pdf_explicit.pdf');
 ----
 true
 
-# The produced PDF is a real PDF that read_pdf can read back.
+# Without an output path, the PDF is next to the input.
 query I
-SELECT length(trim(string_agg(text, ''))) > 0
-FROM read_pdf('__TEST_DIR__/to_pdf_explicit.pdf');
+SELECT ends_with(to_pdf('__TEST_DIR__/to_pdf_fixture.html'), 'to_pdf_fixture.pdf');
 ----
 true
 
-# One-arg form: output is written next to the input with the ext swapped to .pdf.
+foreach file explicit fixture
+
 query I
-SELECT ends_with(to_pdf('__TEST_DIR__/to_pdf_fixture.html'), '.pdf');
+SELECT contains(text, 'to_pdf hello') AND contains(text, 'DuckDB pdf extension') FROM read_pdf('__TEST_DIR__/to_pdf_{file}.pdf');
 ----
 true
 
-query I
-SELECT count(*) >= 1
-FROM read_pdf('__TEST_DIR__/to_pdf_fixture.pdf');
-----
-true
+endloop

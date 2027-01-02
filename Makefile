@@ -45,7 +45,7 @@ endif
 endif
 
 INSTALL_HTTPFS_INTO_REPOSITORY = ./build/$(1)/duckdb -no-agent -c \
-	"SET extension_directory = '$(PROJ_DIR)build/$(1)/repository'; INSTALL httpfs; INSTALL quack;"
+	"SET extension_directory = '$(PROJ_DIR)build/$(1)/repository'; INSTALL httpfs;"
 
 httpfs_into_repository_release:
 	$(call INSTALL_HTTPFS_INTO_REPOSITORY,release)

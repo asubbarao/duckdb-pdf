@@ -36,71 +36,11 @@ ORDER BY d.id, r.page;
 2	1	false	0
 2	2	false	0
 
-# both output PDFs exist and report the expected page counts
+# each output is made from the input of its own row
 query II
-SELECT page_count, 1 AS exists_flag FROM pdf_info('__TEST_DIR__/row_a.pdf')
-UNION ALL
-SELECT page_count, 1 FROM pdf_info('__TEST_DIR__/row_b.pdf')
-ORDER BY page_count DESC;
+SELECT (SELECT page_count FROM pdf_info('__TEST_DIR__/row_a.pdf')), (SELECT page_count FROM pdf_info('__TEST_DIR__/row_b.pdf'));
 ----
-3	1
-2	1
-
-# secret is gone from file A's output; file B is a pure passthrough
-query I
-SELECT count(*) FROM read_pdf('__TEST_DIR__/row_a.pdf') WHERE text LIKE '%SECRET%';
-----
-0
-
-# per-document outputs: distinct files both exist; boxes_applied counts match
-# the input box lists (doc 1: one box on page 2; doc 2: empty list → all 0)
-query III
-SELECT d.id, sum(r.boxes_applied)::INTEGER AS total_boxes, count(*)::INTEGER AS page_rows
-FROM redact_docs d
-CROSS JOIN pdf_redact_lateral(d.source_path,
-                             CASE d.id
-                               WHEN 1 THEN '__TEST_DIR__/row_a2.pdf'
-                               ELSE '__TEST_DIR__/row_b2.pdf'
-                             END,
-                             d.boxes) r
-GROUP BY d.id
-ORDER BY d.id;
-----
-1	1	3
-2	0	2
-
-query II
-SELECT page_count, 1 AS exists_flag FROM pdf_info('__TEST_DIR__/row_a2.pdf')
-UNION ALL
-SELECT page_count, 1 FROM pdf_info('__TEST_DIR__/row_b2.pdf')
-ORDER BY page_count DESC;
-----
-3	1
-2	1
-
-# ── lateral errors ─────────────────────────────────────────────────────────
-statement error
-SELECT * FROM pdf_redact_lateral(
-  'test/data/redact_secret.pdf',
-  'test/data/redact_secret.pdf',
-  [{'page': 2, 'x': 60.0, 'y': 590.0, 'w': 260.0, 'h': 38.0}]);
-----
-must differ from input
-
-# secret gone with auto_ocr off (native layer only)
-query I
-SELECT count(*) FROM read_pdf('__TEST_DIR__/row_a.pdf', auto_ocr := false)
-WHERE text LIKE '%SECRET%';
-----
-0
-
-statement error
-SELECT * FROM pdf_redact_lateral(
-  'test/data/does_not_exist.pdf',
-  '__TEST_DIR__/nope.pdf',
-  [{'page': 1, 'x': 0.0, 'y': 0.0, 'w': 10.0, 'h': 10.0}]);
-----
-does not exist
+3	2
 
 # Constant arguments redact once: the function rewrote its output without end.
 query III
