@@ -3755,15 +3755,13 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 				}
 			} else {
 				take(PREPARED, read_part());
-			}
-			// Once more where the readings so far do not agree.
-			static constexpr double AGREE = 0.4;
-			if (!is_vision && Unread(held, FindAgreed(readings)) > AGREE) {
 				tesseract.psm = tesseract::PSM_SPARSE_TEXT;
 				take(SPARSE, read_part());
 				tesseract.psm = opt.psm;
 			}
 			if (is_vision) {
+				// Once more in small pieces where the readings so far do not agree.
+				static constexpr double AGREE = 0.4;
 				take(SMALL_PIECES, ReadWithVision(part.picture.get(), part.frame, part.points, vision,
 				                                  tiles_of(SMALL_TILE, 7, AGREE, FindAgreed(readings))));
 			}

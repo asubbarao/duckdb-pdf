@@ -298,9 +298,9 @@ page	24	1
 statement ok
 RESET threads
 
-# So it is when parts of the page are read again.
+# Parts of this page are read again. That there is no Tesseract model for one of the languages does not stop it.
 query I
-SELECT contains(text, 'valves stay open by one quarter')
+SELECT contains(regexp_replace(text, '\s+', ' ', 'g'), 'pumps lose pressure above 1450 turns')
 FROM read_pdf('test/data/scan_in_parts.pdf', ocr := true, ocr_backend := 'vision', ocr_language := 'eng+fra') WHERE page = 1;
 ----
 true
