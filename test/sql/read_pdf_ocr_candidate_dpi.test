@@ -4,8 +4,8 @@
 
 require pdf
 
-# Of several resolutions the surest reading is kept, whatever the order. At 40 dpi the letters are 6 pixels high.
-foreach list [40,150] [150,40]
+# Of several resolutions the surest reading is kept, whatever the order. At 20 dpi the letters are 3 pixels high.
+foreach list [20,150] [150,20]
 
 query I
 SELECT ocr_dpi_used FROM read_pdf('test/data/scanned.pdf', ocr_retry := false, ocr_dpi := {list}, ocr_backend := 'tesseract');

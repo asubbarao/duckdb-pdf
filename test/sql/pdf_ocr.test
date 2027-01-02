@@ -111,9 +111,9 @@ endloop
 # Of several resolutions the surest reading is written. pdf_ocr used to ignore the list.
 query I
 WITH listed AS (
-  SELECT mean_confidence AS c FROM pdf_ocr('test/data/scanned.pdf', '{TEST_DIR}/ocr_list.pdf', ocr_retry := false, ocr_dpi := [40, 150])
+  SELECT mean_confidence AS c FROM pdf_ocr('test/data/scanned.pdf', '{TEST_DIR}/ocr_list.pdf', ocr_retry := false, ocr_dpi := [20, 150])
 ), low AS (
-  SELECT mean_confidence AS c FROM pdf_ocr('test/data/scanned.pdf', '{TEST_DIR}/ocr_40.pdf', ocr_retry := false, ocr_dpi := 40)
+  SELECT mean_confidence AS c FROM pdf_ocr('test/data/scanned.pdf', '{TEST_DIR}/ocr_20.pdf', ocr_retry := false, ocr_dpi := 20)
 ), high AS (
   SELECT mean_confidence AS c FROM pdf_ocr('test/data/scanned.pdf', '{TEST_DIR}/ocr_150.pdf', ocr_retry := false, ocr_dpi := 150)
 )

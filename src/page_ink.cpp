@@ -76,10 +76,22 @@ static bool HoldsLightLetters(Pix *grey, Pix *piece, int left, int top, double s
 	return letters >= FEW;
 }
 
+// Whether something light lies on a dark page that can be a sheet or a label. Light letters on black are smaller.
+static bool HoldsPaper(Pix *grey, int dark, int dpi) {
+	const PixHolder light(pixThresholdToBinary(grey, dark));
+	if (light) {
+		pixInvert(light.get(), light.get());
+	}
+	const auto pieces = PieceBoxes(light.get());
+	return std::any_of(pieces.begin(), pieces.end(),
+	                   [&](const PixelRect &piece) { return 2 * piece.Width() > dpi && 15 * piece.Height() > dpi; });
+}
+
 void ClearBed(Pix *grey, int dpi) {
 	static constexpr int LOOK_AT = 800;   // pixels of the longer side; letters are thin then
 	static constexpr int DARK = 110;      // the bed, with its light specks
 	static constexpr double LEAST = 0.01; // of the page
+	static constexpr double MOSTLY = 0.7; // a dark page, or a small sheet on the bed
 	const int width = pixGetWidth(grey), height = pixGetHeight(grey);
 	const float scale = static_cast<float>(LOOK_AT) / static_cast<float>(std::max(width, height));
 	if (scale >= 0.5f) {
@@ -103,7 +115,7 @@ void ClearBed(Pix *grey, int dpi) {
 	const PixHolder bed(pixOpenBrick(nullptr, light.get(), STROKE, STROKE));
 	l_int32 pixels = 0;
 	pixCountPixels(bed.get(), &pixels, nullptr);
-	if (pixels < LEAST * columns * rows) {
+	if (pixels < LEAST * columns * rows || (pixels > MOSTLY * columns * rows && !HoldsPaper(grey, DARK, dpi))) {
 		return;
 	}
 	const Pieces pieces(bed.get(), 4);

@@ -17,18 +17,19 @@ SET threads = 1;
 statement ok
 CREATE TABLE by_one AS FROM words_read();
 
-statement ok
-SET threads = 4;
+foreach threads 2 4
 
 statement ok
-CREATE TABLE by_four AS FROM words_read();
+SET threads = {threads};
 
 query I
-SELECT count(*) FROM (FROM by_one EXCEPT FROM by_four);
+SELECT count(*) FROM (FROM by_one EXCEPT ALL FROM words_read());
 ----
 0
 
+endloop
+
 query I
-SELECT count(*) > 5 FROM by_one;
+SELECT count(DISTINCT filename) FROM by_one;
 ----
-true
+4

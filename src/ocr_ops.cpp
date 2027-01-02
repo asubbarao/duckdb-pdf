@@ -3253,7 +3253,7 @@ static void Vote(std::vector<WordsResult> &readings, const std::vector<Region> &
 		}
 	}
 	const auto cover = [](const Candidate &one, const Candidate &other) {
-		return one.region == other.region ? one.place.Covered(other.place) : 0;
+		return one.place.Covered(other.place);
 	};
 	const auto votes_of = [&](const Candidate &one) {
 		return (readings[one.reading].backend_used == Backend::Tesseract ? TESSERACT : 1) *
