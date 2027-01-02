@@ -35,7 +35,7 @@ true
 statement error
 SELECT * FROM read_pdf('test/data/halftone_claims.pdf', ocr_smooth := -0.1);
 ----
-ocr_smooth must be between 0 and 50
+read_pdf: ocr_smooth must be between 0 and 50
 
 statement error
 SELECT * FROM ocr_image(pdf_render('test/data/halftone_claims.pdf', 1), ocr_smooth := 50.1);

@@ -6,6 +6,7 @@
 
 #include <map>
 #include <numeric>
+#include <tuple>
 
 namespace duckdb {
 namespace pdf {
@@ -814,6 +815,26 @@ std::vector<LayoutWord> LayoutToReadingCoords(const std::vector<LayoutWord> &wor
 	return reading;
 }
 
+// Whether a word on one side of a gutter stands beside one on the other. Where none does, such as under a short title
+// in the middle of the page, there are no columns, and the page is read from top to bottom.
+static bool LayoutHasTextBeside(const std::vector<LayoutWord> &words, const std::pair<double, double> &gutter) {
+	std::vector<const LayoutWord *> by_top;
+	for (const auto &word : words) {
+		by_top.push_back(&word);
+	}
+	std::sort(by_top.begin(), by_top.end(),
+	          [](const LayoutWord *a, const LayoutWord *b) { return std::tie(a->y0, a->x0) < std::tie(b->y0, b->x0); });
+	double bottom[2] = {-1e300, -1e300}; // of each side so far
+	for (const auto *word : by_top) {
+		const bool is_right = word->x0 + word->x1 > gutter.first + gutter.second;
+		if (word->y0 < bottom[!is_right]) {
+			return true;
+		}
+		bottom[is_right] = MaxValue<double>(bottom[is_right], word->y1);
+	}
+	return false;
+}
+
 std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, double page_width, double page_height,
                                        std::vector<std::pair<double, double>> *accepted_gutters) {
 	std::vector<int32_t> band_of(words.size(), 0);
@@ -935,7 +956,8 @@ std::vector<int32_t> LayoutColumnBands(const std::vector<LayoutWord> &words, dou
 	auto between_columns = [&](std::vector<std::pair<double, double>> found, bool only_values) {
 		found.erase(std::remove_if(found.begin(), found.end(),
 		                           [&](const std::pair<double, double> &gutter) {
-			                           return LayoutPartsRows(body_words, gutter, only_values);
+			                           return !LayoutHasTextBeside(body_words, gutter) ||
+			                                  LayoutPartsRows(body_words, gutter, only_values);
 		                           }),
 		            found.end());
 		return found;

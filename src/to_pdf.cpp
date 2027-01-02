@@ -468,8 +468,8 @@ static string ConvertToPdf(const string &input_path, const string &output_path) 
 
 // Default output path: the input path with its extension swapped to `.pdf`.
 static string DefaultPdfOutput(const string &input_path) {
-	const string dir = PdfOpsParentDir(input_path);
-	return (dir.empty() ? dir : dir + PATH_SEPARATOR) + PdfOpsStem(input_path) + ".pdf";
+	const auto slash = input_path.find_last_of("/\\");
+	return input_path.substr(0, slash == string::npos ? 0 : slash + 1) + PdfOpsStem(input_path) + ".pdf";
 }
 
 static void ToPdfFun(DataChunk &args, ExpressionState &state, Vector &result) {

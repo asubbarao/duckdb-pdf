@@ -68,11 +68,9 @@ static Value PdfParseDateOrNull(const string &raw) {
 	if (len >= 2) {
 		take(2, second);
 	}
-	if (month < 1 || month > 12 || day < 1 || day > 31) {
-		return Value(LogicalType::TIMESTAMP);
-	}
 	date_t date;
-	if (!Date::TryFromDate((int32_t)year, (int32_t)month, (int32_t)day, date)) {
+	if (!Time::IsValidTime(hour, minute, second, 0) ||
+	    !Date::TryFromDate((int32_t)year, (int32_t)month, (int32_t)day, date)) {
 		return Value(LogicalType::TIMESTAMP);
 	}
 	dtime_t time = Time::FromTime((int32_t)hour, (int32_t)minute, (int32_t)second, 0);

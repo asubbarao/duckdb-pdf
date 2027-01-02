@@ -40,6 +40,16 @@ SELECT count(*) FROM pdf_objects('test/data/hello.pdf', kind := 'changes');
 ----
 0
 
+# An offset with more digits than any file has bytes.
+statement ok
+COPY (SELECT content || 'startxref\x0A99999999999999999999\x0A%%EOF\x0A'::BLOB FROM read_blob('test/data/hello.pdf'))
+TO '{TEST_DIR}/far_offset.pdf' (FORMAT blob);
+
+query I
+SELECT startxref_offset FROM pdf_objects('{TEST_DIR}/far_offset.pdf', kind := 'revisions');
+----
+9223372036854775807
+
 # The form as it was signed.
 statement ok
 SELECT pdf_rewrite('test/data/altered_form.pdf', '__TEST_DIR__/as_signed.pdf', {mode: 'revision', revision: 0});

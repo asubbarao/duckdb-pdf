@@ -309,8 +309,8 @@ static Result OcrBitmap(const poppler::image &img, const pdf_ocr::Options &opt,
 		return recognize(reinterpret_cast<const unsigned char *>(img.const_data()), img.width(), img.height(),
 		                 img.bytes_per_row(), pdf_ocr::ImageFormat::ARGB32, opt);
 	} catch (const std::exception &e) {
-		pdf_interrupt::Check(); // a cancelled query looks like a failure
-		throw IOException("%s", string(e.what()));
+		pdf_interrupt::Check();                             // a cancelled query looks like a failure
+		throw IOException("%s", ErrorData(e).RawMessage()); // DuckDB's exceptions are JSON
 	}
 }
 

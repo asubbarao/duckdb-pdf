@@ -256,6 +256,12 @@ SELECT pdf_merge(['test/data/hello.pdf', '{TEST_DIR}/first.pdf'], '{TEST_DIR}/fi
 ----
 pdf_merge: output path must differ from input path
 
+# The same file by another name; the message gives the name of the input.
+statement error
+SELECT pdf_merge(['{TEST_DIR}/./first.pdf'], '{TEST_DIR}/first.pdf');
+----
+<REGEX>:.*must differ from input path '[^']*/\./first.pdf'.*
+
 # Page numbers are padded, so that the files sort in the order of the pages.
 query I
 SELECT list(parse_filename(file) ORDER BY page)[9:]

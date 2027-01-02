@@ -15,6 +15,12 @@ SELECT DISTINCT source, page FROM read_pdf_words('test/data/formula_text.pdf', a
 ----
 text	1
 
+# The icon of a sticky note is not a scan either. OCR took 15 seconds for it and read "(ik,".
+query II
+SELECT used_ocr, text FROM read_pdf('test/data/form_annots.pdf');
+----
+false	(empty)
+
 # A page number over a scan is short too, and there the scan is read.
 query I
 SELECT DISTINCT source FROM read_pdf_words('test/data/scan_under_page_stamp.pdf', auto_ocr := true) WHERE page = 1;
