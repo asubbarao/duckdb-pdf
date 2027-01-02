@@ -223,6 +223,11 @@ PdfResult RenderSearchablePdf(const unsigned char *data, int width, int height, 
 // std::runtime_error on undecodable input or hard OCR failure when
 // best_effort is false. External backend is not supported on this entry
 // (decode → SetImage is tesseract/leptonica only).
+// The share of the letters of a picture that are in none of these boxes, in points from the top left corner. 0 when
+// there are too few of them to tell.
+double UnreadLetters(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format, int dpi,
+                     const std::vector<Box> &words);
+
 TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Options &opt);
 
 // Clockwise degrees that straighten the page in an encoded image, or 0 when it is straight,

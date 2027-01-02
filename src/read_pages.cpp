@@ -17,6 +17,7 @@ struct ReadPdfGlobalState : public PdfPageScan {
 	bool needs_page = false;
 	bool needs_native_text = false;
 	bool needs_ocr = false;
+	bool needs_unread = false;
 	bool needs_label = false;
 };
 
@@ -47,6 +48,7 @@ static unique_ptr<GlobalTableFunctionState> ReadPdfInitGlobal(ClientContext &con
 	for (auto column_id : g->column_ids) {
 		g->needs_ocr =
 		    g->needs_ocr || column_id == 3 || column_id == 7 || column_id == 8 || (column_id >= 10 && column_id <= 15);
+		g->needs_unread = g->needs_unread || column_id == 13;
 		g->needs_native_text = g->needs_native_text || column_id == 6;
 		g->needs_page = g->needs_page || column_id == 4 || column_id == 5;
 		g->needs_label = g->needs_label || column_id == 9;
@@ -143,6 +145,8 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 				ocr_confidence = static_cast<double>(ocr.confidence);
 			}
 			// else: keep native (possibly empty on image-only pages)
+		} else if (page && g.needs_unread) {
+			ocr_unread = DrawnBesideText(page);
 		}
 		if (page) {
 			text = TrimPdfPageText(std::move(text));
@@ -191,7 +195,7 @@ static void ReadPdfScan(ClientContext &context, TableFunctionInput &data_p, Data
 				OutStringOrNull(out, count, ocr_engine);
 				break;
 			case 13:
-				has_ocr_dpi_used ? OutDouble(out, count, ocr_unread) : OutDoubleNull(out, count);
+				has_ocr_dpi_used || ocr_unread > 0 ? OutDouble(out, count, ocr_unread) : OutDoubleNull(out, count);
 				break;
 			case 14:
 				OutStringOrNull(out, count, ocr_missing_language);

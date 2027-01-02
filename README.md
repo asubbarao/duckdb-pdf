@@ -591,7 +591,8 @@ A page that reads well is read once. `ocr_engine` says which engine read the pag
 
 - `ocr_unsure` is the share of the text on the page, 0 to 1, that may be wrong. In `read_pdf_words` these are the words with
   a `confidence` of 50 or less.
-- `ocr_unread` is the share of the letters, 0 to 1, that are in no word.
+- `ocr_unread` is the share of the letters, 0 to 1, that are in no word. A page with a text layer has it too when letters
+  are drawn there as shapes: some programs write headings so, and the text lacks them. `ocr := true` reads them.
 
 Notes by hand, maps and drawings have much of both. So this finds every page that needs another look, such as by
 [a vision model](#a-vision-model-on-your-own-machine):

@@ -3875,6 +3875,25 @@ TextResult RecognizeText(const unsigned char *data, int width, int height, int b
 	return read;
 }
 
+double UnreadLetters(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format, int dpi,
+                     const std::vector<Box> &words) {
+	const PixHolder grey = GreyPicture(data, width, height, bytes_per_row, format);
+	auto letters = grey ? FindWriting(grey.get(), dpi).letters : std::vector<Box>();
+	const double point = dpi / 72.0;
+	for (auto &letter : letters) {
+		letter = {letter.x0 / point, letter.y0 / point, letter.x1 / point, letter.y1 / point};
+	}
+	std::vector<Word> places(words.size());
+	for (size_t i = 0; i < words.size(); i++) {
+		places[i].x0 = words[i].x0;
+		places[i].y0 = words[i].y0;
+		places[i].x1 = words[i].x1;
+		places[i].y1 = words[i].y1;
+	}
+	const double unread = Unread(letters, places);
+	return unread * static_cast<double>(letters.size()) >= FEW_LETTERS ? unread : 0;
+}
+
 WordsResult RecognizeWords(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
                            const Options &opt) {
 	if (opt.backend == Backend::External) {
