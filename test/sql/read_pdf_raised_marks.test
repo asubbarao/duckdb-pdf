@@ -1,0 +1,17 @@
+# name: test/sql/read_pdf_raised_marks.test
+# description: a raised footnote mark leaves the row of a table whole with layout := 'physical'
+# group: [sql]
+
+require pdf
+
+# The mark of January stands behind its first value, that of March before the month. The headline is as high as the two
+# small rows beside it, which stay apart.
+query I
+SELECT unnest(regexp_split_to_array(trim(regexp_replace(text, '[ ]+', ' ', 'g')), '\s*\n\s*'))
+FROM read_pdf('test/data/raised_marks.pdf', layout := 'physical');
+----
+January -- 1 32,071 15,713
+February 10,790 27,588 10,326
+2 March 9,204 31,610 20,017
+Headline first small row
+second small row

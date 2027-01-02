@@ -1,0 +1,59 @@
+--- a/poppler/TextOutputDev.cc
++++ b/poppler/TextOutputDev.cc
+@@ -116,6 +116,16 @@
+ // e.g., distance between subscript or superscript and the primary
+ // baseline, as a fraction of the font size.
+ #define maxIntraLineDelta 0.5
++// How many times as large as a raised mark, such as the number of a
++// footnote, the type of its line can be.
++#define maxRaisedRatio 1.8
++
++// How far apart the baselines of two fragments of one row can be: half of
++// the first one's type, or of the next one's when the first is a raised mark.
++static double rowDelta(double size, double nextSize)
++{
++    return maxIntraLineDelta * std::max(size, std::min(nextSize, maxRaisedRatio * size));
++}
+ 
+ // Minimum inter-word spacing, as a fraction of the font size.  (Only
+ // used for raw ordering.)
+@@ -5295,11 +5305,11 @@
+             std::ranges::sort(frags, &TextLineFrag::cmpYXPrimaryRot);
+         }
+         for (auto it = frags.begin(); it != frags.end();) {
+-            double delta = maxIntraLineDelta * it->line->words->fontSize;
++            double size = it->line->words->fontSize;
+             double base = it->base;
+ 
+-            auto end = std::find_if(it + 1, frags.end(), [base, delta](const TextLineFrag &frag) { //
+-                return fabs(frag.base - base) >= delta;
++            auto end = std::find_if(it + 1, frags.end(), [base, size](const TextLineFrag &frag) { //
++                return fabs(frag.base - base) >= rowDelta(size, frag.line->words->fontSize);
+             });
+             std::sort(it, end, oneRot ? &TextLineFrag::cmpXYColumnLineRot : &TextLineFrag::cmpXYColumnPrimaryRot);
+             it = end;
+@@ -5321,8 +5331,13 @@
+         GooString s;
+         // generate output
+         int col = 0;
++        size_t row = 0; /* the fragment that says where the row stands, which a raised mark does not */
+         for (size_t i = 0; i < frags.size(); ++i) {
+             const auto &frag = frags[i];
++            const double size = frag.line->words->fontSize, rowSize = frags[row].line->words->fontSize;
++            if (col == 0 || size >= rowSize || rowSize > maxRaisedRatio * size) {
++                row = i;
++            }
+ 
+             // column alignment
+             for (; col < frag.col; ++col) {
+@@ -5339,8 +5354,8 @@
+                 if (!suppressLastEol) {
+                     (*outputFunc)(outputStream, eol, eolLen);
+                 }
+-            } else if (frags[i + 1].col < col || fabs(frags[i + 1].base - frag.base) > maxIntraLineDelta * frag.line->words->fontSize) {
+-                int d = (int)((frags[i + 1].base - frag.base) / frag.line->words->fontSize);
++            } else if (frags[i + 1].col < col || fabs(frags[i + 1].base - frags[row].base) > rowDelta(frags[row].line->words->fontSize, frags[i + 1].line->words->fontSize)) {
++                int d = (int)((frags[i + 1].base - frags[row].base) / frags[row].line->words->fontSize);
+                 d = std::clamp(d, 1, 5);
+                 for (; d > 0; --d) {
+                     (*outputFunc)(outputStream, eol, eolLen);

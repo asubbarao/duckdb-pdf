@@ -119,6 +119,7 @@ class RuleCollector {
 public:
 	std::vector<Rule> rules;
 	std::vector<Dot> dots;
+	size_t letter_shapes = 0; // filled shapes of the size of a letter that are no rectangles
 
 	void Stroke(const GfxState &state) {
 		AddDot(state);
@@ -135,11 +136,13 @@ public:
 		GfxRGB colour;
 		state.getFillRGB(&colour);
 		constexpr double almost_white = 0.95;
-		if (std::min({colToDbl(colour.r), colToDbl(colour.g), colToDbl(colour.b)}) < almost_white) {
+		const bool shows = std::min({colToDbl(colour.r), colToDbl(colour.g), colToDbl(colour.b)}) < almost_white;
+		if (shows) {
 			AddDot(state);
 		}
 		ForEachSubpath(state, [&](const std::vector<Point> &points) {
 			if (!IsRectangle(points)) {
+				letter_shapes += shows && IsLetterSize(points);
 				return;
 			}
 			const double x0 = std::min(points[0].x, points[2].x), x1 = std::max(points[0].x, points[2].x);
@@ -202,6 +205,19 @@ private:
 				dots.push_back(dot);
 			}
 		});
+	}
+
+	static bool IsLetterSize(const std::vector<Point> &points) {
+		constexpr double min_size = 1.5, max_size = 40.0;
+		if (points.empty()) {
+			return false;
+		}
+		Dot box {points[0].x, points[0].y, points[0].x, points[0].y};
+		for (const Point &point : points) {
+			GrowBox(box, Dot {point.x, point.y, point.x, point.y});
+		}
+		const double longer = std::max(box.x1 - box.x0, box.y1 - box.y0);
+		return longer >= min_size && longer <= max_size;
 	}
 
 	static bool IsRectangle(const std::vector<Point> &points) {
@@ -347,6 +363,9 @@ public:
 	}
 	std::vector<Dot> TakeDots() {
 		return std::move(rules.dots);
+	}
+	size_t LetterShapes() const {
+		return rules.letter_shapes;
 	}
 
 	// A character's position counts the bytes of text drawn before it, as TextWord does.
@@ -589,6 +608,7 @@ struct PageReader::State {
 	PDFDoc doc;
 	std::vector<Rule> rules; // of `rules_page`
 	std::vector<Dot> dots;   // likewise
+	size_t letter_shapes = 0;
 	int rules_page = -1;
 
 	State(const std::string &bytes, const std::string &password)
@@ -896,6 +916,7 @@ std::vector<Word> PageReader::Words(int page_index) {
 	pdf_interrupt::Check(); // the page is not complete then
 	state->rules = output.TakeRules();
 	state->dots = output.TakeDots();
+	state->letter_shapes = output.LetterShapes();
 	state->rules_page = page_index;
 	auto list = output.makeWordList();
 	if (!list) {
@@ -944,6 +965,7 @@ const std::vector<Rule> &PageReader::Rules(int page_index) {
 	if (Open().rules_page != page_index) {
 		state->rules.clear();
 		state->dots.clear();
+		state->letter_shapes = 0;
 		Words(page_index);
 	}
 	return state->rules;
@@ -952,6 +974,11 @@ const std::vector<Rule> &PageReader::Rules(int page_index) {
 const std::vector<Dot> &PageReader::Dots(int page_index) {
 	Rules(page_index);
 	return state->dots;
+}
+
+size_t PageReader::LetterShapes(int page_index) {
+	Rules(page_index);
+	return state->letter_shapes;
 }
 
 } // namespace pdf_page

@@ -40,6 +40,9 @@ bool AutoOcrWantsPage(const PdfPage &page, const std::vector<pdf_page::Word> &bo
 // be a stamp, so the word boxes are fetched again only then.
 bool AutoOcrWantsPageText(const PdfPage &page, const string &native);
 
+// The share of the letters on a page that are drawn as shapes beside its text, which so is not all that the page says.
+double DrawnBesideText(const PdfPage &page);
+
 // Whether OCR read more than the native text offers a reader: its glyphs, less any unreadable ones.
 bool OcrReadMore(const string &ocr, const string &native);
 

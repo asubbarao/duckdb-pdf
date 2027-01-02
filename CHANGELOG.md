@@ -2,6 +2,12 @@
 
 What changed for people who use the extension, newest first.
 
+## Not released yet
+
+- **A page whose headings are drawn as shapes says so.** Some programs write bold type as shapes, and the text of the page lacks
+  it. `ocr_unread` now gives the share of such letters, also on pages that were not read from a picture.
+- With `layout := 'physical'` a raised footnote mark no longer breaks its table row in two.
+
 ## 0.12.0
 
 ### Reading scans

@@ -87,6 +87,8 @@ public:
 	// The page's rules come from the same pass as its words, so ask for the words first.
 	const std::vector<Rule> &Rules(int page_index);
 	const std::vector<Dot> &Dots(int page_index);
+	// How many filled shapes of the size of a letter the page paints. Some programs draw headings so, not as text.
+	size_t LetterShapes(int page_index);
 	// Whether the page shows anything besides text that can be read from it, such as a scan.
 	bool ShowsMoreThanText(int page_index);
 	// The dots per inch of a page that is only pictures, or 0.

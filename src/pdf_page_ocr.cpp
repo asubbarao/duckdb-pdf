@@ -293,6 +293,26 @@ bool AutoOcrWantsPageText(const PdfPage &page, const string &native) {
 	return NativeLayerIsAStampOverAScan(page, MergeSpacelessBoxes(page.Words()));
 }
 
+double DrawnBesideText(const PdfPage &page) {
+	static constexpr size_t FEW_SHAPES = 30;
+	static constexpr int DPI = 150;
+	std::vector<pdf_ocr::Box> words;
+	{
+		PopplerDocGuard poppler_guard;
+		if (page.LetterShapes() < FEW_SHAPES) {
+			return 0;
+		}
+		for (const auto &word : page.Words()) {
+			words.push_back({word.x0, word.y0, word.x1, word.y1});
+		}
+	}
+	const auto image = RenderPageForOcr(page.get(), DPI);
+	return image.is_valid()
+	           ? pdf_ocr::UnreadLetters(reinterpret_cast<const unsigned char *>(image.const_data()), image.width(),
+	                                    image.height(), image.bytes_per_row(), pdf_ocr::ImageFormat::ARGB32, DPI, words)
+	           : 0;
+}
+
 bool OcrReadMore(const string &ocr, const string &native) {
 	const auto glyphs = std::count_if(ocr.begin(), ocr.end(), [](unsigned char c) { return !std::isspace(c); });
 	return static_cast<size_t>(glyphs) > TallyGlyphs(native).readable;

@@ -99,6 +99,9 @@ public:
 	const std::vector<pdf_page::Dot> &Dots() const {
 		return reader->Dots(index);
 	}
+	size_t LetterShapes() const {
+		return reader->LetterShapes(index);
+	}
 	bool ShowsMoreThanText() const {
 		return reader->ShowsMoreThanText(index);
 	}

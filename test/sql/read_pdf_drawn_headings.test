@@ -1,0 +1,19 @@
+# name: test/sql/read_pdf_drawn_headings.test
+# description: a page with text says when letters on it are drawn as shapes, which the text does not have
+# group: [sql]
+
+require pdf
+
+# The numbers of page 1 are text, its headings are shapes. Page 2 has a curve and no such letters.
+query IIII
+SELECT page, used_ocr, contains(text, 'Statewide'), ocr_unread > 0.25 FROM read_pdf('test/data/drawn_headings.pdf') ORDER BY page;
+----
+1	false	false	true
+2	false	false	NULL
+
+# Read from the picture, the page has them.
+query III
+SELECT contains(text, 'Statewide'), contains(text, '90,719'), ocr_unread < 0.1
+FROM read_pdf('test/data/drawn_headings.pdf', ocr := true, ocr_backend := 'tesseract') WHERE page = 1;
+----
+true	true	true
