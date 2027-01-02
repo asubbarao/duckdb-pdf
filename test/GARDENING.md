@@ -62,6 +62,17 @@ the old tests noticed must still be noticed.
 After trimming the code, `scripts/compare_builds.sh` shows each answer that differs between the old and the new build over
 any set of PDFs.
 
+## When the next round is due
+
+When 3,000 lines of code were added in `src/` and `test/` since the last round, not by the calendar. This prints how many
+there are, and the number of files; `COMMIT` is where main stood after the last round, the newest entry in the log below:
+
+```sh
+gh api "repos/asubbarao/duckdb-pdf/compare/COMMIT...main" --jq '[([.files[]|select(.filename|test("^(src|test)/.*[.](cpp|hpp|test|py|sql|sh)$"))|.additions]|add // 0), (.files|length)]'
+```
+
+GitHub lists at most 300 files, so 300 means due as well.
+
 ## Log
 
 Newest round first.
