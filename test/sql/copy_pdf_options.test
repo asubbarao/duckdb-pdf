@@ -1,129 +1,85 @@
 # name: test/sql/copy_pdf_options.test
-# description: COPY ... TO (FORMAT pdf, ...) options: title/author/page_size/font_size/margin/header/footer
+# description: COPY ... TO (FORMAT pdf) writes a line per row, and page_size, font_size, margin, header and footer shape the page
 # group: [sql]
 
 require pdf
 
-# --- TITLE / AUTHOR roundtrip via pdf_info ---
+# One line per row, in order and over several pages. The columns are separated by spaces, and NULL is empty.
 statement ok
-COPY (SELECT 'tav' AS c) TO '__TEST_DIR__/copy_opts_ta.pdf' (FORMAT pdf, TITLE 'Q3 Report', AUTHOR 'Alok', USE_TMP_FILE false);
+COPY (SELECT i AS n, CASE WHEN i % 2 = 0 THEN 'row' || i END AS label, 'x' AS last FROM range(200) t(i)) TO '{TEST_DIR}/rows.pdf' (FORMAT pdf);
 
-query I
-SELECT title = 'Q3 Report' AND author = 'Alok' FROM pdf_info('__TEST_DIR__/copy_opts_ta.pdf');
+query II
+SELECT max(page_count), regexp_replace(string_agg(text, chr(10) ORDER BY page), ' +', ' ', 'g') =
+       (SELECT string_agg(CASE WHEN i % 2 = 0 THEN i || ' row' || i || ' x' ELSE i || ' x' END, chr(10) ORDER BY i) FROM range(200) t(i))
+FROM read_pdf('{TEST_DIR}/rows.pdf', auto_ocr := false);
 ----
-true
+5	true
 
-# --- PAGE_SIZE a4 produces expected point dims (read_pdf width/height) ---
+foreach size letter a4 legal
+
 statement ok
-COPY (SELECT 'a4s' AS c) TO '__TEST_DIR__/copy_opts_a4.pdf' (FORMAT pdf, PAGE_SIZE 'a4', USE_TMP_FILE false);
+COPY (SELECT 'x' AS c) TO '{TEST_DIR}/size_{size}.pdf' (FORMAT pdf, PAGE_SIZE '{size}');
 
-query I
-SELECT round(width) BETWEEN 594 AND 596 AND round(height) BETWEEN 841 AND 843 FROM read_pdf('__TEST_DIR__/copy_opts_a4.pdf', auto_ocr := false) LIMIT 1;
+endloop
+
+query III
+SELECT parse_filename(filename), round(width, 1), round(height, 1) FROM read_pdf('{TEST_DIR}/size_*.pdf', auto_ocr := false) ORDER BY ALL;
 ----
-true
+size_a4.pdf	595.3	841.9
+size_legal.pdf	612.0	1008.0
+size_letter.pdf	612.0	792.0
 
-# --- FONT_SIZE effect: larger font yields more pages for same content ---
+# The text starts at the margin, in the size that was asked for, and wraps at the other margin.
 statement ok
-COPY (SELECT repeat('The quick brown fox jumps over the lazy dog. Padding line for pagination wrap test. ', 80) AS longc) TO '__TEST_DIR__/copy_opts_fs10.pdf' (FORMAT pdf, FONT_SIZE 10, USE_TMP_FILE false);
+COPY (SELECT repeat('word ', 100) AS c) TO '{TEST_DIR}/margin.pdf' (FORMAT pdf, MARGIN 150, FONT_SIZE 20);
 
-statement ok
-COPY (SELECT repeat('The quick brown fox jumps over the lazy dog. Padding line for pagination wrap test. ', 80) AS longc) TO '__TEST_DIR__/copy_opts_fs20.pdf' (FORMAT pdf, FONT_SIZE 20, USE_TMP_FILE false);
-
-query I
-SELECT (SELECT page_count FROM read_pdf('__TEST_DIR__/copy_opts_fs20.pdf', auto_ocr := false) LIMIT 1) >
-       (SELECT page_count FROM read_pdf('__TEST_DIR__/copy_opts_fs10.pdf', auto_ocr := false) LIMIT 1);
+query IIII
+SELECT min(x0), max(x1) BETWEEN 400 AND 462, min(font_size), max(font_size) FROM read_pdf_words('{TEST_DIR}/margin.pdf', auto_ocr := false);
 ----
-true
+150.0	true	20.0	20.0
 
-# --- MARGIN validation ---
+# The header and the footer are on every page, and {page} is its number.
 statement ok
-COPY (SELECT 'm108' AS c) TO '__TEST_DIR__/copy_opts_m108.pdf' (FORMAT pdf, MARGIN 108, USE_TMP_FILE false);
+COPY (SELECT 'line ' || i AS c FROM range(100) t(i)) TO '{TEST_DIR}/header.pdf' (FORMAT pdf, HEADER 'Top', FOOTER 'p {page}');
+
+query III
+SELECT page, string_agg(word, ' ' ORDER BY x0) FILTER (WHERE y1 < 54), string_agg(word, ' ' ORDER BY x0) FILTER (WHERE y0 > 738)
+FROM read_pdf_words('{TEST_DIR}/header.pdf', auto_ocr := false) GROUP BY page ORDER BY page;
+----
+1	Top	p 1
+2	Top	p 2
+3	Top	p 3
+
+# NaN passes a comparison with either limit.
+foreach margin 300 -1 'NaN'
 
 statement error
-COPY (SELECT 'm300' AS c) TO '__TEST_DIR__/copy_opts_m300.pdf' (FORMAT pdf, MARGIN 300);
+COPY (SELECT 'x' AS c) TO '{TEST_DIR}/bad.pdf' (FORMAT pdf, MARGIN {margin});
 ----
-margin must be between
+margin must be between 0 and 216
 
-# --- FONT_SIZE validation ---
+endloop
+
+foreach size 2 73 'NaN'
+
 statement error
-COPY (SELECT 'fs2' AS c) TO '__TEST_DIR__/copy_opts_fs2.pdf' (FORMAT pdf, FONT_SIZE 2);
+COPY (SELECT 'x' AS c) TO '{TEST_DIR}/bad.pdf' (FORMAT pdf, FONT_SIZE {size});
 ----
-font_size must be between
+font_size must be between 4 and 72
 
-# --- PAGE_SIZE validation ---
+endloop
+
 statement error
-COPY (SELECT 'psbad' AS c) TO '__TEST_DIR__/copy_opts_psbad.pdf' (FORMAT pdf, PAGE_SIZE 'bogus');
+COPY (SELECT 'x' AS c) TO '{TEST_DIR}/bad.pdf' (FORMAT pdf, PAGE_SIZE 'bogus');
 ----
-page_size must be one of
+page_size must be one of letter, a4, legal
 
-# --- HEADER / FOOTER (footer marker visible via pdf_to_text) ---
-statement ok
-COPY (SELECT 'hfbody' AS c) TO '__TEST_DIR__/copy_opts_hf.pdf' (FORMAT pdf, FOOTER 'FooterMarker42', USE_TMP_FILE false);
-
-query I
-SELECT contains(pdf_text('__TEST_DIR__/copy_opts_hf.pdf'), 'FooterMarker42');
+statement error
+COPY (SELECT 'x' AS c) TO '{TEST_DIR}/bad.pdf' (FORMAT pdf, MARGIN 20, FOOTER 'p {page}');
 ----
-true
+margin too small for header/footer
 
-# --- Defaults regression (no options): still produces valid output identical to prior behavior ---
-statement ok
-COPY (SELECT 'DEFREG_MARKER' AS c) TO '__TEST_DIR__/copy_opts_def.pdf' (FORMAT pdf, USE_TMP_FILE false);
-
-query I
-SELECT contains(pdf_text('__TEST_DIR__/copy_opts_def.pdf'), 'DEFREG_MARKER')
-   AND (SELECT page_count FROM read_pdf('__TEST_DIR__/copy_opts_def.pdf', auto_ocr := false) LIMIT 1) = 1;
+statement error
+COPY (SELECT 'x' AS c) TO '{TEST_DIR}/bad.pdf' (FORMAT pdf, fontsize 12);
 ----
-true
-
-# --- HEADER coverage + multi-page per-page header/footer ---
-statement ok
-COPY (SELECT repeat('multi page filler content for header footer verification. ', 200) AS c)
-TO '__TEST_DIR__/copy_opts_hf2.pdf' (FORMAT pdf, HEADER 'HeadMarker7', FOOTER 'FootMarker7', USE_TMP_FILE false);
-
-# doc spans multiple pages and BOTH markers appear on EVERY page
-query I
-SELECT (SELECT max(page_count) FROM read_pdf('__TEST_DIR__/copy_opts_hf2.pdf', auto_ocr := false)) >= 2
-   AND bool_and(contains(text, 'HeadMarker7') AND contains(text, 'FootMarker7'))
-FROM read_pdf('__TEST_DIR__/copy_opts_hf2.pdf', auto_ocr := false);
-----
-true
-
-# --- {page} placeholder in footer ---
-# The footer is authored as 'p {page}', and the geometry engine reports the space
-# that was written. Poppler's own 'reading' mode drops it and yields 'p1', which
-# is what this used to assert.
-statement ok
-COPY (SELECT repeat('pagination filler for the page placeholder test. ', 200) AS c)
-TO '__TEST_DIR__/copy_opts_pageno.pdf' (FORMAT pdf, FOOTER 'p {page}', USE_TMP_FILE false);
-
-query I
-SELECT contains((SELECT text FROM read_pdf('__TEST_DIR__/copy_opts_pageno.pdf', auto_ocr := false) WHERE page = 1), 'p 1')
-   AND contains((SELECT text FROM read_pdf('__TEST_DIR__/copy_opts_pageno.pdf', auto_ocr := false) WHERE page = 2), 'p 2')
-   AND contains(pdf_text('__TEST_DIR__/copy_opts_pageno.pdf', {layout: 'reading'}), 'p1');
-----
-true
-
-# --- LEGAL page size ---
-statement ok
-COPY (SELECT 'legal size probe' AS c) TO '__TEST_DIR__/copy_opts_legal.pdf' (FORMAT pdf, PAGE_SIZE 'legal', USE_TMP_FILE false);
-
-query I
-SELECT round(width) = 612 AND round(height) = 1008
-FROM read_pdf('__TEST_DIR__/copy_opts_legal.pdf', auto_ocr := false);
-----
-true
-
-# --- MARGIN has an observable layout effect: bigger margin => more pages for same content ---
-statement ok
-COPY (SELECT repeat('margin effect filler content words here. ', 150) AS c)
-TO '__TEST_DIR__/copy_opts_m20.pdf' (FORMAT pdf, MARGIN 20, USE_TMP_FILE false);
-
-statement ok
-COPY (SELECT repeat('margin effect filler content words here. ', 150) AS c)
-TO '__TEST_DIR__/copy_opts_m150.pdf' (FORMAT pdf, MARGIN 150, USE_TMP_FILE false);
-
-query I
-SELECT (SELECT max(page_count) FROM read_pdf('__TEST_DIR__/copy_opts_m150.pdf', auto_ocr := false))
-     > (SELECT max(page_count) FROM read_pdf('__TEST_DIR__/copy_opts_m20.pdf', auto_ocr := false));
-----
-true
+Unrecognized option "fontsize"

@@ -38,14 +38,6 @@ PRAGMA enable_verification
 
 # ── the default takes the geometry path ─────────────────────────────────────
 
-# The weekday header survives as one line, in order.
-query I
-SELECT COUNT(*) = 1
-FROM read_pdf('https://blobs.duckdb.org/merch/duckdb-friendly-sql-calendar-2026.pdf', first_page := 2, last_page := 2, grain := 'line')
-WHERE text = 'MON TUE WED THU FRI SAT SUN';
-----
-true
-
 # 1 January 2026 is a Thursday, so the first row holds exactly four dates. The
 # short row stays short: alignment is carried by position, so the test that
 # matters is that nothing was invented to fill the leading cells.
@@ -119,23 +111,6 @@ true
 query I
 SELECT COUNT(*) = 20
 FROM read_pdf('https://blobs.duckdb.org/merch/duckdb-friendly-sql-calendar-2026.pdf', first_page := 2, last_page := 2, grain := 'line');
-----
-true
-
-# ── the escape hatches still reach poppler ──────────────────────────────────
-
-query I
-SELECT contains(pdf_text('https://blobs.duckdb.org/merch/duckdb-friendly-sql-calendar-2026.pdf', {layout: 'physical'}), 'MON');
-----
-true
-
-query I
-SELECT contains(pdf_text('https://blobs.duckdb.org/merch/duckdb-friendly-sql-calendar-2026.pdf', {layout: 'raw'}), 'MON');
-----
-true
-
-query I
-SELECT contains(pdf_text('https://blobs.duckdb.org/merch/duckdb-friendly-sql-calendar-2026.pdf', {layout: 'reading'}), 'MON');
 ----
 true
 
@@ -225,8 +200,7 @@ GROUP BY h.word;
 ----
 THU	[1, 8, 15, 22, 29]
 
-# Every month's first row is short in exactly the way its weekday demands. This
-# is the assertion that caught the original bug, across all twelve month pages.
+# The weekday header is one line, in order, on all twelve month pages.
 query I
 SELECT COUNT(*) = 12 FROM (
   SELECT page

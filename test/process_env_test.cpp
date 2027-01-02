@@ -9,19 +9,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <sstream>
 #include <string>
 
 #ifndef _WIN32
-static std::string Env(const char *name) {
-	const char *value = std::getenv(name);
-	return value ? std::string("set:") + value : "unset";
-}
-
 static std::string Child(const char *command) {
 	std::string out;
 	FILE *pipe = popen(command, "r");
 	if (!pipe) {
-		return "popen failed";
+		return out;
 	}
 	char buffer[4096];
 	size_t n;
@@ -30,15 +26,6 @@ static std::string Child(const char *command) {
 	}
 	pclose(pipe);
 	return out;
-}
-
-static bool Same(const char *what, const std::string &before, const std::string &after) {
-	if (before == after) {
-		std::cout << "ok   " << what << ": " << after << "\n";
-		return true;
-	}
-	std::cout << "FAIL " << what << " changed\n  before: " << before << "\n  after:  " << after << "\n";
-	return false;
 }
 #endif
 
@@ -53,15 +40,8 @@ int main() {
 	unsetenv("FONTCONFIG_FILE");
 	unsetenv("FONTCONFIG_PATH");
 
-	// What a child sees: its own FONTCONFIG_* and how many fonts fontconfig lists.
-	const char *child_env = "printf 'FONTCONFIG_FILE=%s FONTCONFIG_PATH=%s' \"${FONTCONFIG_FILE-unset}\" "
-	                        "\"${FONTCONFIG_PATH-unset}\"";
-	const char *child_fonts = "command -v fc-list >/dev/null 2>&1 && fc-list | wc -l || echo 'no fc-list'";
-
-	const std::string file_before = Env("FONTCONFIG_FILE");
-	const std::string path_before = Env("FONTCONFIG_PATH");
-	const std::string child_env_before = Child(child_env);
-	const std::string child_fonts_before = Child(child_fonts);
+	// A child sees what this process has set.
+	const std::string before = Child("env");
 
 	duckdb::DuckDB db(nullptr);
 	duckdb::Connection con(db);
@@ -85,11 +65,19 @@ int main() {
 	}
 	std::cout << "ok   OCR read: " << words << " words\n";
 
-	bool pass = true;
-	pass &= Same("FONTCONFIG_FILE in this process", file_before, Env("FONTCONFIG_FILE"));
-	pass &= Same("FONTCONFIG_PATH in this process", path_before, Env("FONTCONFIG_PATH"));
-	pass &= Same("FONTCONFIG_* in a child process", child_env_before, Child(child_env));
-	pass &= Same("fonts a child's fc-list sees", child_fonts_before, Child(child_fonts));
-	return pass ? 0 : 1;
+	const std::string after = Child("env");
+	if (before.empty() || before != after) {
+		// Only what is new, since the rest may hold secrets and this ends up in a build log.
+		std::cout << "FAIL the environment changed\n";
+		std::istringstream lines(after);
+		for (std::string line; std::getline(lines, line);) {
+			if (before.find(line) == std::string::npos) {
+				std::cout << "  " << line << "\n";
+			}
+		}
+		return 1;
+	}
+	std::cout << "ok   the environment is the same\n";
+	return 0;
 #endif
 }

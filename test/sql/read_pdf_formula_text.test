@@ -17,11 +17,6 @@ and there too
 kept apart
 
 query I
-SELECT array_to_string(string_split(text, chr(10))[1:3], ' | ') FROM read_pdf('test/data/formula_text.pdf', auto_ocr := false);
-----
-f(x1,x2) holds here A | and there too | kept apart
-
-query I
 SELECT text FROM read_pdf('test/data/formula_text.pdf', auto_ocr := false, grain := 'element');
 ----
 f(x1,x2) holds here A and there too

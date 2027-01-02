@@ -1,27 +1,11 @@
 # name: test/sql/read_pdf_columns_offline.test
-# description: a spanning word does not disable two-column detection
+# description: what is a column of text and what is not, and in which order columns are read
 # group: [sql]
 
 require pdf
 
-statement ok
-PRAGMA enable_verification
-
 # One word crosses the gutter, but twenty lines in each column still establish
 # the page as a two-column layout.
-query I
-SELECT COUNT(DISTINCT column_index) >= 2
-FROM read_pdf_words('test/data/two_columns_crossing.pdf');
-----
-true
-
-query I
-SELECT COUNT(*) = 1
-FROM read_pdf_words('test/data/two_columns_crossing.pdf')
-WHERE x0 < 330 AND x1 > 300;
-----
-true
-
 query I
 SELECT max(line) FILTER (column_index = 0) < min(line) FILTER (column_index = 1)
 FROM read_pdf_words('test/data/two_columns_crossing.pdf');
@@ -47,20 +31,6 @@ WHERE starts_with(text, 'Prose line') AND ends_with(text, 'never stops early.');
 true
 
 # A spanning line is one reading unit and divides the column runs at its y position.
-query I
-SELECT COUNT(*) = 1
-FROM read_pdf('test/data/full_width_lines.pdf', grain := 'line')
-WHERE text = 'Full width title spans both columns';
-----
-true
-
-query I
-SELECT COUNT(*) = 1
-FROM read_pdf('test/data/full_width_lines.pdf', grain := 'line')
-WHERE text = 'Full width line separates column sections';
-----
-true
-
 query I
 SELECT min(line) FILTER (text = 'Full width title spans both columns') <
        min(line) FILTER (starts_with(text, 'left-section-one-line-')) AND
@@ -96,24 +66,20 @@ FROM read_pdf('test/data/rotated_margin_stamp.pdf', grain := 'line');
 true
 
 query I
-SELECT strpos(text, concat('line 01 reads left to right across the page without interruption.', chr(10),
-                           'Abstract line 02 reads')) > 0
-FROM read_pdf('test/data/rotated_margin_stamp.pdf');
-----
-true
-
-query I
 SELECT strpos(pdf_text('test/data/rotated_margin_stamp.pdf', {format: 'markdown'}),
               'arXiv:0000.00000v1 [cs.AI] 29 Oct 2026') > 0;
 ----
 true
 
-# Interleaved lines read "Abstract Abstract ... line line"; no element may contain that.
-query I
-SELECT count(*) FILTER (contains(text, 'Abstract Abstract')) = 0 AND count(*) > 0
+# The element grain: one paragraph of all twenty lines, and the stamp.
+query II
+SELECT element_idx, text IN ('arXiv:0000.00000v1 [cs.AI] 29 Oct 2026',
+    (SELECT string_agg(format('Abstract line {:02d} reads left to right across the page without interruption.', i), ' ' ORDER BY i)
+     FROM range(1, 21) t(i)))
 FROM read_pdf('test/data/rotated_margin_stamp.pdf', grain := 'element');
 ----
-true
+1	true
+2	true
 
 # A full-width figure over two columns: its caption and axis labels cross the gutter
 # and hold about a third of the page's words. Below a majority that is a figure, not
@@ -206,3 +172,10 @@ WHERE line % 24 < 2 ORDER BY page, line;
 2	48	the middle river runs down to the sea
 2	49	the right river runs down to the sea
 2	72	the right river runs down to the sea
+
+# The gap in the middle of these rows is wide beside the width of a byte, and not beside that
+# of a letter: "café" has four letters and five bytes.
+query I
+SELECT list(DISTINCT column_index) FROM read_pdf_words('test/data/unicode_columns.pdf');
+----
+[0]

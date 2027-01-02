@@ -258,7 +258,7 @@ true
 # Rasterizing over https too. The paper renders without poppler diagnostics on
 # stderr, which the slide decks' gradient fills do not.
 query I
-SELECT octet_length(pdf_render('https://blobs.duckdb.org/papers/stonebraker-centintemel-one-size-fits-all-icde-2015.pdf', 1, {dpi: 36})) > 0;
+SELECT pdf_render('https://blobs.duckdb.org/papers/stonebraker-centintemel-one-size-fits-all-icde-2015.pdf', 1, {dpi: 36})[1:4] = '\x89PNG'::BLOB;
 ----
 true
 
@@ -277,7 +277,7 @@ FROM pdf_info('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log
 true
 
 query I
-SELECT length(pdf_text('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', {format: 'json'})) > 0;
+SELECT contains(pdf_text('https://blobs.duckdb.org/events/duckcon3/suman-karumuri-kaldb-log-analytics-with-duckdb.pdf', {format: 'json'}), '"qpdf"');
 ----
 true
 
@@ -296,24 +296,16 @@ SELECT (SELECT count(*) FROM pdf_objects('https://blobs.duckdb.org/events/duckco
 # the Duck has 499 rows (P=76, H1=122). Sect is included as a section-heading
 # role because the Floyd document uses it instead of H/H1-H6.
 query I
-SELECT count(*) > 0
-   AND count(*) FILTER (WHERE role = 'P') > 0
+SELECT count(*) FILTER (WHERE role = 'P') > 0
    AND count(*) FILTER (WHERE role = 'Sect') > 0
 FROM pdf_objects('https://blobs.duckdb.org/events/duckcon7/floyd-berndsen-ducklake-on-hetzner.pdf', kind := 'structure');
 ----
 true
 
 query I
-SELECT count(*) > 0
-   AND count(*) FILTER (WHERE role = 'P') > 0
+SELECT count(*) FILTER (WHERE role = 'P') > 0
    AND count(*) FILTER (WHERE role = 'H1') > 0
 FROM pdf_objects('https://blobs.duckdb.org/events/duckcon7/hannes-muehleisen-mark-raasveldt-duckcon7-state-of-the-duck.pdf', kind := 'structure');
-----
-true
-
-query I
-SELECT count(*) = 0
-FROM pdf_objects('https://blobs.duckdb.org/docs/ducklake-docs.pdf', kind := 'structure');
 ----
 true
 

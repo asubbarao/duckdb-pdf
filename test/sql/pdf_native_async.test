@@ -1,5 +1,5 @@
 # name: test/sql/pdf_native_async.test
-# description: DuckDB owns asynchronous PDF file opens, projection and repeated execution
+# description: DuckDB reads the files of a scan ahead, asynchronously; without that the rows are the same
 # group: [sql]
 
 require pdf
@@ -13,108 +13,51 @@ SET async_threads = 2;
 statement ok
 CALL enable_logging(['AsyncTaskSchedule'], level := 'debug', storage := 'memory');
 
-query II
-SELECT page, page_count FROM read_pdf('test/data/two_pages.pdf') ORDER BY page;
-----
-1	2
-2	2
-
-# Inspect the engine's scheduler, rather than an extension-maintained counter.
+# The engine's own log tells that its scheduler reads the file.
 query I
-SELECT len(list(message)) > 0 FROM duckdb_logs()
-WHERE type = 'AsyncTaskSchedule' AND contains(message, 'READ_AHEAD');
-----
-true
-
-statement ok
-PREPARE native_pdf AS SELECT page, text FROM read_pdf('test/data/two_pages.pdf') ORDER BY page;
-
-query II
-SELECT len(list(page)), bool_and(text IS NOT NULL)
-FROM read_pdf('test/data/two_pages.pdf');
-----
-2	true
-
-statement ok
-EXECUTE native_pdf;
-
-statement ok
-EXECUTE native_pdf;
-
-# Every reader owns one file per native scan. Copies of a prepared plan must
-# preserve the extraction options and not retain an exhausted scan state.
-statement ok
-PRAGMA enable_verification;
-
-query I
-SELECT page_count FROM pdf_info('test/data/two_pages.pdf');
+SELECT page_count FROM read_pdf('test/data/two_pages.pdf', first_page := 2);
 ----
 2
 
 query I
-SELECT len(list(word)) > 0 FROM read_pdf_words('test/data/hello.pdf');
+SELECT count(*) > 0 FROM duckdb_logs() WHERE type = 'AsyncTaskSchedule' AND contains(message, 'READ_AHEAD');
 ----
 true
 
-# A disabled I/O pool is an explicit native synchronous fallback.
-statement ok
-SET async_threads = 0;
+# With threads of its own for reading, without them, and without reading ahead.
+foreach setting async_threads=2 async_threads=0 read_ahead_depth=0
 
-query II
-SELECT list(page ORDER BY page), list(page_count ORDER BY page)
-FROM read_pdf('test/data/two_pages.pdf');
+statement ok
+SET {setting};
+
+query III
+SELECT page, page_count, text[1:8] FROM read_pdf('test/data/two_pages.pdf') ORDER BY page;
 ----
-[1, 2]	[2, 2]
+1	2	Page One
+2	2	Page Two
+
+endloop
+
+statement ok
+RESET read_ahead_depth;
 
 statement ok
 SET async_threads = 2;
 
+# A prepared scan keeps its options and starts again each time. So does one that LIMIT left unfinished.
 statement ok
-SET read_ahead_depth = 0;
+PREPARE second_page AS SELECT page, text[1:8] FROM read_pdf('test/data/two_pages.pdf', first_page := 2);
+
+loop i 0 2
 
 query II
-SELECT list(page ORDER BY page), list(page_count ORDER BY page)
-FROM read_pdf('test/data/two_pages.pdf');
+EXECUTE second_page;
 ----
-[1, 2]	[2, 2]
-
-statement ok
-SET read_ahead_depth = -1;
-
-# LIMIT abandons prepared read-ahead work. Re-execution must start a fresh scan.
-query I
-SELECT page FROM read_pdf('test/data/two_pages.pdf') ORDER BY page LIMIT 1;
-----
-1
+2	Page Two
 
 query I
-SELECT list(page ORDER BY page) FROM read_pdf('test/data/two_pages.pdf');
+SELECT page_count FROM read_pdf(['test/data/two_pages.pdf', 'test/data/hello.pdf']) LIMIT 1;
 ----
-[1, 2]
+2
 
-# Native VARIANT and triggers compose with the typed PDF scan directly.
-statement ok
-CREATE TABLE native_documents (page INTEGER, document VARIANT);
-
-statement ok
-CREATE TABLE native_document_audit (page INTEGER);
-
-statement ok
-CREATE TRIGGER pdf_document_added AFTER INSERT ON native_documents FOR EACH ROW
-INSERT INTO native_document_audit VALUES (NEW.page);
-
-statement ok
-INSERT INTO native_documents
-SELECT page, {'text': text, 'page_count': page_count}::VARIANT
-FROM read_pdf('test/data/two_pages.pdf');
-
-query II
-SELECT list(page ORDER BY page), bool_and(document.page_count::INTEGER = 2)
-FROM native_documents;
-----
-[1, 2]	true
-
-query I
-SELECT list(page ORDER BY page) FROM native_document_audit;
-----
-[1, 2]
+endloop

@@ -1,0 +1,21 @@
+# name: test/sql/pdf_repair.test
+# description: a repaired file has the table of objects and the trailer that the input lacked
+# group: [sql]
+
+require pdf
+
+# A file without a table of objects and without /Size, which every trailer needs: the repaired one has both.
+query II
+SELECT contains(hex(content), hex('/Size'::BLOB)), contains(hex(content), hex('xref'::BLOB))
+FROM read_blob('test/data/no_size.pdf');
+----
+false	false
+
+statement ok
+SELECT pdf_rewrite('test/data/no_size.pdf', '{TEST_DIR}/sized.pdf', {mode: 'repair'});
+
+query II
+SELECT contains(hex(content), hex('/Size'::BLOB)), contains(hex(content), hex('xref'::BLOB))
+FROM read_blob('{TEST_DIR}/sized.pdf');
+----
+true	true

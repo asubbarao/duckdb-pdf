@@ -1,0 +1,70 @@
+# name: test/sql/ocr_image.test
+# description: ocr_image as a table function: its formats, options of NULL, and pictures that are none
+# group: [sql]
+
+require pdf
+
+# scanned.pdf is a picture of a table of four rows.
+statement ok
+SET VARIABLE png = (SELECT pdf_render('test/data/scanned.pdf', 1, {dpi: 150}));
+
+query III
+SELECT regexp_replace(trim(text, chr(10)), '\s+', ' ', 'g'), confidence BETWEEN 80 AND 100, format
+FROM ocr_image(getvariable('png'), backend := 'tesseract');
+----
+Item Qty Price Apples 100 1.99 Bananas 50 0.99 Cherries 25 9.99	true	text
+
+# A word's place and confidence are in the other two formats.
+query II
+SELECT regexp_matches(text, 'class=''ocrx_word'' id=''word_1_4'' title=''bbox [0-9 ]+; x_wconf [0-9]+''>Apples<'), format
+FROM ocr_image(getvariable('png'), backend := 'tesseract', format := 'hocr');
+----
+true	hocr
+
+query II
+SELECT list_transform(list_filter(string_split(text, chr(10)), lambda line: starts_with(line, '5')), lambda line: string_split(line, chr(9))[12]), format
+FROM ocr_image(getvariable('png'), backend := 'tesseract', format := 'tsv');
+----
+[Item, Qty, Price, Apples, 100, 1.99, Bananas, 50, 0.99, Cherries, 25, 9.99]	tsv
+
+statement error
+SELECT * FROM ocr_image(getvariable('png'), format := 'not_a_format');
+----
+ocr format must be
+
+# An option of NULL is one that was not given.
+query II
+SELECT contains(text, 'Apples'), format
+FROM ocr_image(getvariable('png'), language := NULL, psm := NULL, format := NULL, vars := NULL);
+----
+true	text
+
+query II
+SELECT contains(ocr_image(getvariable('png'), {psm: NULL}), 'Apples'), ocr_image(NULL::BLOB);
+----
+true	NULL
+
+statement error
+SELECT ocr_image(getvariable('png'), {oem: 9});
+----
+ocr_image: oem must be between 0 and 3 (got 9)
+
+statement error
+SELECT * FROM ocr_image(NULL);
+----
+must not be NULL
+
+statement error
+SELECT * FROM ocr_image(''::BLOB);
+----
+ocr_image: empty image BLOB
+
+statement error
+SELECT ocr_image('\x00\x01\x02'::BLOB);
+----
+ocr_image: could not decode image BLOB
+
+statement error
+FROM ocr_image('\x00\x01\x02'::BLOB);
+----
+ocr_image: could not decode image BLOB

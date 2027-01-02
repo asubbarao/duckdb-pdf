@@ -12,9 +12,6 @@ SELECT count(*) FROM {reader});
 ----
 could not open
 
-statement ok
-SELECT count(*) FROM {reader}, ignore_errors := true);
-
 endloop
 
 foreach kind outline structure destinations fonts form_fields annotations attachments images signatures revisions pages
@@ -49,16 +46,35 @@ true
 
 endloop
 
-# qpdf also opens bad_truncated.pdf, by repairing it.
 query I
-SELECT count(DISTINCT file) FROM pdf_info('test/data/mixed_glob/*.pdf', detail := 'qpdf', ignore_errors := true);
+SELECT DISTINCT parse_filename(filename) FROM read_pdf(['test/data/mixed_glob/bad_text.pdf', 'test/data/table.pdf'], grain := 'table', ignore_errors := true);
 ----
-3
+table.pdf
 
 query I
-SELECT count(DISTINCT filename) FROM read_pdf_words('test/data/mixed_glob/*.pdf', ignore_errors := true);
+SELECT parse_filename(file) AS name FROM pdf_info('test/data/mixed_glob/*.pdf', ignore_errors := true) ORDER BY name;
 ----
-2
+good1.pdf
+good2.pdf
+
+# qpdf also opens bad_truncated.pdf, by repairing it.
+query I
+SELECT parse_filename(file) AS name FROM pdf_info('test/data/mixed_glob/*.pdf', detail := 'qpdf', ignore_errors := true) ORDER BY name;
+----
+bad_truncated.pdf
+good1.pdf
+good2.pdf
+
+query I
+SELECT DISTINCT parse_filename(filename) AS name FROM read_pdf_words('test/data/mixed_glob/*.pdf', ignore_errors := true) ORDER BY name;
+----
+good1.pdf
+good2.pdf
+
+query I
+SELECT count(png) FROM pdf_render('test/data/mixed_glob/*.pdf', dpi := 20, ignore_errors := true);
+----
+3
 
 query I
 SELECT count(*) FROM pdf_render('test/data/mixed_glob/*.pdf', output_dir := '{TEST_DIR}/mixed_pages', dpi := 20,

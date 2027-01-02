@@ -1,0 +1,61 @@
+# name: test/sql/pdf_info.test
+# description: pdf_info reports metadata, permissions and page geometry, whichever columns a query asks for
+# group: [sql]
+
+require pdf
+
+statement ok
+PRAGMA enable_verification
+
+# Every column, from the objects of hello.pdf. It has no title, no author and no form.
+query IIIIIIIIIIIIIII
+SELECT file, title, author, subject, keywords, creator, producer, creation_date, mod_date, page_count, is_encrypted,
+       is_linearized, pdf_version, round(width, 2), round(height, 2)
+FROM pdf_info('test/data/hello.pdf');
+----
+test/data/hello.pdf	NULL	NULL	NULL	NULL	NULL	NULL	2026-06-24 07:35:06	NULL	1	false	false	1.3	595.28	841.89
+
+query IIIIIIII
+SELECT is_locked, perm_change, form_type, has_javascript, page_mode, page_layout, permanent_id, update_id
+FROM pdf_info('test/data/hello.pdf');
+----
+false	true	none	false	use_none	one_column	8a71d67f24d69012550615d19fdd385b	8a71d67f24d69012550615d19fdd385b
+
+query I
+SELECT (SELECT file_size FROM pdf_info('test/data/hello.pdf')) = size FROM read_blob('test/data/hello.pdf');
+----
+true
+
+# /P -3388: printing at low resolution and reading aloud are allowed, nothing else. It has a form field.
+query IIIIIIIIII
+SELECT is_encrypted, form_type, perm_print, perm_print_high_resolution, perm_change, perm_copy, perm_add_notes,
+       perm_fill_forms, perm_accessibility, perm_assemble
+FROM pdf_info('test/data/restricted_permissions.pdf', password := 'reader');
+----
+true	acro	true	false	false	false	false	false	true	false
+
+query II
+SELECT permanent_id, update_id FROM pdf_info('test/data/restricted_permissions.pdf', password := 'reader');
+----
+5c3ba0e606986f39958fe55ec468cddb	6a4eb070f23d5aae6273766d4765ee6e
+
+# What takes time is read only when a column needs it, so one column of each kind is asked for alone.
+query I
+SELECT height FROM pdf_info('test/data/restricted_permissions.pdf', password := 'reader');
+----
+792.0
+
+query I
+SELECT form_type FROM pdf_info('test/data/restricted_permissions.pdf', password := 'reader');
+----
+acro
+
+query I
+SELECT update_id FROM pdf_info('test/data/restricted_permissions.pdf', password := 'reader');
+----
+6a4eb070f23d5aae6273766d4765ee6e
+
+query I
+SELECT pdfa_conformance FROM pdf_info('test/data/pdfa.pdf');
+----
+B

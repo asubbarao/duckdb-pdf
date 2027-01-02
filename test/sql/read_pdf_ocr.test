@@ -1,88 +1,84 @@
 # name: test/sql/read_pdf_ocr.test
-# description: OCR and scanned PDF tests for read_pdf
+# description: a scanned page through Tesseract: text, words, lines and table rows, and when OCR runs at all
 # group: [sql]
 
 require pdf
 
-# OCR needs a Tesseract language model at runtime (located via TESSDATA_PREFIX).
-# Package managers do not ship one, so this whole suite is skipped unless the
-# environment provides a model directory. Run locally/CI with e.g.
-#   TESSDATA_PREFIX="$(brew --prefix tesseract)/share/tessdata" make test
-# eng bundled (0.8.0+): no require-env TESSDATA_PREFIX
-
 statement ok
 PRAGMA enable_verification
 
-# ── scanned.pdf: image-only PDF, no text layer ────────────────────────────
-
-# With OCR disabled, text should be empty or near-empty
-# (image-only PDF has no embedded text; result may be empty string or whitespace).
-# auto_ocr defaults to true, so we must turn it off to observe the raw text layer.
+# scanned.pdf is one picture of a small table, without a text layer. Its I looks like an l, and some models read one.
 query I
-SELECT text = ''
-FROM read_pdf('test/data/scanned.pdf', auto_ocr:=false);
+SELECT count(*) FROM read_pdf_words('test/data/scanned.pdf', auto_ocr := false);
 ----
-true
+0
 
-# ── scanned.pdf with ocr:=true ────────────────────────────────────────────
-
-# OCR should detect words from the rasterized table image (scanned.pdf is an
-# image-only render of a small Item/Qty/Price table). OCR output is not
-# byte-stable across tesseract versions, so assert on words the engine recovers
-# reliably and match case-insensitively.
-
-query I
-SELECT contains(lower(text), 'apples')
-FROM read_pdf('test/data/scanned.pdf', ocr:=true);
+# A page without text is read by OCR unasked, and by every grain the same.
+query IIII
+SELECT has_text_layer, used_ocr, ocr_confidence BETWEEN 50 AND 100, replace(regexp_replace(text, '\s+', ' ', 'g'), 'ltem', 'Item')
+FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'tesseract');
 ----
-true
+false	true	true	Item Qty Price Apples 100 1.99 Bananas 50 0.99 Cherries 25 9.99
+
+query II
+SELECT line, replace(regexp_replace(text, '\s+', ' ', 'g'), 'ltem', 'Item')
+FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'tesseract', grain := 'line') WHERE text != '' ORDER BY line;
+----
+1	Item Qty Price
+2	Apples 100 1.99
+3	Bananas 50 0.99
+4	Cherries 25 9.99
 
 query I
-SELECT contains(lower(text), 'cherries')
-FROM read_pdf('test/data/scanned.pdf', ocr:=true);
+SELECT list_transform(cells, lambda c: replace(c, 'ltem', 'Item')) FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'tesseract', grain := 'table') ORDER BY row_index;
 ----
-true
+[Item, Qty, Price]
+[Apples, 100, 1.99]
+[Bananas, 50, 0.99]
+[Cherries, 25, 9.99]
 
-# ── auto_ocr behaviour ────────────────────────────────────────────────────
+# The places were measured on the page drawn at 100 dpi, in points from its top left.
+query IIII
+WITH drawn(word, x, y) AS (VALUES
+  ('Item', 59, 103), ('Qty', 299, 103), ('Price', 443, 103),
+  ('Apples', 58, 180), ('100', 300, 180), ('1.99', 444, 180),
+  ('Bananas', 59, 257), ('50', 299, 257), ('0.99', 443, 257),
+  ('Cherries', 59, 333), ('25', 299, 333), ('9.99', 443, 333))
+SELECT count(*), count(*) FILTER (abs(x0 - x) < 5 AND abs(y0 - y) < 5 AND x1 > x0 AND y1 - y0 BETWEEN 15 AND 35),
+       count(*) FILTER (source = 'ocr'), count(*) FILTER (confidence BETWEEN 50 AND 100)
+FROM drawn JOIN read_pdf_words('test/data/scanned.pdf', ocr_backend := 'tesseract') AS read
+  ON replace(read.word, 'ltem', 'Item') = drawn.word;
+----
+12	12	12	12
 
-# auto_ocr:=true on scanned.pdf should also trigger OCR (no text layer detected)
+# The words of a text page have no confidence.
+query III
+SELECT word, source, confidence FROM read_pdf_words('test/data/hello.pdf') ORDER BY x0;
+----
+Hello	text	NULL
+DuckDB	text	NULL
+
+# ocr := true reads the picture of a page that has text, too.
+query II
+SELECT count(*), count(*) FILTER (source = 'ocr')
+FROM read_pdf_words('test/data/hello.pdf', ocr := true, ocr_backend := 'tesseract');
+----
+2	2
+
+# A whitelist of characters reaches the engine.
 query I
-SELECT contains(lower(text), 'apples')
-FROM read_pdf('test/data/scanned.pdf', auto_ocr:=true);
+SELECT regexp_matches(string_agg(word, ''), '[^0-9.]')
+FROM read_pdf_words('test/data/scanned.pdf', ocr_vars := MAP {'tessedit_char_whitelist': '0123456789.'});
 ----
-true
+false
 
-# ── text PDF: force OCR must not throw / wipe the page ─────────────────────
-# ocr:=true can replace native text with OCR output; exact string is not stable
-# across tessdata versions ("hello" vs "helb"). Assert non-empty + still has a
-# text layer flag from the source, and a stable substring when OCR is sane.
-
-query I
-SELECT text != '' AND has_text_layer
-FROM read_pdf('test/data/hello.pdf', ocr:=true);
-----
-true
-
-query I
-SELECT contains(lower(text), 'duck')
-FROM read_pdf('test/data/hello.pdf', ocr:=true);
-----
-true
-
-# ── tessdata_dir: connect an existing Tesseract install explicitly ────────
-
-# The standard OCR path above already exercises auto-detection: this suite runs
-# with TESSDATA_PREFIX pointing at a real models dir, which ResolveTessdataDir
-# honours without any per-call config. Here we cover the explicit override: a
-# bogus tessdata_dir is trusted over auto-detection (explicit wins) and fails
-# loudly with the actionable install message rather than silently returning empty.
+# The name of a backend is checked by the readers and by ocr_image.
 statement error
-SELECT * FROM read_pdf('test/data/scanned.pdf', ocr:=true, tessdata_dir:='/no/such/tessdata');
+SELECT * FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_backend := 'nonsense');
 ----
-could not load the Tesseract model
-
-# ── error: missing file with OCR flag ─────────────────────────────────────
+read_pdf: ocr_backend must be 'auto', 'tesseract', 'vision' or 'external'
 
 statement error
-SELECT * FROM read_pdf('test/data/does_not_exist.pdf', ocr:=true);
+SELECT ocr_image('x'::BLOB, {backend: 'nonsense'});
 ----
+ocr_image: ocr_backend must be 'auto', 'tesseract', 'vision' or 'external'

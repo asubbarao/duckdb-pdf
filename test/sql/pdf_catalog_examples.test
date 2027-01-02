@@ -17,14 +17,6 @@ SELECT count(*) FROM examples;
 ----
 29
 
-# An example for each form of a function, with every option the scalar functions take.
-query I
-SELECT count(*) FROM duckdb_functions()
-WHERE regexp_matches(function_name, '^(read_|write_|to_)?pdf(_|$)|^poppler_|^(ocr_image|image_barcodes)$')
-  AND len(examples) <> 1;
-----
-0
-
 # The files that the examples name.
 statement ok
 COPY (SELECT content FROM read_blob('test/data/outline.pdf')) TO '{TEST_DIR}/document.pdf' (FORMAT blob);

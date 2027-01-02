@@ -1,5 +1,5 @@
 # name: test/sql/read_pdf_validation.test
-# description: Parameter validation and bad-input handling for read_pdf
+# description: what read_pdf says about options out of range and about an empty file
 # group: [sql]
 
 require pdf
@@ -45,12 +45,12 @@ SELECT ocr_dpi_used FROM read_pdf('test/data/scanned.pdf', ocr := true, ocr_retr
 300
 
 statement error
-SELECT * FROM read_pdf('test/data/hello.pdf', ocr_dpi := -5);
+SELECT * FROM read_pdf('test/data/hello.pdf', ocr_dpi := 0);
 ----
 ocr_dpi must be between 1 and 2400
 
 statement error
-SELECT * FROM read_pdf('test/data/hello.pdf', ocr_dpi := 100000);
+SELECT * FROM read_pdf('test/data/hello.pdf', ocr_dpi := 2401);
 ----
 ocr_dpi must be between 1 and 2400
 
@@ -96,22 +96,46 @@ SELECT * FROM read_pdf('test/data/hello.pdf', first_page := 5, last_page := 2);
 ----
 last_page (2) must be >= first_page (5)
 
-# ── a non-PDF / corrupt file errors clearly, never returns zero rows silently ──
-
-statement error
-SELECT * FROM read_pdf('test/sql/read_pdf_validation.test');
-----
-could not open
-
-# ── missing file errors ──
-
-statement error
-SELECT * FROM read_pdf('test/data/does_not_exist.pdf');
-----
-
-# ── valid bounds still work ──
-
+# A range after the last page is no error.
 query I
-SELECT count(*) >= 1 FROM read_pdf('test/data/hello.pdf', first_page := 1, last_page := 1);
+SELECT count(*) FROM read_pdf('test/data/two_pages.pdf', first_page := 9999, last_page := 9999);
 ----
-true
+0
+
+# ── layout ──
+#
+# This used to fall through to 'reading' in silence, which meant layout := true
+# (cast to the string 'true') and every typo quietly produced the wrong text on
+# multi-column pages. The error names the alternatives because an agent holding
+# only the binary has no other way to learn them.
+
+statement error
+SELECT * FROM read_pdf('test/data/hello.pdf', layout := true);
+----
+read_pdf: layout must be one of ['auto', 'physical', 'reading', 'raw'], not 'true'
+
+statement error
+SELECT pdf_text('test/data/hello.pdf', {layout: 'bogus'});
+----
+pdf_text: layout must be one of ['auto', 'physical', 'reading', 'raw'], not 'bogus'
+
+# Readers that work off word geometry never used layout; they no longer offer it.
+statement error
+SELECT * FROM read_pdf_words('test/data/hello.pdf', layout := 'physical');
+----
+Invalid named parameter "layout"
+
+# ── a file without a byte ──
+
+statement ok
+COPY (SELECT ''::BLOB) TO '{TEST_DIR}/zero.pdf' (FORMAT blob);
+
+statement error
+SELECT * FROM read_pdf('{TEST_DIR}/zero.pdf');
+----
+zero.pdf' (corrupt or not a PDF)
+
+statement error
+SELECT pdf_text('{TEST_DIR}/zero.pdf');
+----
+zero.pdf' (corrupt or not a PDF)

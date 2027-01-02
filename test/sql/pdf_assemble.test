@@ -237,3 +237,28 @@ SELECT depth, title, page FROM pdf_objects('{TEST_DIR}/locked_middle.pdf', kind 
 1	Part one	1
 2	Section two	1
 2	Section three	2
+
+# ── what cannot be merged, and where parts go ────────────────────────────────
+
+statement error
+SELECT pdf_merge([], '{TEST_DIR}/never.pdf');
+----
+pdf_merge: input list is empty
+
+statement error
+SELECT pdf_merge(['test/data/hello.pdf', NULL], '{TEST_DIR}/never.pdf');
+----
+pdf_merge: input list contains a NULL path
+
+# qpdf reads the sources while it writes, so merging onto one of them would destroy it.
+statement error
+SELECT pdf_merge(['test/data/hello.pdf', '{TEST_DIR}/first.pdf'], '{TEST_DIR}/first.pdf');
+----
+pdf_merge: output path must differ from input path
+
+# Page numbers are padded, so that the files sort in the order of the pages.
+query I
+SELECT list(parse_filename(file) ORDER BY page)[9:]
+FROM pdf_split(pdf_merge(['{TEST_DIR}/twice.pdf', '{TEST_DIR}/middle.pdf'], '{TEST_DIR}/ten.pdf'), '{TEST_DIR}');
+----
+[ten_p09.pdf, ten_p10.pdf]

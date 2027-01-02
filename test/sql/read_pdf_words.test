@@ -1,167 +1,28 @@
 # name: test/sql/read_pdf_words.test
-# description: read_pdf_words function tests
+# description: the columns of read_pdf_words on text of the PDF itself
 # group: [sql]
 
 require pdf
 
-# The canonical word reader preserves the removed layout alias's page-range contract.
-query I
-SELECT bool_and(page = 2 AND x1 >= x0 AND y1 >= y0)
-FROM read_pdf_words('test/data/two_pages.pdf', first_page := 2, last_page := 2);
-----
-true
-
-statement ok
-PRAGMA enable_verification
-
-# ── hello.pdf word extraction ─────────────────────────────────────────────
-
-# At least 1 row returned
-query I
-SELECT COUNT(*) > 0 FROM read_pdf_words('test/data/hello.pdf');
-----
-true
-
-# "Hello" word present on page 1
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf_words('test/data/hello.pdf')
-WHERE lower(word) = 'hello' AND page = 1;
-----
-true
-
-# "DuckDB" word present on page 1
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf_words('test/data/hello.pdf')
-WHERE lower(word) = 'duckdb' AND page = 1;
-----
-true
-
-# All bounding boxes are well-formed: x1 > x0 and y1 > y0
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf_words('test/data/hello.pdf')
-WHERE NOT (x1 > x0 AND y1 > y0);
-----
-true
-
-# Coordinates are non-negative
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf_words('test/data/hello.pdf')
-WHERE x0 < 0 OR y0 < 0 OR x1 < 0 OR y1 < 0;
-----
-true
-
-# ── two_pages.pdf: words appear on correct pages ──────────────────────────
-
-# Words from page 1 only have page = 1
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf_words('test/data/two_pages.pdf')
-WHERE page = 1;
-----
-true
-
-# Words from page 2 only have page = 2
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf_words('test/data/two_pages.pdf')
-WHERE page = 2;
-----
-true
-
-# Bounding boxes are well-formed across both pages
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf_words('test/data/two_pages.pdf')
-WHERE NOT (x1 > x0 AND y1 > y0);
-----
-true
-
-# ── table.pdf: expected words present ────────────────────────────────────
-
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf_words('test/data/table.pdf')
-WHERE lower(word) = 'apples';
-----
-true
-
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf_words('test/data/table.pdf')
-WHERE lower(word) = 'cherries';
-----
-true
-
-# ── font_name and font_size columns are non-null for text PDFs ────────────
-
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf_words('test/data/hello.pdf')
-WHERE font_size IS NULL OR font_size <= 0;
-----
-true
-
-# ── line: geometric line id (1-based per page) ────────────────────────────
-
-# Hello + DuckDB share a single visual line
-query I
-SELECT bool_and(line = 1) AND count(*) = 2
+# The boxes are those of pdftotext -bbox.
+query IIIIIIIIIIIIIII
+SELECT filename, page, word, round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2), font_name, font_size, source, confidence,
+       line, column_index, page_width, page_height
 FROM read_pdf_words('test/data/hello.pdf');
 ----
-true
+test/data/hello.pdf	1	Hello	31.18	36.67	63.07	49.62	Helvetica	14.0	text	NULL	1	0	595.28	841.89
+test/data/hello.pdf	1	DuckDB	66.96	36.67	118.3	49.62	Helvetica	14.0	text	NULL	1	0	595.28	841.89
 
-# two_pages: line 1 = header, line 2 = body; line numbers dense from 1
-query I
-SELECT bool_and(line >= 1)
-   AND max(line) = count(DISTINCT line)
-   AND count(DISTINCT line) FILTER (WHERE page = 1) = 2
-FROM read_pdf_words('test/data/two_pages.pdf');
+# lines are numbered from 1 on every page
+query III
+SELECT page, line, string_agg(word, '|') FROM read_pdf_words('test/data/two_pages.pdf') GROUP BY ALL ORDER BY ALL;
 ----
-true
-
-# Same-y0 words share a line number (table header row)
-query I
-SELECT count(DISTINCT line) = 1
-FROM read_pdf_words('test/data/table.pdf')
-WHERE lower(word) IN ('item', 'qty', 'price');
-----
-true
-
-# Line rebuild without a second Poppler walk: header row joins left-to-right
-query I
-SELECT string_agg(word, ' ' ORDER BY x0)
-FROM read_pdf_words('test/data/table.pdf')
-WHERE line = 1;
-----
-Item Qty Price
-
-# ── page_width / page_height: crop-box geometry (no max-bbox) ─────────────
+1	1	Page|One:|Alpha|Section
+1	2	The|quick|brown|fox|jumps|over|the|lazy|dog.
+2	1	Page|Two:|Beta|Section
+2	2	Pack|my|box|with|five|dozen|liquor|jugs.
 
 query I
-SELECT bool_and(page_width > 0 AND page_height > 0)
-   AND bool_and(page_width = (SELECT width FROM read_pdf('test/data/hello.pdf', auto_ocr := false)))
-   AND bool_and(page_height = (SELECT height FROM read_pdf('test/data/hello.pdf', auto_ocr := false)))
-FROM read_pdf_words('test/data/hello.pdf');
+SELECT list(DISTINCT page) FROM read_pdf_words('test/data/two_pages.pdf', first_page := 2, last_page := 2);
 ----
-true
-
-# Page size is constant within each page (two_pages has 2 pages)
-query I
-SELECT count(*) = 2 AND bool_and(nw = 1 AND nh = 1)
-FROM (
-  SELECT page, count(DISTINCT page_width) AS nw, count(DISTINCT page_height) AS nh
-  FROM read_pdf_words('test/data/two_pages.pdf')
-  GROUP BY page
-);
-----
-true
-
-# ── error: missing file ───────────────────────────────────────────────────
-
-statement error
-SELECT * FROM read_pdf_words('test/data/does_not_exist.pdf');
-----
+[2]

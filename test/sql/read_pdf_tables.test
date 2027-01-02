@@ -1,284 +1,61 @@
 # name: test/sql/read_pdf_tables.test
-# description: read_pdf_tables function tests
+# description: simple tables, ruled or not, beside prose and below each other
 # group: [sql]
 
 require pdf
 
-statement ok
-PRAGMA enable_verification
-
-statement ok
-SELECT write_pdf(
-  'This fixture also uses the native writer for its prose-only control page.',
-  '__TEST_DIR__/prose_only_table_control.pdf'
-);
-
-# ── table.pdf: basic table extraction ────────────────────────────────────
-
-# At least one table row returned
-query I
-SELECT COUNT(*) > 0 FROM read_pdf('test/data/table.pdf', grain := 'table');
+query IIII
+SELECT page, table_index, row_index, cells FROM read_pdf('test/data/table.pdf', grain := 'table');
 ----
-true
-
-# At least one table detected (table_index >= 0)
-query I
-SELECT COUNT(DISTINCT table_index) > 0 FROM read_pdf('test/data/table.pdf', grain := 'table');
-----
-true
-
-# All rows come from page 1
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('test/data/table.pdf', grain := 'table')
-WHERE page != 1;
-----
-true
-
-# row_index increments from 0
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/table.pdf', grain := 'table')
-WHERE row_index = 0;
-----
-true
-
-# cells array is non-null and non-empty for all rows
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('test/data/table.pdf', grain := 'table')
-WHERE cells IS NULL OR len(cells) = 0;
-----
-true
-
-# Each row has exactly 3 cells (3-column table)
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('test/data/table.pdf', grain := 'table')
-WHERE len(cells) != 3;
-----
-true
-
-# Header row contains "Item" in the first cell
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/table.pdf', grain := 'table')
-WHERE lower(cells[1]) = 'item';
-----
-true
-
-# "Apples" appears as a cell value somewhere
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/table.pdf', grain := 'table')
-WHERE list_contains(cells, 'Apples');
-----
-true
-
-# "Bananas" appears as a cell value somewhere
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/table.pdf', grain := 'table')
-WHERE list_contains(cells, 'Bananas');
-----
-true
-
-# "Cherries" appears as a cell value somewhere
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/table.pdf', grain := 'table')
-WHERE list_contains(cells, 'Cherries');
-----
-true
-
-# Known price cell "9.99" or "Cherries" row: Qty = "100"
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/table.pdf', grain := 'table')
-WHERE list_contains(cells, '100');
-----
-true
-
-# ── two_pages.pdf: no tables expected ────────────────────────────────────
-
-# Plain text-only PDF should return 0 rows (no tables detected)
-query I
-SELECT COUNT(*) = 0 FROM read_pdf('test/data/two_pages.pdf', grain := 'table');
-----
-true
-
-# ── mixed_prose_table.pdf: a table region inside surrounding prose ────────
+1	0	0	[Item, Qty, Price]
+1	0	1	[Apples, 3, 1.50]
+1	0	2	[Bananas, 12, 0.30]
+1	0	3	[Cherries, 100, 9.99]
 
 query I
-SELECT COUNT(DISTINCT table_index) = 1
-FROM read_pdf('test/data/mixed_prose_table.pdf', grain := 'table');
+SELECT count(*) FROM read_pdf('test/data/two_pages.pdf', grain := 'table');
 ----
-true
+0
+
+# A table between paragraphs, with a cell of two lines (test/data/gen_table_fixtures.c).
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/mixed_prose_table.pdf', grain := 'table');
+----
+Category|Example|Considerations
+Agents|Prospecting agent|Many inference calls
+Chat|Customer support chat|Fast first token
+Voice|Real-time translation|End-to-end latency for natural conversation
+
+# Amounts that share their right edge are one column.
+query I
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/financial_right_aligned.pdf', grain := 'table');
+----
+Account|Balance
+Cash|1,234.56
+Receivables|89.00
+Inventory|12,500.75
+Total assets|13,824.31
+
+# Cards that stand in columns are a table only when asked for.
+query II
+SELECT (SELECT count(*) FROM read_pdf('test/data/card_layout.pdf', grain := 'table')),
+       (SELECT count(*) > 0 FROM read_pdf('test/data/card_layout.pdf', grain := 'table', force := true));
+----
+0	true
 
 query I
-SELECT COUNT(*) = 4
-FROM read_pdf('test/data/mixed_prose_table.pdf', grain := 'table');
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/ruled_lattice.pdf', grain := 'table');
 ----
-true
+Region|Units|Revenue
+North|10|1000
+South|20|2500
+West|15|1800
 
+# Rules keep a row with one cell apart from its neighbours.
 query I
-SELECT COUNT(*) = 1
-FROM read_pdf('test/data/mixed_prose_table.pdf', grain := 'table')
-WHERE list_contains(cells, 'Category')
-  AND list_contains(cells, 'Considerations');
+SELECT array_to_string(cells, '|') FROM read_pdf('test/data/ruled_sparse_table.pdf', grain := 'table');
 ----
-true
-
-query I
-SELECT COUNT(*) = 1
-FROM read_pdf('test/data/mixed_prose_table.pdf', grain := 'table')
-WHERE contains(array_to_string(cells, ' | '), 'for natural conversation');
-----
-true
-
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('test/data/mixed_prose_table.pdf', grain := 'table')
-WHERE list_contains(cells, 'This paragraph explains the report before the data begins.')
-   OR list_contains(cells, 'This paragraph follows the table and is not tabular data.');
-----
-true
-
-# A prose-only page is not a table.
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('__TEST_DIR__/prose_only_table_control.pdf', grain := 'table');
-----
-true
-
-# ── financial_right_aligned.pdf: right-aligned numeric column ─────────────
-# Generated by test/data/gen_table_fixtures.c (Account | Balance; amounts share
-# a common right edge so naive xMin clustering would over-segment).
-
-# Detects a table with exactly 2 columns
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('test/data/financial_right_aligned.pdf', grain := 'table')
-WHERE len(cells) != 2;
-----
-true
-
-# At least 5 rows (header + 4 data rows)
-query I
-SELECT COUNT(*) >= 5 FROM read_pdf('test/data/financial_right_aligned.pdf', grain := 'table');
-----
-true
-
-# Header labels present
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/financial_right_aligned.pdf', grain := 'table')
-WHERE list_contains(list_transform(cells, lambda x: lower(x)), 'account')
-   OR list_contains(list_transform(cells, lambda x: lower(x)), 'balance');
-----
-true
-
-# Right-aligned amounts survive as single cells (not shattered)
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/financial_right_aligned.pdf', grain := 'table')
-WHERE list_contains(cells, '1,234.56')
-   OR list_contains(cells, '1234.56');
-----
-true
-
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/financial_right_aligned.pdf', grain := 'table')
-WHERE list_contains(cells, '12,500.75')
-   OR list_contains(cells, '12500.75');
-----
-true
-
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/financial_right_aligned.pdf', grain := 'table')
-WHERE list_contains(cells, 'Cash');
-----
-true
-
-# ── card_layout.pdf: ambiguous independent card stacks ──────────────────
-# The fixture has no full-page ruling grid, so this exercises the whitespace
-# confidence gate rather than the border-driven lattice path.
-query I
-SELECT COUNT(*) = 0 FROM read_pdf('test/data/card_layout.pdf', grain := 'table');
-----
-true
-
-query I
-SELECT COUNT(*) > 0 FROM read_pdf('test/data/card_layout.pdf', force := true, grain := 'table');
-----
-true
-
-# ── ruled_lattice.pdf: bordered / lattice table ───────────────────────────
-# Generated by test/data/gen_table_fixtures.c (3-col x 4-row grid with stroked
-# vertical and horizontal rules).
-
-# Exactly 3 columns on every row
-query I
-SELECT COUNT(*) = 0
-FROM read_pdf('test/data/ruled_lattice.pdf', grain := 'table')
-WHERE len(cells) != 3;
-----
-true
-
-# 4 rows (header + 3 data)
-query I
-SELECT COUNT(*) = 4 FROM read_pdf('test/data/ruled_lattice.pdf', grain := 'table');
-----
-true
-
-# Header cells
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/ruled_lattice.pdf', grain := 'table')
-WHERE list_contains(cells, 'Region');
-----
-true
-
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/ruled_lattice.pdf', grain := 'table')
-WHERE list_contains(cells, 'Units');
-----
-true
-
-# Data cells land in the lattice bands
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/ruled_lattice.pdf', grain := 'table')
-WHERE list_contains(cells, 'North');
-----
-true
-
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/ruled_lattice.pdf', grain := 'table')
-WHERE list_contains(cells, '2500');
-----
-true
-
-query I
-SELECT COUNT(*) > 0
-FROM read_pdf('test/data/ruled_lattice.pdf', grain := 'table')
-WHERE list_contains(cells, 'West');
-----
-true
-
-# ── error: missing file ───────────────────────────────────────────────────
-
-statement error
-SELECT * FROM read_pdf('test/data/does_not_exist.pdf', grain := 'table');
-----
-
-# Explicit horizontal ruling separates a sparse row from its neighbors.
-query I
-SELECT count(*) = 1 FROM read_pdf('test/data/ruled_sparse_table.pdf', grain := 'table')
-WHERE cells[1] = 'SparseOnly' AND coalesce(cells[2], '') = '';
-----
-true
+Item|Qty|Price
+Apple|10|2.00
+SparseOnly||
+Berry|20|3.00

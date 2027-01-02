@@ -7,44 +7,21 @@ require pdf
 statement ok
 PRAGMA enable_verification
 
-# ── unsigned fixtures emit zero rows (not an error) ──
+# ── no form at all, and a form whose signature field is empty ──
 
 query I
-SELECT count(*) FROM pdf_objects('test/data/hello.pdf', kind := 'signatures');
-----
-0
-
-query I
-SELECT count(*) FROM pdf_objects('test/data/form_annots.pdf', kind := 'signatures');
+SELECT count(*) FROM pdf_objects(['test/data/hello.pdf', 'test/data/form.pdf'], kind := 'signatures');
 ----
 0
 
 # ── signed.pdf: one adbe.pkcs7.detached signature covering the whole file ──
+# signing_time is the date D:20240615120000+00'00' of its dictionary.
 
-query I
-SELECT count(*) FROM pdf_objects('test/data/signed.pdf', kind := 'signatures');
-----
-1
-
-query IIII
-SELECT field_name, subfilter, covers_whole_file, verified
+query IIIIIIII
+SELECT field_name, subfilter, covers_whole_file, verified, signer_name, reason, location, signing_time
 FROM pdf_objects('test/data/signed.pdf', kind := 'signatures');
 ----
-Signature1	adbe.pkcs7.detached	true	true
-
-# dictionary metadata from /M /Name /Reason /Location
-query IIII
-SELECT signer_name, reason, location, signing_time IS NOT NULL
-FROM pdf_objects('test/data/signed.pdf', kind := 'signatures');
-----
-Test Signer	Fixture signature	Test Suite	true
-
-# signing_time parses the PDF date D:20240615120000+00'00'
-query I
-SELECT signing_time = TIMESTAMP '2024-06-15 12:00:00'
-FROM pdf_objects('test/data/signed.pdf', kind := 'signatures');
-----
-true
+Signature1	adbe.pkcs7.detached	true	true	Test Signer	Fixture signature	Test Suite	2024-06-15 12:00:00
 
 # ── tampered: trailing bytes after %%EOF → covers_whole_file false ──
 # Cryptographic verify still passes over the original ByteRange spans (the
@@ -57,6 +34,18 @@ FROM pdf_objects('test/data/signed_tampered.pdf', kind := 'signatures');
 ----
 false	true
 
+# One letter of the signed page is another: the signature still spans the file, and no longer fits it.
+
+statement ok
+COPY (SELECT unhex(replace(hex(content), hex('Hello signed'), hex('Jello signed'))) FROM read_blob('test/data/signed.pdf'))
+TO '__TEST_DIR__/forged.pdf' (FORMAT blob);
+
+query III
+SELECT covers_whole_file, verified, pdf_text('__TEST_DIR__/forged.pdf') LIKE 'Jello%'
+FROM pdf_objects('__TEST_DIR__/forged.pdf', kind := 'signatures');
+----
+true	false	true
+
 # ── a CMS blob whose last byte is 0x00 ──
 # The blob ends with the RSA signature value, so one signature in 256 ends in
 # 0x00 — the same byte as the padding after it in the /Contents hole. This file
@@ -67,16 +56,3 @@ SELECT covers_whole_file, verified
 FROM pdf_objects('test/data/sig_der_trailing_nul.pdf', kind := 'signatures');
 ----
 true	true
-
-# ── glob: both fixtures, one row each ──
-
-query I
-SELECT count(*) FROM pdf_objects('test/data/signed*.pdf', kind := 'signatures');
-----
-2
-
-# ── failure contract: missing file throws ──
-
-statement error
-SELECT * FROM pdf_objects('test/data/does_not_exist_sig.pdf', kind := 'signatures');
-----

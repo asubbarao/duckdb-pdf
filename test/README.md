@@ -11,7 +11,7 @@ make format-check
 
 `test/sql` contains SQLLogicTests. The default run omits tests gated by
 `PDF_NETWORK_TESTS` and `LIBREOFFICE_PATH`. Network tests fetch real PDFs and
-install httpfs/quack into the build repository. To exercise Office conversion,
+install httpfs into the build repository. To exercise Office conversion,
 set `LIBREOFFICE_PATH` to your LibreOffice executable. Inspect skipped-test
 reasons; a skipped dependency or zero selected cases is not validation.
 

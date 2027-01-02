@@ -1,5 +1,5 @@
 # name: test/sql/pdf_ocr.test
-# description: persist Tesseract OCR as an invisible searchable text layer
+# description: pdf_ocr writes a copy of a PDF in which the words of its scans can be found
 # group: [sql]
 
 require pdf
@@ -7,191 +7,117 @@ require pdf
 statement ok
 PRAGMA enable_verification
 
-# The receipt is one row per source page and reports the persisted output path.
+# One row per page of the source.
 query IIIIIII
-SELECT page, had_text_layer, ocr_applied, words > 0, mean_confidence BETWEEN 0 AND 100,
-       seconds >= 0, ends_with(out_path, 'ocr_scanned.pdf')
-FROM pdf_ocr('test/data/scanned.pdf', '__TEST_DIR__/ocr_scanned.pdf', ocr_retry := false);
+SELECT page, had_text_layer, ocr_applied, words, mean_confidence BETWEEN 50 AND 100, seconds > 0,
+       out_path = '{TEST_DIR}/ocr_scanned.pdf'
+FROM pdf_ocr('test/data/scanned.pdf', '{TEST_DIR}/ocr_scanned.pdf', ocr_retry := false);
 ----
-1	false	true	true	true	true	true
+1	false	true	12	true	true	true
 
-# The output is natively readable by every reader, without an OCR option.
+# Each word in the layer stands where OCR found it on the page. The page of the second file is cropped and turned.
+statement ok
+SELECT * FROM pdf_ocr('test/data/ocr_cropped_90.pdf', '{TEST_DIR}/ocr_ocr_cropped_90.pdf', ocr_retry := false);
+
+foreach scan,words scanned,12 ocr_cropped_90,1
+
 query III
-SELECT has_text_layer, used_ocr, length(text) > 0
-FROM read_pdf('__TEST_DIR__/ocr_scanned.pdf', auto_ocr := false);
-----
-true	false	true
-
-query I
-SELECT count(*) > 0 FROM read_pdf('__TEST_DIR__/ocr_scanned.pdf', grain := 'element', ocr_backend := 'tesseract');
-----
-true
-
-query I
-SELECT count(*) > 0 FROM read_pdf('__TEST_DIR__/ocr_scanned.pdf', grain := 'chunk', ocr_backend := 'tesseract');
-----
-true
-
-# The word text and x positions round-trip. OCR source coordinates use the
-# reader and Poppler native boxes both use top-down coordinates.
-query I
-WITH src AS (
-  SELECT row_number() OVER (ORDER BY round(x0, 1), y0, word) AS rn, word, x0, y0
-  FROM read_pdf_words('test/data/scanned.pdf', ocr := true, ocr_retry := false, ocr_backend := 'tesseract')
-), dst AS (
-  SELECT row_number() OVER (ORDER BY round(x0, 1), y0, word) AS rn, word, x0, y0, source
-  FROM read_pdf_words('__TEST_DIR__/ocr_scanned.pdf', auto_ocr := false)
+WITH seen AS (
+  SELECT word, x0, y0 FROM read_pdf_words('test/data/{scan}.pdf', ocr := true, ocr_retry := false, ocr_backend := 'tesseract')
+), layer AS (
+  SELECT word, x0, y0, source FROM read_pdf_words('{TEST_DIR}/ocr_{scan}.pdf', auto_ocr := false)
 )
-SELECT count(*) = 12
-   AND bool_and(src.word = dst.word)
-   AND bool_and(dst.source = 'text')
-   AND max(abs(src.x0 - dst.x0)) < 1
-   AND max(abs(dst.y0 - src.y0)) < 10
-FROM src JOIN dst USING (rn);
+SELECT count(*) = {words}, bool_and(source = 'text'), bool_and(abs(seen.x0 - layer.x0) < 10 AND abs(seen.y0 - layer.y0) < 10)
+FROM seen JOIN layer USING (word);
+----
+true	true	true
+
+endloop
+
+# A crop box that does not begin at the corner of the page.
+query I
+SELECT ocr_applied FROM pdf_ocr('test/data/ocr_cropped_scan.pdf', '{TEST_DIR}/ocr_cropped.pdf');
 ----
 true
 
-# Skewed scans use the same persisted renderer after the existing preprocessing.
-query IIII
-SELECT page, had_text_layer, ocr_applied, words > 0
-FROM pdf_ocr('test/data/skewed_scan.pdf', '__TEST_DIR__/ocr_skewed.pdf', ocr_preprocess := true,
-             ocr_retry := false);
+query I
+SELECT starts_with(text, 'SECRET') FROM read_pdf('{TEST_DIR}/ocr_cropped.pdf', auto_ocr := false);
 ----
-1	false	true	true
+true
 
-query II
-SELECT count(*) > 0, bool_and(source = 'text')
-FROM read_pdf_words('__TEST_DIR__/ocr_skewed.pdf', auto_ocr := false);
-----
-true	true
-
-# Native pages are copied through in try mode and retain their text exactly.
+# Pages with text are copied, and so are pages outside the range. `force` reads pages with text too.
 query III
-SELECT page, had_text_layer, ocr_applied
-FROM pdf_ocr('test/data/two_pages.pdf', '__TEST_DIR__/ocr_native.pdf')
-ORDER BY page;
+SELECT page, had_text_layer, ocr_applied FROM pdf_ocr('test/data/two_pages.pdf', '{TEST_DIR}/ocr_native.pdf') ORDER BY page;
 ----
 1	true	false
 2	true	false
 
-query I
-WITH src AS (
-  SELECT page, text FROM read_pdf('test/data/two_pages.pdf', auto_ocr := false)
-), dst AS (
-  SELECT page, text FROM read_pdf('__TEST_DIR__/ocr_native.pdf', auto_ocr := false)
-)
-SELECT bool_and(src.text = dst.text) FROM src JOIN dst USING (page);
-----
-true
-
-# force OCR applies to a native page too; the output remains searchable.
-# A page range selects OCR work while status rows still cover the document.
 query III
 SELECT page, had_text_layer, ocr_applied
-FROM pdf_ocr('test/data/two_pages.pdf', '__TEST_DIR__/ocr_range.pdf', force := true,
-             first_page := 2, last_page := 2, ocr_retry := false)
+FROM pdf_ocr('test/data/two_pages.pdf', '{TEST_DIR}/ocr_range.pdf', force := true, first_page := 2, last_page := 2,
+             ocr_retry := false)
 ORDER BY page;
 ----
 1	true	false
 2	true	true
 
-# The page outside the requested range keeps its original text.
-query I
-WITH original AS (
-  SELECT text FROM read_pdf('test/data/two_pages.pdf', first_page := 1, last_page := 1, auto_ocr := false)
-), rewritten AS (
-  SELECT text FROM read_pdf('__TEST_DIR__/ocr_range.pdf', first_page := 1, last_page := 1, auto_ocr := false)
-)
-SELECT original.text = rewritten.text FROM original JOIN rewritten ON original.text = rewritten.text;
+query II
+SELECT copied.text = source.text, ranged.text = source.text
+FROM read_pdf('test/data/two_pages.pdf') source JOIN read_pdf('{TEST_DIR}/ocr_native.pdf', auto_ocr := false) copied USING (page)
+JOIN read_pdf('{TEST_DIR}/ocr_range.pdf', auto_ocr := false) ranged USING (page) ORDER BY page;
 ----
-true
+true	true
+true	false
 
-query I
-SELECT bool_and(ocr_applied) FROM pdf_ocr('test/data/hello.pdf', '__TEST_DIR__/ocr_forced.pdf', force := true,
-                                           ocr_retry := false);
-----
-true
-
-# Searchable text must be placed inside an offset CropBox.
+# The password opens the source, and the copy still asks for it.
 statement ok
-SELECT * FROM pdf_ocr('test/data/ocr_cropped_scan.pdf', '__TEST_DIR__/ocr_cropped.pdf');
+SELECT pdf_rewrite('test/data/scanned.pdf', '{TEST_DIR}/locked.pdf', {mode: 'encrypt', password: 'secret'});
 
 query I
-SELECT count(*) > 0 FROM read_pdf('__TEST_DIR__/ocr_cropped.pdf', auto_ocr := false)
-WHERE contains(upper(text), 'SECRET');
-----
-true
-
-# Password must be retained through the final qpdf reopen.
-statement ok
-SELECT pdf_rewrite('test/data/scanned.pdf', '__TEST_DIR__/ocr_encrypted_input.pdf', {mode: 'encrypt', password: 'secret'});
-
-query I
-SELECT bool_and(ocr_applied) FROM pdf_ocr('__TEST_DIR__/ocr_encrypted_input.pdf',
-                                         '__TEST_DIR__/ocr_encrypted_output.pdf', password := 'secret');
+SELECT ocr_applied FROM pdf_ocr('{TEST_DIR}/locked.pdf', '{TEST_DIR}/ocr_locked.pdf', password := 'secret');
 ----
 true
 
 query I
-SELECT count(*) > 0 FROM read_pdf_words('__TEST_DIR__/ocr_encrypted_output.pdf',
-                                        password := 'secret', auto_ocr := false);
+SELECT count(*) FROM read_pdf_words('{TEST_DIR}/ocr_locked.pdf', password := 'secret', auto_ocr := false);
 ----
-true
+12
 
-# OCR word coordinates and native overlay coordinates share the rotated frame.
-statement ok
-SELECT * FROM pdf_ocr('test/data/ocr_cropped_90.pdf', '__TEST_DIR__/ocr_cropped_90.pdf', ocr_retry := false);
-
-query I
-WITH src AS (
- SELECT word, x0, y0 FROM read_pdf_words('test/data/ocr_cropped_90.pdf', ocr := true, ocr_retry := false, ocr_backend := 'tesseract')
-), dst AS (
- SELECT word, x0, y0 FROM read_pdf_words('__TEST_DIR__/ocr_cropped_90.pdf', auto_ocr := false)
-)
-SELECT count(*) > 0 AND bool_and(abs(src.x0 - dst.x0) < 10 AND abs(src.y0 - dst.y0) < 10)
-FROM src JOIN dst USING (word);
+statement error
+SELECT * FROM read_pdf('{TEST_DIR}/ocr_locked.pdf');
 ----
-true
+password
 
 # A scan under a page-number stamp: the stamp used to make the page look like
 # text, so pdf_ocr skipped it and the searchable output kept only the stamp.
-# The stamp is 4 words; the scan underneath reads far more.
-query IIII
-SELECT page, had_text_layer, ocr_applied, words > 4
-FROM pdf_ocr('test/data/scan_under_page_stamp.pdf', '__TEST_DIR__/ocr_stamp.pdf', ocr_retry := false);
-----
-1	true	true	true
-
-query I
-SELECT contains(text, 'Totals 16,710.55')
-FROM read_pdf('__TEST_DIR__/ocr_stamp.pdf', auto_ocr := false);
-----
-true
-
-# A short stamp in a broken font over the same scan: eight control-character
+# The second has a short stamp in a broken font: eight control-character
 # glyphs at 24pt, below the unreadable-layer minimum and above the stamp
-# probe's font-size gate. pdf_ocr used to skip the page and keep only the stamp.
-query IIII
-SELECT page, had_text_layer, ocr_applied, words > 4
-FROM pdf_ocr('test/data/unreadable_short_stamp.pdf', '__TEST_DIR__/ocr_unreadable_stamp.pdf', ocr_retry := false);
+# probe's font-size gate.
+foreach scan scan_under_page_stamp unreadable_short_stamp
+
+query III
+SELECT page, had_text_layer, ocr_applied
+FROM pdf_ocr('test/data/{scan}.pdf', '{TEST_DIR}/ocr_stamp_{scan}.pdf', ocr_retry := false);
 ----
-1	true	true	true
+1	true	true
 
 query I
-SELECT contains(text, 'Totals 16,710.55')
-FROM read_pdf('__TEST_DIR__/ocr_unreadable_stamp.pdf', auto_ocr := false);
+SELECT contains(text, 'Totals 16,710.55') FROM read_pdf('{TEST_DIR}/ocr_stamp_{scan}.pdf', auto_ocr := false);
 ----
 true
 
-# A one-item DPI list matches the corresponding scalar OCR pass.
+endloop
+
+# Of several resolutions the surest reading is written. pdf_ocr used to ignore the list.
 query I
 WITH listed AS (
-  SELECT page, words, mean_confidence FROM pdf_ocr('test/data/scanned.pdf', '{TEST_DIR}/ocr_scanned_list.pdf', ocr_retry := false, ocr_dpi := [150])
-), scalar AS (
-  SELECT page, words, mean_confidence FROM pdf_ocr('test/data/scanned.pdf', '{TEST_DIR}/ocr_scanned_150.pdf', ocr_retry := false, ocr_dpi := 150)
+  SELECT mean_confidence AS c FROM pdf_ocr('test/data/scanned.pdf', '{TEST_DIR}/ocr_list.pdf', ocr_retry := false, ocr_dpi := [40, 150])
+), low AS (
+  SELECT mean_confidence AS c FROM pdf_ocr('test/data/scanned.pdf', '{TEST_DIR}/ocr_40.pdf', ocr_retry := false, ocr_dpi := 40)
+), high AS (
+  SELECT mean_confidence AS c FROM pdf_ocr('test/data/scanned.pdf', '{TEST_DIR}/ocr_150.pdf', ocr_retry := false, ocr_dpi := 150)
 )
-SELECT bool_and(listed.words = scalar.words AND listed.mean_confidence = scalar.mean_confidence)
-FROM listed JOIN scalar USING (page);
+SELECT listed.c = high.c AND listed.c > low.c FROM listed, low, high;
 ----
 true
 

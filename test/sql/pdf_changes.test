@@ -1,5 +1,5 @@
 # name: test/sql/pdf_changes.test
-# description: pdf_objects kind changes, and pdf_rewrite mode revision
+# description: pdf_objects kinds revisions and changes, and pdf_rewrite mode revision
 # group: [sql]
 
 require pdf
@@ -7,23 +7,32 @@ require pdf
 statement ok
 PRAGMA enable_verification
 
-# altered_form.pdf (gen_altered_form.py) is a signed claim form that somebody changed and saved again.
-query IIIIIII
-SELECT revision_index, change, kind, page, name, old_value, new_value
+# A file that was saved once, and the same with an update appended (gen_incremental_pdf.py).
+query IIIIII
+SELECT parse_filename(filename), revision_index, startxref_offset, eof_offset, size_bytes, is_incremental
+FROM pdf_objects(['test/data/hello.pdf', 'test/data/incremental.pdf'], kind := 'revisions') ORDER BY ALL;
+----
+hello.pdf	0	669	979	979	false
+incremental.pdf	0	669	979	979	false
+incremental.pdf	1	1069	1163	184	true
+
+# The % of the message was taken for a format, and the error that caused made the whole database unusable.
+statement error
+SELECT * FROM pdf_objects('test/data/text_as_pdf.pdf', kind := 'revisions');
+----
+is not a PDF (missing %PDF- header)
+
+# altered_form.pdf (gen_altered_form.py) is a signed claim form that somebody changed and saved again after that.
+query IIIIIIII
+SELECT revision_index, change, kind, page, name, old_value, new_value, after_signature
 FROM pdf_objects('test/data/altered_form.pdf', kind := 'changes')
 ORDER BY change, kind, name;
 ----
-1	added	comment	1	Text	NULL	Approved
-1	changed	form field	1	amount	1,000.00	9,000.00
-1	changed	page	1	NULL	NULL	NULL
-1	changed	property	NULL	Author	A. Adjuster	Someone Else
-1	removed	comment	1	Text	Receipts attached	NULL
-
-# All of it after the signature.
-query II
-SELECT count(*), bool_and(after_signature) FROM pdf_objects('test/data/altered_form.pdf', kind := 'changes');
-----
-5	true
+1	added	comment	1	Text	NULL	Approved	true
+1	changed	form field	1	amount	1,000.00	9,000.00	true
+1	changed	page	1	NULL	NULL	NULL	true
+1	changed	property	NULL	Author	A. Adjuster	Someone Else	true
+1	removed	comment	1	Text	Receipts attached	NULL	true
 
 # A file that was saved once has no changes.
 query I
@@ -32,21 +41,13 @@ SELECT count(*) FROM pdf_objects('test/data/hello.pdf', kind := 'changes');
 0
 
 # The form as it was signed.
-query I
-SELECT pdf_rewrite('test/data/altered_form.pdf', '__TEST_DIR__/as_signed.pdf', {mode: 'revision', revision: 0})
-       LIKE '%as_signed.pdf';
-----
-true
+statement ok
+SELECT pdf_rewrite('test/data/altered_form.pdf', '__TEST_DIR__/as_signed.pdf', {mode: 'revision', revision: 0});
 
 query II
 SELECT field_name, value FROM pdf_objects('__TEST_DIR__/as_signed.pdf', kind := 'form_fields') WHERE field_name = 'amount';
 ----
 amount	1,000.00
-
-query I
-SELECT count(*) FROM pdf_objects('__TEST_DIR__/as_signed.pdf', kind := 'revisions');
-----
-1
 
 statement error
 SELECT pdf_rewrite('test/data/altered_form.pdf', '__TEST_DIR__/none.pdf', {mode: 'revision', revision: 2});

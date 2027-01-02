@@ -6,23 +6,25 @@ require pdf
 
 # A typed card askew on the black bed of a scanner, a text on its side below an upright stamp, a black page with a white
 # label, and an empty sheet with such a label beside it. They came out with the stamp alone, or empty.
-query III
-SELECT page, regexp_matches(text, '1999/09/20|RDP.?78'), contains(lower(text), 'instability')
-FROM read_pdf('test/data/scanner_bed.pdf', ocr := true) ORDER BY page;
-----
-1	true	true
-2	true	true
-3	true	false
-4	true	false
+statement ok
+CREATE TABLE bed AS FROM read_pdf('test/data/scanner_bed.pdf', ocr := true);
 
-query II
-SELECT page, ocr_engine IN ('tesseract', 'vision') AND ocr_unread < 0.3
-FROM read_pdf('test/data/scanner_bed.pdf', ocr := true) ORDER BY page;
+query IIII
+SELECT page, regexp_matches(text, '1999/09/20|RDP.?78'), contains(lower(text), 'instability'),
+       ocr_engine IN ('tesseract', 'vision') AND ocr_unread < 0.3
+FROM bed ORDER BY page;
 ----
-1	true
-2	true
-3	true
-4	true
+1	true	true	true
+2	true	true	true
+3	true	false	true
+4	true	false	true
+
+# The lines of a text on its side are not tied together by the upright stamp beside it.
+query I
+SELECT contains(regexp_replace(text, '\s+', ' ', 'g'), 'of a gas mixture was found by changing the pressure of the mixture')
+FROM bed WHERE page = 2;
+----
+true
 
 # The boxes of a part that lies on its side are where it stands on the page.
 query I
@@ -34,8 +36,8 @@ true
 
 # Without the second look a page that is not read says so.
 query I
-SELECT ocr_unread > 0.3 OR contains(lower(text), 'instability')
-FROM read_pdf('test/data/scanner_bed.pdf', ocr := true, ocr_retry := false, first_page := 2, last_page := 2);
+SELECT ocr_unread > 0.3 OR contains(text, '1999/09/20')
+FROM read_pdf('test/data/scanner_bed.pdf', ocr := true, ocr_retry := false, first_page := 3, last_page := 3);
 ----
 true
 
@@ -60,10 +62,3 @@ FROM (SELECT len(regexp_extract_all(text, '[0-9]+[.,][0-9]+')) AS n, ocr_engine,
       FROM read_pdf('test/data/scan_tight_table.pdf', ocr := true));
 ----
 read
-
-# The lines of a text on its side are not tied together by the upright stamp beside it.
-query I
-SELECT contains(regexp_replace(text, '\s+', ' ', 'g'), 'of a gas mixture was found by changing the pressure of the mixture')
-FROM read_pdf('test/data/scanner_bed.pdf', ocr := true, first_page := 2, last_page := 2);
-----
-true

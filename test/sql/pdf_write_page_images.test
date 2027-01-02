@@ -1,168 +1,95 @@
 # name: test/sql/pdf_write_page_images.test
-# description: pdf_write_page_images writes page preview PNGs to out_dir/<stem>/p{N}.png
+# description: pdf_render(..., output_dir := ...) writes each page to <output_dir>/<name of the file>/p1.png, p2.png, ...
 # group: [sql]
 
 require pdf
 
-# ── multi-page fixture → Closure path convention + non-empty rows ────────────
-# two_pages.pdf has 2 pages; low dpi for speed
+# Both pages are A4, 595.28 by 841.89 points.
+foreach format png svg
 
-# Path checks use ends_with on the filename only (portable across / and \).
-query IIII
-SELECT page,
-       ends_with(out_path, 'p' || page || '.png') AND contains(out_path, 'two_pages'),
-       width > 0 AND height > 0,
-       bytes > 100
-FROM pdf_render('test/data/two_pages.pdf', output_dir := '__TEST_DIR__/pages', dpi := 72)
+statement ok
+CREATE TABLE written_{format} AS
+FROM pdf_render('test/data/two_pages.pdf', output_dir := '{TEST_DIR}/pages', dpi := 72, format := '{format}');
+
+query IIIIII
+SELECT page, parse_path(out_path)[-2], parse_filename(out_path) = 'p' || page || '.{format}', width, height, bytes = size
+FROM written_{format} JOIN read_blob('{TEST_DIR}/pages/**/*.{format}') ON parse_filename(filename) = parse_filename(out_path)
 ORDER BY page;
 ----
-1	true	true	true
-2	true	true	true
+1	two_pages	true	595	842	true
+2	two_pages	true	595	842	true
 
-# files on disk: PNG magic 89 50 4E 47
-query I
-SELECT starts_with(hex(content), '89504E47')
-FROM read_blob('__TEST_DIR__/pages/two_pages/p1.png');
-----
-true
+endloop
 
-query I
-SELECT starts_with(hex(content), '89504E47') AND octet_length(content) > 100
-FROM read_blob('__TEST_DIR__/pages/two_pages/p2.png');
-----
-true
-
-# SVG rendering works both as a table value and as a written page image.
+# Each file shows its own page.
 query II
-SELECT page, contains(svg, '<svg')
-FROM pdf_render('test/data/two_pages.pdf', format := 'svg', dpi := 72)
-ORDER BY page;
+SELECT parse_filename(filename), regexp_extract(ocr_image(content), 'Alpha|Beta')
+FROM read_blob('{TEST_DIR}/pages/two_pages/*.png') ORDER BY filename;
 ----
-1	true
-2	true
-
-query III
-SELECT page, ends_with(out_path, 'p' || page || '.svg'), bytes > 100
-FROM pdf_render('test/data/two_pages.pdf', output_dir := '__TEST_DIR__/pages_svg', format := 'svg', dpi := 72)
-ORDER BY page;
-----
-1	true	true
-2	true	true
+p1.png	Alpha
+p2.png	Beta
 
 query I
-SELECT contains(decode(content), '<svg') FROM read_blob('__TEST_DIR__/pages_svg/two_pages/p1.svg');
+SELECT count(*) FROM read_blob('{TEST_DIR}/pages/two_pages/*.svg') WHERE contains(decode(content), '<svg');
 ----
-true
+2
 
-# no zero-pad (p1.png / p2.png, not p01 / p-001)
-query I
-SELECT bool_and(ends_with(out_path, 'p' || page || '.png'))
-FROM pdf_render('test/data/two_pages.pdf', output_dir := '__TEST_DIR__/pages_nopad', dpi := 50);
+# A range of pages keeps their numbers. Files that are there already are replaced.
+statement ok
+COPY (SELECT 'not a picture' AS t) TO '{TEST_DIR}/pages/two_pages/p2.png' (FORMAT csv);
+
+query II
+SELECT page, parse_filename(out_path)
+FROM pdf_render('test/data/two_pages.pdf', output_dir := '{TEST_DIR}/pages', dpi := 72, first_page := 2, last_page := 2);
 ----
-true
-
-# ── first_page / last_page range ─────────────────────────────────────────────
-
-query I
-SELECT list(page ORDER BY page)
-FROM pdf_render('test/data/two_pages.pdf', output_dir := '__TEST_DIR__/pages_range', dpi := 50, first_page := 2, last_page := 2);
-----
-[2]
+2	p2.png
 
 query I
-SELECT starts_with(hex(content), '89504E47')
-FROM read_blob('__TEST_DIR__/pages_range/two_pages/p2.png');
+SELECT image_quality(content).width FROM read_blob('{TEST_DIR}/pages/two_pages/p2.png');
 ----
-true
+595
 
-# ── single-page stem directory ───────────────────────────────────────────────
-
+# Several files, each in its own directory.
 query I
-SELECT ends_with(out_path, 'p1.png') AND contains(out_path, 'hello') AND bytes > 100
-FROM pdf_render('test/data/hello.pdf', output_dir := '__TEST_DIR__/pages_hello', dpi := 72);
+SELECT parse_path(out_path)[-2:]
+FROM pdf_render(['test/data/hello.pdf', 'test/data/two_pages.pdf'], output_dir := '{TEST_DIR}/multi', dpi := 50) ORDER BY ALL;
 ----
-true
-
-# ── dpi validation ───────────────────────────────────────────────────────────
+[hello, p1.png]
+[two_pages, p1.png]
+[two_pages, p2.png]
 
 statement error
-SELECT * FROM pdf_render('test/data/hello.pdf', output_dir := '__TEST_DIR__/bad_dpi', dpi := 0);
+SELECT * FROM pdf_render('test/data/hello.pdf', output_dir := '{TEST_DIR}/bad', dpi := 0);
 ----
-dpi must be between
-
-statement error
-SELECT * FROM pdf_render('test/data/hello.pdf', output_dir := '__TEST_DIR__/bad_dpi', dpi := 2401);
-----
-dpi must be between
-
-# ── empty output_dir rejected ───────────────────────────────────────────────────
+pdf_render: dpi must be between 1 and 2400 (got 0)
 
 statement error
 SELECT * FROM pdf_render('test/data/hello.pdf', output_dir := '');
 ----
 pdf_render: output_dir must not be empty
 
-# ── overwrite is silent (second write succeeds, still valid PNG) ─────────────
-
-query I
-SELECT ends_with(out_path, 'p1.png') AND contains(out_path, 'hello') AND bytes > 100
-FROM pdf_render('test/data/hello.pdf', output_dir := '__TEST_DIR__/pages_hello', dpi := 72);
-----
-true
-
-query I
-SELECT starts_with(hex(content), '89504E47') AND octet_length(content) > 100
-FROM read_blob('__TEST_DIR__/pages_hello/hello/p1.png');
-----
-true
-
-# ── missing input ──────────────────────────────────────────────────────────
 statement error
-SELECT * FROM pdf_render('test/data/does_not_exist.pdf', output_dir := '__TEST_DIR__/w');
+SELECT * FROM pdf_render('test/data/does_not_exist.pdf', output_dir := '{TEST_DIR}/bad');
 ----
 pdf_render: file 'test/data/does_not_exist.pdf' does not exist
 
-# ── multi-file glob ────────────────────────────────────────────────────────
-query I
-SELECT count(*) FROM pdf_render(['test/data/hello.pdf', 'test/data/two_pages.pdf'], output_dir := '__TEST_DIR__/multi', dpi := 50);
-----
-3
-
-# read_blob accepts globs; no lateral column-ref (TVF literal-only wall).
-query I
-SELECT bool_and(starts_with(hex(content), '89504E47')) AND count(*) = 3
-FROM read_blob('__TEST_DIR__/multi/**/*.png');
-----
-true
-
-# ── stem collision preflight: no silent overwrite of out_dir/<stem>/ ───────
-
+# Two files of one name would write over each other.
 statement error
-SELECT * FROM pdf_render(['test/data/hello.pdf', 'test/data/hello.pdf'], output_dir := '__TEST_DIR__/collision', dpi := 50);
+SELECT * FROM pdf_render(['test/data/hello.pdf', 'test/data/hello.pdf'], output_dir := '{TEST_DIR}/bad', dpi := 50);
 ----
 output collision
 
-query I
-SELECT count(*) FROM glob('__TEST_DIR__/collision/**');
-----
-0
-
-# ── reserved parent stem must not escape out_dir/<stem>/ ────────────────────
-
+# A file named '...pdf' has the stem '..', which must not lead out of the output directory.
 statement ok
-COPY (SELECT 'dotdot stem fixture' AS t) TO '__TEST_DIR__/...pdf' (FORMAT pdf);
+COPY (SELECT 'dotdot stem fixture' AS t) TO '{TEST_DIR}/...pdf' (FORMAT pdf);
 
 statement error
-SELECT * FROM pdf_render('__TEST_DIR__/...pdf', output_dir := '__TEST_DIR__/escape_out', dpi := 50);
+SELECT * FROM pdf_render('{TEST_DIR}/...pdf', output_dir := '{TEST_DIR}/bad', dpi := 50);
 ----
 refusing output stem
 
+# None of these wrote anything.
 query I
-SELECT count(*) FROM glob('__TEST_DIR__/escape_out/**');
-----
-0
-
-query I
-SELECT count(*) FROM glob('__TEST_DIR__/p1.png');
+SELECT count(*) FROM (FROM glob('{TEST_DIR}/bad/**') UNION ALL FROM glob('{TEST_DIR}/p1.png'));
 ----
 0

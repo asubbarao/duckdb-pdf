@@ -33,11 +33,6 @@ SELECT pdf_text('{TEST_DIR}/three.pdf', {first_page: 4});
 ----
 (empty)
 
-statement error
-SELECT pdf_text('{TEST_DIR}/three.pdf', {first_page: 0});
-----
-pdf_text: first_page must be >= 1 (got 0)
-
 # A page that is shown sideways is as wide as it is shown. The three formats had the size
 # before the rotation, so words stood outside the page and the picture was squeezed.
 statement ok

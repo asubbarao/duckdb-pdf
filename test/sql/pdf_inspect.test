@@ -1,5 +1,5 @@
 # name: test/sql/pdf_inspect.test
-# description: Inspection suite: pdf_info / pdf_outline / pdf_attachments
+# description: pdf_objects lists bookmarks with their pages, form fields and annotations, and nothing where there are none
 # group: [sql]
 
 require pdf
@@ -7,118 +7,39 @@ require pdf
 statement ok
 PRAGMA enable_verification
 
-# ── fixtures via the extension's own writer (round-trip proof) ──
-
-statement ok
-COPY (SELECT 'alpha doc body' AS c) TO '__TEST_DIR__/inspect_a.pdf' (FORMAT pdf, TITLE 'Census Alpha', AUTHOR 'Alok S', USE_TMP_FILE false);
-
-statement ok
-COPY (SELECT 'beta doc body' AS c) TO '__TEST_DIR__/inspect_b.pdf' (FORMAT pdf, TITLE 'Census Beta', USE_TMP_FILE false);
-
-statement ok
-COPY (SELECT repeat('gamma page filler text for pagination. ', 200) AS c) TO '__TEST_DIR__/inspect_c.pdf' (FORMAT pdf, FONT_SIZE 20, USE_TMP_FILE false);
-
-# ── pdf_info: TITLE / AUTHOR written by our COPY come back exactly ──
-
-query I
-SELECT title = 'Census Alpha' AND author = 'Alok S' FROM pdf_info('__TEST_DIR__/inspect_a.pdf');
-----
-true
-
-# unset metadata keys are NULL, never empty strings
-query I
-SELECT author IS NULL AND subject IS NULL AND keywords IS NULL FROM pdf_info('__TEST_DIR__/inspect_b.pdf');
-----
-true
-
-# structural facts: page count, encryption, first-page media box, on-disk size
-query I
-SELECT page_count = 1 AND is_encrypted = false AND width > 0 AND height > 0 AND file_size > 0
-FROM pdf_info('__TEST_DIR__/inspect_a.pdf');
-----
-true
-
-# is_linearized is a real boolean (our writer does not linearize)
-query I
-SELECT is_linearized FROM pdf_info('__TEST_DIR__/inspect_a.pdf');
-----
-false
-
-# pdf_version is dotted major.minor
-query I
-SELECT starts_with(pdf_version, '1.') FROM pdf_info('__TEST_DIR__/inspect_a.pdf');
-----
-true
-
-# the FONT_SIZE 20 filler doc paginated: page_count agrees with read_pdf
-query I
-SELECT i.page_count = (SELECT max(page) FROM read_pdf('__TEST_DIR__/inspect_c.pdf', auto_ocr := false))
-FROM pdf_info('__TEST_DIR__/inspect_c.pdf') i;
-----
-true
-
-# ── pdf_info over a glob: one row per file ──
-
-query I
-SELECT count(*) FROM pdf_info('__TEST_DIR__/inspect_*.pdf');
-----
-3
-
-query I
-SELECT count(DISTINCT file) FROM pdf_info('__TEST_DIR__/inspect_*.pdf');
-----
-3
-
-# ── pdf_outline: our writer emits no bookmarks — zero rows, not an error ──
-# (no repo fixture carries an outline; the zero-row contract plus the
-# glob NULL-safety pass below is the coverage.)
-
-query I
-SELECT count(*) FROM pdf_objects('__TEST_DIR__/inspect_a.pdf', kind := 'outline');
-----
-0
-
-statement ok
-SELECT file, ord, depth, title FROM pdf_objects('__TEST_DIR__/inspect_*.pdf', kind := 'outline');
-
-statement ok
-SELECT * FROM pdf_objects('test/data/two_pages.pdf', kind := 'outline');
-
 # A nested outline keeps poppler's title/depth order while qpdf resolves each
 # explicit, GoTo-action, and named destination to the physical page.
-query I
-SELECT list(title ORDER BY ord) = ['Root', 'Child', 'Action', 'Named']
-   AND list(depth ORDER BY ord) = [1, 2, 1, 1]
-   AND list(page ORDER BY ord) = [1, 2, 3, 2]
-FROM pdf_objects('test/data/outline.pdf', kind := 'outline');
+query III
+SELECT depth, title, page FROM pdf_objects('test/data/outline.pdf', kind := 'outline') ORDER BY ord;
 ----
-true
+1	Root	1
+2	Child	2
+1	Action	3
+1	Named	2
 
-# ── pdf_attachments: no embedded files — zero rows, not an error ──
+query IIIII
+SELECT page, field_name, field_type, value, is_required FROM pdf_objects('test/data/form_annots.pdf', kind := 'form_fields');
+----
+1	fixture_name	text	PrefilledValue	true
+
+query IIIIIIII
+SELECT page, subtype, contents, uri, rect_x0, rect_y0, rect_x1, rect_y1
+FROM pdf_objects('test/data/form_annots.pdf', kind := 'annotations') ORDER BY subtype;
+----
+1	Link	NULL	http://example.com/duck	72.0	700.0	200.0	720.0
+1	Text	SampleNoteMarker comment	NULL	72.0	500.0	100.0	520.0
+1	Widget	NULL	NULL	72.0	600.0	300.0	620.0
+
+foreach kind outline attachments destinations form_fields annotations images
 
 query I
-SELECT count(*) FROM pdf_objects('__TEST_DIR__/inspect_*.pdf', kind := 'attachments');
+SELECT count(*) FROM pdf_objects('test/data/hello.pdf', kind := '{kind}');
 ----
 0
 
-statement ok
-SELECT file, name, description, size, mime_type, octet_length(data) FROM pdf_objects('test/data/hello.pdf', kind := 'attachments');
+endloop
 
-# ── failure contract matches read_pdf: corrupt / missing files throw ──
-
-statement error
-SELECT * FROM pdf_info('test/sql/pdf_inspect.test');
-----
-could not open
-
-statement error
-SELECT * FROM pdf_info('test/data/does_not_exist_census.pdf');
-----
-
-statement error
-SELECT * FROM pdf_objects('test/data/does_not_exist_census.pdf', kind := 'outline');
-----
-
+# Nothing of this file can be read, not even after a repair.
 query I
 SELECT count(*) FROM pdf_objects('test/data/truncated.pdf', ignore_errors := true, kind := 'outline');
 ----
@@ -130,5 +51,6 @@ SELECT * FROM pdf_objects('test/data/truncated.pdf', ignore_errors := false, kin
 could not open
 
 statement error
-SELECT * FROM pdf_objects('test/data/does_not_exist_census.pdf', kind := 'attachments');
+SELECT * FROM pdf_objects('test/data/no_such_file.pdf', kind := 'outline');
 ----
+no_such_file.pdf' does not exist

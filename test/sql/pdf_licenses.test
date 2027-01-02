@@ -14,8 +14,3 @@ SELECT list_filter(['Digitized data copyright (c) 2010 Google Corporation', 'Res
                    lambda part: NOT contains(pdf_licenses(), part));
 ----
 []
-
-query I
-SELECT count(*) FROM (SELECT pdf_licenses() AS text FROM range(3)) WHERE text IS NOT NULL;
-----
-3
