@@ -28,6 +28,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <mutex>
 #include <shared_mutex>
 #include <stdexcept>
@@ -292,10 +293,8 @@ std::string ResolveTessdataDir(const std::string &language, const std::string &e
 			return hit;
 		}
 	}
-	// Zero host install: eng.traineddata is compiled into the extension.
-	// The bundled directory can satisfy combinations of bundled models too.
-	auto bundled = EnsureBundledTessdataDir("eng");
-	return ModelExistsIn(bundled, language) ? bundled : std::string();
+	// What is compiled into the extension needs no installation.
+	return EnsureBundledTessdataDir(language);
 }
 
 // Convert raw poppler-style pixels into a 32bpp leptonica Pix. Returns nullptr
@@ -799,7 +798,7 @@ struct StderrSilence {
 static std::string MissingModelMessage(const Options &opt) {
 	std::string msg = "OCR: could not load the Tesseract model for language '" + opt.language + "'.";
 	if (HasBundledTessdata(opt.language)) {
-		msg += " English (eng) is bundled in this extension; this usually means tessdata_dir pointed "
+		msg += " It is bundled in this extension; this usually means tessdata_dir pointed "
 		       "at a broken path, or the temp extract of the bundled model failed.";
 	} else {
 		// Of several languages, the ones to install; Debian writes chi_sim as chi-sim.
@@ -1008,6 +1007,71 @@ bool EnsureTesseract(const Options &opt) {
 		eng.psm = opt.psm;
 	}
 	return true;
+}
+
+// The writing systems that Tesseract tells apart, and the model that reads each.
+struct ScriptModel {
+	const char *script, *model;
+};
+static constexpr ScriptModel SCRIPT_MODELS[] = {
+    {"Arabic", "ara"},   {"Armenian", "hye"}, {"Bengali", "ben"}, {"Cyrillic", "rus"},  {"Devanagari", "hin"},
+    {"Ethiopic", "amh"}, {"Georgian", "kat"}, {"Greek", "ell"},   {"Gujarati", "guj"},  {"Gurmukhi", "pan"},
+    {"Han", "chi_sim"},  {"Hangul", "kor"},   {"Hebrew", "heb"},  {"Japanese", "jpn"},  {"Kannada", "kan"},
+    {"Khmer", "khm"},    {"Korean", "kor"},   {"Lao", "lao"},     {"Malayalam", "mal"}, {"Myanmar", "mya"},
+    {"Sinhala", "sin"},  {"Tamil", "tam"},    {"Telugu", "tel"},  {"Thai", "tha"},
+};
+
+// The model for the writing on a page that is not in Latin letters, and how sure that is. Found by the shapes of single
+// letters, which takes no reading. Handwriting and dust look a little like many scripts, and like letters either way
+// up.
+struct FoundScript {
+	const char *model = nullptr;
+	bool is_sure = false;
+};
+
+FoundScript FindScript(Pix *page) {
+	struct Detector {
+		tesseract::TessBaseAPI api;
+		bool is_ready = false;
+		Detector() {
+			const std::string dir = ResolveTessdataDir("osd", "");
+			StderrSilence silence;
+			is_ready = !dir.empty() && api.Init(dir.c_str(), "osd", tesseract::OEM_TESSERACT_ONLY) == 0;
+			if (is_ready) {
+				api.SetVariable("debug_file", "/dev/null");
+				api.SetPageSegMode(tesseract::PSM_OSD_ONLY);
+			}
+		}
+		~Detector() {
+			if (is_ready) {
+				api.End();
+			}
+		}
+	};
+	thread_local Detector detector;
+	FoundScript found;
+	if (!detector.is_ready) {
+		return found;
+	}
+	int turn = 0;
+	float turn_confidence = 0, confidence = 0;
+	const char *script = nullptr;
+	detector.api.SetImage(page);
+	if (detector.api.DetectOrientationScript(&turn, &turn_confidence, &script, &confidence) && script) {
+		for (const auto &known : SCRIPT_MODELS) {
+			if (std::strcmp(known.script, script) == 0) {
+				found.model = known.model;
+			}
+		}
+		// On print the way up is plain (17 and more), even where two scripts share letters. On handwriting it is not
+		// (4).
+		found.is_sure = confidence >= 1.5F || turn_confidence >= 10;
+		if (!found.is_sure && confidence < 0.5F) {
+			found.model = nullptr;
+		}
+	}
+	detector.api.Clear();
+	return found;
 }
 
 // Scanned and faxed loss runs often arrive sideways or upside down: a landscape
@@ -2820,6 +2884,125 @@ static Options FirstReader(const Options &opt) {
 	return first;
 }
 
+// Frees a picture also when a cancelled query throws.
+using PixHolder = std::unique_ptr<Pix, void (*)(Pix *)>;
+static void FreePix(Pix *pix) {
+	pixDestroy(&pix);
+}
+
+// Whether a word is a number, or in the dictionary of the model that this thread has loaded.
+static bool MakesSense(const std::string &word) {
+	const auto from = word.find_first_not_of("\"'([{-+$.,|"), to = word.find_last_not_of("\"')]}.,:;!?%|-");
+	if (from == std::string::npos || to == std::string::npos || to < from) {
+		return false;
+	}
+	const std::string text = word.substr(from, to - from + 1);
+	const bool is_number = text.find_first_of("0123456789") != std::string::npos &&
+	                       text.find_first_not_of("0123456789.,:/-+%") == std::string::npos;
+	return is_number || (text.size() >= 3 && TlsTess().api.IsValidWord(text.c_str()) > 0);
+}
+
+// Whether a word can have been written in Latin letters on a page in another script. Short words and capitals come out
+// of any letters.
+static bool IsNoLookAlike(const std::string &word) {
+	const bool is_short = word.size() < 4 || word.find_first_of("abcdefghijklmnopqrstuvwxyz") == std::string::npos;
+	return MakesSense(word) && (!is_short || word.find_first_of("0123456789") != std::string::npos);
+}
+
+// The share of the letters that Tesseract read on this thread that are in such words. On handwriting, drawings and
+// other scripts it reads marks that are neither, and covers their ink all the same.
+struct Sense {
+	double known = 0, latin = 0, all = 0;
+	void Add(const std::string &word) {
+		const auto letters = static_cast<double>(word.size());
+		all += letters;
+		known += MakesSense(word) ? letters : 0;
+		latin += IsNoLookAlike(word) && word.find_first_of("0123456789") == std::string::npos ? letters : 0;
+	}
+	double Share() const {
+		return all > 0 ? known / all : 0;
+	}
+};
+
+static Sense SenseOf(const WordsResult &read) {
+	Sense sense;
+	for (const auto &word : read.words) {
+		sense.Add(word.text);
+	}
+	return sense;
+}
+
+static Sense SenseOf(const TextResult &read) {
+	Sense sense;
+	std::istringstream words(read.text);
+	for (std::string word; words >> word;) {
+		sense.Add(word);
+	}
+	return sense;
+}
+
+static void DropLookAlikes(WordsResult &read) {
+	read.words.erase(std::remove_if(read.words.begin(), read.words.end(),
+	                                [](const Word &word) { return !IsNoLookAlike(word.text); }),
+	                 read.words.end());
+}
+
+static void DropLookAlikes(TextResult &read) {
+	std::istringstream lines(read.text);
+	read.text.clear();
+	for (std::string line; std::getline(lines, line);) {
+		std::istringstream words(line);
+		std::string kept;
+		for (std::string word; words >> word;) {
+			if (IsNoLookAlike(word)) {
+				kept += (kept.empty() ? "" : " ") + word;
+			}
+		}
+		read.text += kept.empty() ? "" : kept + "\n";
+	}
+}
+
+// Reads a page with Tesseract, in the language that its letters belong to when none was asked for. English makes
+// letters that look alike out of Russian, and such text looks as if it were read. So a page that
+// reads badly is looked at for its script, and read with the model for that. Without that model the look-alikes go,
+// and the result says which model is missing.
+template <class READ>
+static auto ReadInItsScript(const std::function<Pix *()> &picture, const Options &opt, const READ &read_with)
+    -> decltype(read_with(opt)) {
+	static constexpr double FEW = 30;
+	// Look-alikes of ten scripts made up to a tenth of such words, and the worst faxes in English a third.
+	static constexpr double HARDLY_LATIN = 0.2;
+	static constexpr int READS_BADLY = 65;
+	auto read = read_with(opt);
+	if (!opt.any_language || read.confidence >= READS_BADLY || NormalizeOutputFormat(opt.format) != "text") {
+		return read;
+	}
+	const auto sense = SenseOf(read); // the dictionary is that of the model that has just read
+	if (sense.all < FEW) {
+		return read;
+	}
+	const PixHolder page(picture(), FreePix);
+	const auto script = page ? FindScript(page.get()) : FoundScript();
+	if (!script.model) {
+		return read;
+	}
+	Options other = opt;
+	other.any_language = false;
+	other.language = std::string(script.model) + "+" + opt.language;
+	if (ResolveTessdataDir(other.language, other.tessdata_dir).empty()) {
+		other.language = script.model;
+	}
+	if (ModelExistsIn(ResolveTessdataDir(other.language, other.tessdata_dir), other.language)) {
+		auto better = read_with(other);
+		return ReadsClearlyBetter(better.confidence, read.confidence) ? better : read;
+	}
+	if (script.is_sure && sense.latin < HARDLY_LATIN * sense.all) {
+		DropLookAlikes(read);
+		read.missing_language = script.model;
+	}
+	return read;
+}
+
 TextResult RecognizeText(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
                          const Options &opt) {
 	FlatPage flat;
@@ -2846,7 +3029,10 @@ TextResult RecognizeText(const unsigned char *data, int width, int height, int b
 	}
 	auto read = opt.backend == Backend::Vision
 	                ? RecognizeVisionText(data, width, height, bytes_per_row, format, opt)
-	                : RecognizeTesseractText(data, width, height, bytes_per_row, format, opt);
+	                : ReadInItsScript([&]() { return BufferToPix(data, width, height, bytes_per_row, format); }, opt,
+	                                  [&](const Options &in) {
+		                                  return RecognizeTesseractText(data, width, height, bytes_per_row, format, in);
+	                                  });
 	if (!HasGlyphs(read.text)) {
 		if (Pix *grey = GreyPicture(data, width, height, bytes_per_row, format)) {
 			ClearBed(grey, opt.dpi);
@@ -2899,7 +3085,9 @@ static WordsResult ReadWords(const unsigned char *data, int width, int height, i
 		LevelLines(read.words);
 		return read;
 	}
-	return RecognizeTesseractWords(data, width, height, bytes_per_row, format, opt);
+	return ReadInItsScript(
+	    [&]() { return BufferToPix(data, width, height, bytes_per_row, format); }, opt,
+	    [&](const Options &in) { return RecognizeTesseractWords(data, width, height, bytes_per_row, format, in); });
 }
 
 static size_t CountLetters(const WordsResult &read) {
@@ -2910,28 +3098,6 @@ static size_t CountLetters(const WordsResult &read) {
 		}
 	}
 	return letters;
-}
-
-// The share of the letters that Tesseract read on this thread that are in numbers and in words of its dictionary. On
-// handwriting and drawings it reads marks that are neither, and covers their ink all the same.
-static double ShareInWords(const WordsResult &read) {
-	auto &api = TlsTess().api;
-	double known = 0, all = 0;
-	for (const auto &word : read.words) {
-		const auto from = word.text.find_first_not_of("\"'([{-+$.,|"),
-		           to = word.text.find_last_not_of("\"')]}.,:;!?%|-");
-		if (from == std::string::npos || to == std::string::npos || to < from) {
-			all += static_cast<double>(word.text.size());
-			continue;
-		}
-		const std::string text = word.text.substr(from, to - from + 1);
-		const bool is_number = text.find_first_of("0123456789") != std::string::npos &&
-		                       text.find_first_not_of("0123456789.,:/-+%") == std::string::npos;
-		const auto letters = static_cast<double>(text.size());
-		all += letters;
-		known += is_number || (text.size() >= 3 && api.IsValidWord(text.c_str()) > 0) ? letters : 0;
-	}
-	return all > 0 ? known / all : 0;
 }
 
 // Takes out the words that Tesseract read across the lines of the page, such as an upright stamp on a page that was
@@ -3031,12 +3197,6 @@ static PartRead ReadPart(Pix *part, int quads, double left, double lower, double
 		out.words.push_back(std::move(word));
 	}
 	return out;
-}
-
-// Frees a picture also when a cancelled query throws.
-using PixHolder = std::unique_ptr<Pix, void (*)(Pix *)>;
-static void FreePix(Pix *pix) {
-	pixDestroy(&pix);
 }
 
 // Reads the parts of the page again whose ink no word covers: each cut out, larger, without what was read already, and
@@ -3208,8 +3368,24 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 	if (!opt.again || !grey) {
 		return best;
 	}
-	const bool is_read = best.unread <= LITTLE && !best.words.empty();
-	if (is_read && first.backend == Backend::Vision) {
+	if (!best.missing_language.empty()) {
+		return best; // the parts would be read as look-alikes too
+	}
+	const auto is_read = [&]() {
+		return best.unread <= LITTLE && !best.words.empty();
+	};
+	if (!is_read() && first.backend == Backend::Vision && opt.any_language && !marks.empty()) {
+		const auto script = FindScript(grey.get());
+		if (script.model && VisionReads(script.model)) {
+			Options other = first;
+			other.language = script.model;
+			auto read = read_with(other);
+			if (CountLetters(read) > CountLetters(best)) {
+				best = std::move(read);
+			}
+		}
+	}
+	if (is_read() && first.backend == Backend::Vision) {
 		return best;
 	}
 	if (first.backend == Backend::Vision && !marks.empty()) {
@@ -3218,7 +3394,7 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 		second.best_effort = true;
 		second.vars.clear();
 		WordsResult other = read_with(second);
-		if ((other.confidence >= SURE_ENOUGH || ShareInWords(other) >= MOSTLY_WORDS) &&
+		if ((other.confidence >= SURE_ENOUGH || SenseOf(other).Share() >= MOSTLY_WORDS) &&
 		    static_cast<double>(CountLetters(other)) >= MORE * static_cast<double>(CountLetters(best))) {
 			best = std::move(other);
 		}
@@ -3309,6 +3485,23 @@ PdfResult RenderSearchablePdf(const unsigned char *data, int width, int height, 
 		throw std::runtime_error(message);
 	}
 	out.confidence = api.MeanTextConf();
+	if (opt.any_language && out.confidence < ORIENTATION_RETRY_BELOW_CONFIDENCE) {
+		// Perhaps the letters are not English ones. See ReadInItsScript.
+		const auto script = FindScript(processed ? processed : base);
+		Options other = opt;
+		other.any_language = false;
+		other.language = script.model ? std::string(script.model) + "+" + opt.language : opt.language;
+		if (script.model && ModelExistsIn(ResolveTessdataDir(other.language, other.tessdata_dir), other.language)) {
+			api.Clear();
+			DestroyPixPair(processed, base);
+			const auto better = RenderSearchablePdf(data, width, height, bytes_per_row, format, output_base, other);
+			if (!ReadsClearlyBetter(better.confidence, out.confidence)) {
+				other.language = opt.language;
+				return RenderSearchablePdf(data, width, height, bytes_per_row, format, output_base, other);
+			}
+			return better;
+		}
+	}
 	if (auto *ri = api.GetIterator()) {
 		do {
 			if (!ri->Empty(tesseract::RIL_WORD)) {
@@ -3343,52 +3536,9 @@ static std::string AsPng(const unsigned char *data, size_t size) {
 	return result;
 }
 
-TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Options &opt) {
+static TextResult TesseractTextOfBlob(const unsigned char *data, size_t size, const Options &opt) {
 	TextResult out;
 	out.backend_used = Backend::Tesseract;
-	if (!data || size == 0) {
-		if (opt.best_effort) {
-			return out;
-		}
-		// The callers put the name of the function in front.
-		throw std::runtime_error("empty image BLOB");
-	}
-	if (opt.backend == Backend::External) {
-		if (opt.best_effort) {
-			out.backend_used = Backend::External;
-			return out;
-		}
-		if (!opt.read_png) {
-			throw std::runtime_error(
-			    "backend 'external' needs endpoint: 'http://127.0.0.1:8080/v1/chat/completions', the "
-			    "address of a server with a vision model");
-		}
-		out.backend_used = Backend::External;
-		out.text = opt.read_png(AsPng(data, size));
-		return out;
-	}
-	if (opt.backend == Backend::Auto) {
-		Options first = FirstReader(opt);
-		if (NormalizeOutputFormat(opt.format) != "text") {
-			first.backend = Backend::Tesseract;
-		}
-		auto read = RecognizeImageBlob(data, size, first);
-		if (!HasGlyphs(read.text) && opt.again && first.backend == Backend::Vision) {
-			first.backend = Backend::Tesseract;
-			first.best_effort = true;
-			first.vars.clear();
-			read = RecognizeImageBlob(data, size, first);
-		}
-		return read;
-	}
-	if (opt.backend == Backend::Vision) {
-		return RecognizeVisionImageBlob(data, size, opt);
-	}
-	if (opt.smooth < 0.0 || opt.smooth > 50.0) {
-		throw std::runtime_error(
-		    "ocr_smooth must be between 0 and 50 (tenths of a pixel at 300 DPI; maximum 5 pixels)");
-	}
-
 	// leptonica owns the decoder (PNG/JPEG/TIFF/…); no poppler dependency here.
 	// Silence residual "Error in pixReadMem: …" chatter on bad inputs (same pattern
 	// as TessBaseAPI::Init — actionable errors go through our throw message).
@@ -3452,6 +3602,60 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 	DestroyPixPair(processed, pix);
 	pdf_interrupt::Check();
 	return out;
+}
+
+TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Options &opt) {
+	TextResult out;
+	out.backend_used = Backend::Tesseract;
+	if (!data || size == 0) {
+		if (opt.best_effort) {
+			return out;
+		}
+		// The callers put the name of the function in front.
+		throw std::runtime_error("empty image BLOB");
+	}
+	if (opt.backend == Backend::External) {
+		if (opt.best_effort) {
+			out.backend_used = Backend::External;
+			return out;
+		}
+		if (!opt.read_png) {
+			throw std::runtime_error(
+			    "backend 'external' needs endpoint: 'http://127.0.0.1:8080/v1/chat/completions', the "
+			    "address of a server with a vision model");
+		}
+		out.backend_used = Backend::External;
+		out.text = opt.read_png(AsPng(data, size));
+		return out;
+	}
+	if (opt.backend == Backend::Auto) {
+		Options first = FirstReader(opt);
+		if (NormalizeOutputFormat(opt.format) != "text") {
+			first.backend = Backend::Tesseract;
+		}
+		auto read = RecognizeImageBlob(data, size, first);
+		if (!HasGlyphs(read.text) && opt.again && first.backend == Backend::Vision) {
+			first.backend = Backend::Tesseract;
+			first.best_effort = true;
+			first.vars.clear();
+			read = RecognizeImageBlob(data, size, first);
+		}
+		return read;
+	}
+	if (opt.backend == Backend::Vision) {
+		return RecognizeVisionImageBlob(data, size, opt);
+	}
+	if (opt.smooth < 0.0 || opt.smooth > 50.0) {
+		throw std::runtime_error(
+		    "ocr_smooth must be between 0 and 50 (tenths of a pixel at 300 DPI; maximum 5 pixels)");
+	}
+
+	return ReadInItsScript(
+	    [&]() {
+		    StderrSilence silence;
+		    return pixReadMem(data, size);
+	    },
+	    opt, [&](const Options &in) { return TesseractTextOfBlob(data, size, in); });
 }
 
 std::string StraightenPhoto(const unsigned char *data, size_t size) {

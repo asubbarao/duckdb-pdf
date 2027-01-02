@@ -2,6 +2,12 @@
 
 What changed for people who use the extension, newest first.
 
+## Not released yet
+
+- **Scans in other scripts are read without `ocr_language`.** Russian is built in; for others the installed Tesseract model is
+  used. `read_pdf` has a new last column `ocr_missing_language`, which names the model that a page needs and that is not
+  there. Such a page no longer comes back as Latin letters that look alike. The download is about 6 MB larger.
+
 ## 0.12.0
 
 ### Defaults that changed

@@ -1,0 +1,40 @@
+# name: test/sql/read_pdf_scan_script.test
+# description: a scan in another script than Latin is read in it, or the row says which model is missing
+# group: [sql]
+
+require pdf
+
+# Russian is built in.
+query III
+SELECT contains(text, 'Электродвигатели предназначены'), contains(text, '1450 оборотов'), ocr_missing_language
+FROM read_pdf('test/data/scan_scripts.pdf', ocr_backend := 'tesseract') WHERE page = 1;
+----
+true	true	NULL
+
+# Greek has to be installed. Without it there is no text that only looks like Greek.
+query I
+SELECT CASE WHEN ocr_missing_language IS NULL THEN contains(text, 'κινητήρες')
+            ELSE ocr_missing_language = 'ell' AND contains(text, '1450') AND NOT regexp_matches(text, '[A-Za-z]{5}') END
+FROM read_pdf('test/data/scan_scripts.pdf', ocr_backend := 'tesseract') WHERE page = 2;
+----
+true
+
+# A language that was asked for is the one that reads.
+query II
+SELECT regexp_matches(text, '[А-я]'), ocr_missing_language
+FROM read_pdf('test/data/scan_scripts.pdf', ocr_backend := 'tesseract', ocr_language := 'eng') WHERE page = 1;
+----
+false	NULL
+
+query I
+SELECT contains(ocr_image(pdf_render('test/data/scan_scripts.pdf', 1, {dpi: 300}), {backend: 'tesseract'}), 'двигателя 4,5');
+----
+true
+
+statement ok
+FROM pdf_ocr('test/data/scan_scripts.pdf', '{TEST_DIR}/scan_scripts.pdf');
+
+query I
+SELECT contains(text, 'Электродвигатели') FROM read_pdf('{TEST_DIR}/scan_scripts.pdf', ocr := false) WHERE page = 1;
+----
+true

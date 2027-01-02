@@ -81,15 +81,15 @@ const char *BackendName(Backend b);
 
 struct Options {
 	std::string language = "eng";
-	int dpi = 300;             // used for leptonica resolution + word PDF-point conversion
-	double smooth = 0.0;       // Gaussian-like descreen radius in tenths of a 300-dpi pixel
-	int psm = 3;               // PSM_AUTO
-	int oem = 3;               // OEM_DEFAULT
-	std::string tessdata_dir;  // explicit model dir, or empty for auto-detect
-	bool preprocess = true;    // leptonica grayscale/deskew/binarize/despeckle
-	bool best_effort = false;  // missing model / plugin -> empty result, don't throw
-	bool again = true;         // Auto: read a page again that is not read well
-	bool any_language = false; // Auto: `language` is only the default, so another one may be tried
+	int dpi = 300;            // used for leptonica resolution + word PDF-point conversion
+	double smooth = 0.0;      // Gaussian-like descreen radius in tenths of a 300-dpi pixel
+	int psm = 3;              // PSM_AUTO
+	int oem = 3;              // OEM_DEFAULT
+	std::string tessdata_dir; // explicit model dir, or empty for auto-detect
+	bool preprocess = true;   // leptonica grayscale/deskew/binarize/despeckle
+	bool best_effort = false; // missing model / plugin -> empty result, don't throw
+	bool again = true;        // Auto: read a page again that is not read well
+	bool any_language = true; // `language` is only the default, so another one may be tried
 	Backend backend = Backend::Tesseract;
 	// Absolute/relative path to a shared library implementing the C ABI above.
 	// Only consulted when backend == External.
@@ -129,6 +129,8 @@ struct TextResult {
 	Backend backend_used = Backend::Tesseract;
 	// The share of the letter-sized marks on the page that are in no word, 0 to 1.
 	double unread = 0;
+	// The Tesseract model that the page needs and that is not there, such as jpn.
+	std::string missing_language;
 	// Echo of the format that filled `text` (text|hocr|tsv).
 	std::string format = "text";
 };
@@ -158,7 +160,8 @@ struct WordsResult {
 	std::vector<Word> words;
 	int confidence = 0; // MeanTextConf 0..100 of the whole page
 	Backend backend_used = Backend::Tesseract;
-	double unread = 0; // as in TextResult
+	double unread = 0;            // as in TextResult
+	std::string missing_language; // as in TextResult
 	// Clockwise degrees (0, 90, 180, 270) that set a sideways or upside-down scan
 	// upright, as the engine read it. Word boxes are mapped back to the image as
 	// given, so they stay in the page's frame; their `upright` boxes do not.

@@ -32,14 +32,14 @@ include_directories(src/include)
 # headers). ocr_ops.cpp       — tesseract + leptonica only (no
 # duckdb/poppler/qpdf). qpdf_ops.cpp      — qpdf only, forced C++17 (see below).
 # base14_font_data.cpp — generated: embedded base-14 substitutes for poppler.
-# tessdata_embed.cpp  — generated: eng.traineddata (tessdata_fast) for zero-host
-# OCR.
+# tessdata_embed.cpp  — generated: the tessdata_fast models for English, Russian
+# and for telling scripts apart, for zero-host OCR.
 #
 # Community-extensions ship a single .duckdb_extension binary (no companion data
 # files). Fonts are compiled in and registered via GlobalParams::addFontFile so
-# pdf_redact rasterization works without system fontconfig. English OCR models
-# are compiled in and extracted on first use so scanned PDFs work without
-# brew/apt tessdata.
+# pdf_redact rasterization works without system fontconfig. OCR models are
+# compiled in and extracted on first use so scanned PDFs work without brew/apt
+# tessdata.
 set(BASE14_FONT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts)
 set(BASE14_FONT_SCRIPT
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_base14_fonts.py)
@@ -63,7 +63,9 @@ set(BASE14_FONT_FILES
 set(TESSDATA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tessdata)
 set(TESSDATA_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_tessdata.py)
 set(TESSDATA_GEN ${CMAKE_CURRENT_BINARY_DIR}/tessdata_embed.cpp)
-set(TESSDATA_FILES ${TESSDATA_DIR}/eng.traineddata)
+set(TESSDATA_FILES
+    ${TESSDATA_DIR}/eng.traineddata ${TESSDATA_DIR}/rus.traineddata.gz
+    ${TESSDATA_DIR}/osd.traineddata.gz)
 # cmaps_embed.cpp — generated: Adobe's Chinese, Japanese and Korean encodings,
 # which a PDF names without defining them. Read by cjk_cmaps.cpp.
 set(CMAPS_DATA ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cmaps/cmaps.bin)
@@ -86,7 +88,7 @@ add_custom_command(
   COMMAND ${Python3_EXECUTABLE} ${TESSDATA_SCRIPT} ${TESSDATA_DIR}
           ${TESSDATA_GEN}
   DEPENDS ${TESSDATA_SCRIPT} ${TESSDATA_FILES}
-  COMMENT "Embedding tessdata_fast eng into tessdata_embed.cpp"
+  COMMENT "Embedding the Tesseract models into tessdata_embed.cpp"
   VERBATIM)
 add_custom_command(
   OUTPUT ${CMAPS_GEN}
@@ -106,7 +108,7 @@ add_custom_command(
   COMMAND
     ${Python3_EXECUTABLE} ${LICENSES_SCRIPT} ${LICENSES_GEN}
     "Fonts=${LICENSES_FONTS}"
-    "Tesseract model for English (tessdata_fast)=${LICENSES_TESSDATA}"
+    "Tesseract models (tessdata_fast)=${LICENSES_TESSDATA}"
     "Chinese, Japanese and Korean character maps (cmap-resources)=${LICENSES_CMAPS}"
   DEPENDS ${LICENSES_SCRIPT} ${LICENSES_FONTS} ${LICENSES_TESSDATA}
           ${LICENSES_CMAPS}
