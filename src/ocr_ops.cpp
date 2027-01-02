@@ -3327,7 +3327,8 @@ static void Vote(std::vector<WordsResult> &readings, const std::vector<Region> &
 		for (const auto *other : chosen) {
 			covered += overlap(*one, *other);
 		}
-		if (covered >= FREE) {
+		// A word that one reading has alone must not even touch the others much.
+		if (covered >= (one->readings > 1 ? FREE : 0.5 * FREE)) {
 			const auto stands_there = [&](const Candidate *other) {
 				return overlap(*one, *other) >= 0.5 * FREE;
 			};
