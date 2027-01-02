@@ -179,7 +179,7 @@ or option gives NULL, except that `ocr_image` takes its default for a NULL optio
 
 | `grain` | One row per | Columns |
 |---|---|---|
-| `page` | page | `filename` VARCHAR, `page` INTEGER, `page_count` INTEGER, `text` VARCHAR, `width` DOUBLE, `height` DOUBLE, `has_text_layer` BOOLEAN, `used_ocr` BOOLEAN, `ocr_confidence` DOUBLE, `label` VARCHAR, `ocr_dpi_used` INTEGER, `layer_agreement` DOUBLE, `ocr_engine` VARCHAR, `ocr_unread` DOUBLE |
+| `page` | page | `filename` VARCHAR, `page` INTEGER, `page_count` INTEGER, `text` VARCHAR, `width` DOUBLE, `height` DOUBLE, `has_text_layer` BOOLEAN, `used_ocr` BOOLEAN, `ocr_confidence` DOUBLE, `label` VARCHAR, `ocr_dpi_used` INTEGER, `layer_agreement` DOUBLE, `ocr_engine` VARCHAR, `ocr_unread` DOUBLE, `ocr_missing_language` VARCHAR |
 | `line` | line | `filename` VARCHAR, `page` INTEGER, `line` INTEGER, `text` VARCHAR, `label` VARCHAR |
 | `element` | heading, paragraph or list item | `file` VARCHAR, `page_number` INTEGER, `element_idx` INTEGER, `element_type` VARCHAR, `text` VARCHAR, `font_size` DOUBLE, `bbox_x0` DOUBLE, `bbox_y0` DOUBLE, `bbox_x1` DOUBLE, `bbox_y1` DOUBLE, `font_name` VARCHAR |
 | `chunk` | piece of text | `file` VARCHAR, `chunk_idx` INTEGER, `text` VARCHAR, `page_start` INTEGER, `page_end` INTEGER, `n_chars` INTEGER, `heading` VARCHAR |
@@ -551,12 +551,15 @@ SELECT page, text FROM read_pdf('searchable.pdf');
 SELECT ocr_image(content, {language: 'eng'}) FROM read_blob('scan.png');
 ```
 
-The model for English is built in. For another language install its Tesseract model (Debian:
-`tesseract-ocr-deu`, Homebrew: `tesseract-lang`) and name it: `ocr_language := 'deu'`, or `'deu+eng'` for
-both. Models are looked for in `tessdata_dir`, then `TESSDATA_PREFIX`, then the usual directories, and
-English at last in the extension.
+The models for English and Russian are built in. Nothing is ever downloaded. For another language install its Tesseract
+model (Debian: `tesseract-ocr-deu`, Homebrew: `tesseract-lang`). Models are looked for in `tessdata_dir`, then
+`TESSDATA_PREFIX`, then the usual directories, and at last in the extension.
 
-A model that is not installed is an error that names the package to install.
+**Other scripts are found by themselves.** Without `ocr_language`, a page that reads badly as English is looked at for its
+script, such as Cyrillic, Greek, Arabic or Chinese, and read with the model for it. When that model is not installed,
+`ocr_missing_language` names it, for example `jpn`, and the text has no letters that only look right. Cyrillic is read
+as Russian. Languages in Latin letters are not told apart: name them, `ocr_language := 'deu'`, or `'deu+eng'` for
+both. A model that you name and that is not installed is an error that says which package to install.
 
 | Option | Default | Meaning |
 |---|---|---|

@@ -536,6 +536,7 @@ static pdf_ocr::TextResult OcrPageLaidOut(const PdfPage &page, const PdfOptions 
 		out.confidence = read.confidence;
 		out.backend_used = read.backend_used;
 		out.unread = read.unread;
+		out.missing_language = read.missing_language;
 		return out;
 	}
 	// The layout looks for columns of text and would part a drawn table between its own.
@@ -558,6 +559,7 @@ static pdf_ocr::TextResult OcrPageLaidOut(const PdfPage &page, const PdfOptions 
 	out.confidence = read.confidence;
 	out.backend_used = read.backend_used;
 	out.unread = read.unread;
+	out.missing_language = read.missing_language;
 	return out;
 }
 
