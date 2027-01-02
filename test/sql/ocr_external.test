@@ -20,7 +20,7 @@ SELECT text, used_ocr FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'ext
 statement error
 SELECT * FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'external', ocr_endpoint := 'http://127.0.0.1:9/v1/chat/completions');
 ----
-read_pdf: ocr_endpoint
+<REGEX>:^IO Error: read_pdf: ocr_endpoint .*
 
 statement error
 SELECT * FROM read_pdf('test/data/scanned.pdf', ocr_backend := 'external', ocr_endpoint := 'http://127.0.0.1:9/v1', ocr_vars := MAP {'temperature': '1'});

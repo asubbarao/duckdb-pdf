@@ -157,6 +157,7 @@ inside formulas and labels in figures.
 | T6 | Read the lines of a tall ruled cell as rows when the cells beside it show them | A box drawn round many rows was one row when only blank lines part them, or when the bullets of a symbol font are boxed three lines tall. The two documents at fault went from 0.11 and 0.62 to 1.00 and 0.98, F1 from 0.956 to 0.974, and no EU document changed | done |
 | T7 | Read tables that are turned, nested, small, empty or labelled beside their rules | They were missed or cut wrongly on the test files of Camelot, tabula-java and opendataloader-bench | done (see the table of sets above) |
 | T8 | Read cells that wrap or stand close together, and report fewer false tables | Printed tables with known cells showed what the published sets do not: rows with wrapped lines in several columns, names of several lines, columns no wider apart than words. Letterheads, chart axes, formulas and lists of references were read as tables | done (held-back generated tables 0.917 to 0.963) |
+| T9 | Part two tables with only a line of text between them, when neither has rules | `test/data/markdown_two_tables.pdf` comes out as one table whose middle row is that line. Prose level with the rows of such a table becomes its first column (`markdown_prose_table.pdf`) | planned |
 
 ## 4. Smaller and simpler code
 
@@ -170,6 +171,7 @@ inside formulas and labels in figures.
 | R6 | Build without downloading from GitLab | Poppler and FreeType come from gitlab.freedesktop.org and libtiff from gitlab.com. Each answers 429 (too many requests) to GitHub's machines now and then, which fails a build that has nothing wrong. `vcpkg_ports` holds the three ports with other addresses: the release archives of Poppler and libtiff, and FreeType's GitHub mirror, whose archive has the same SHA512 | done |
 | R7 | One writer for pages | libharu wrote Western European letters only and qpdf did the rest. qpdf now writes all pages, with Latin, Greek and Cyrillic letters, and libharu is gone | done |
 | R8 | One row reader for the kinds of `pdf_objects` and one bind for `pdf_render` | Each kind had its own copy of the file loop, and only some had `ignore_errors` | done |
+| R9 | Delete tests that cannot fail, and write each shared piece of code once | `test/GARDENING.md` holds the rules and the log of deletions. SQL tests from 15,253 to 9,427 lines, `src/` from 42,964 to 41,292, with the same answers on 1,255 PDFs | done |
 
 ## 5. Features
 

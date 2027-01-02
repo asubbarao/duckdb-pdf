@@ -207,11 +207,15 @@ private:
 	}
 };
 
-// The page as it is shown, with its annotations.
+// The page as it is shown, with its annotations. The icons of notes and attached files are the viewer's, not the
+// page's.
 PageDrawing DrawAsShown(PDFDoc &doc, int page) {
 	DrawingOutput output;
 	doc.displayPageSlice(&output, page + 1, 72, 72, /*rotate=*/0, /*useMediaBox=*/false, /*crop=*/true,
-	                     /*printing=*/false, -1, -1, -1, -1);
+	                     /*printing=*/false, -1, -1, -1, -1, nullptr, nullptr, [](Annot *annotation, void *) {
+		                     const auto type = annotation->getType();
+		                     return type != Annot::typeText && type != Annot::typeFileAttachment;
+	                     });
 	return std::move(output.drawing);
 }
 

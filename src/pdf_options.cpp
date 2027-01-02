@@ -175,8 +175,8 @@ void ParseNamed(const TableFunctionBindInput &input, PdfOptions &o) {
 		throw InvalidInputException("%s: ocr_oem must be between 0 and 3 (got %d)", o.function, o.ocr_oem);
 	}
 	if (o.ocr_smooth < 0.0 || o.ocr_smooth > 50.0) {
-		throw InvalidInputException(
-		    "ocr_smooth must be between 0 and 50 (tenths of a pixel at 300 DPI; maximum 5 pixels)");
+		throw InvalidInputException("%s: ocr_smooth must be between 0 and 50 (tenths of a pixel at 300 DPI)",
+		                            o.function);
 	}
 	ValidateLayout(o.layout, o.function);
 	ValidatePageRange(o);

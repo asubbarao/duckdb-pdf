@@ -24,7 +24,7 @@ string PdfMergeImpl(const vector<string> &inputs, const string &output, const st
 		// Same contract as pdf_pages / PdfOpsCheckInOut: qpdf pulls source
 		// objects lazily during write, and overwriting an input destroys it.
 		if (PdfSameFile(in_path, output)) {
-			throw InvalidInputException("pdf_merge: output path must differ from input path '%s'", output);
+			throw InvalidInputException("pdf_merge: output path must differ from input path '%s'", in_path);
 		}
 	}
 	PdfOpsCheckOutputFile("pdf_merge", output);

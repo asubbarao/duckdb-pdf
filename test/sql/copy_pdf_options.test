@@ -50,6 +50,15 @@ FROM read_pdf_words('{TEST_DIR}/header.pdf', auto_ocr := false) GROUP BY page OR
 2	Top	p 2
 3	Top	p 3
 
+# A short header in the middle stands above short lines, and is no column beside them.
+statement ok
+COPY (SELECT 'line ' || i AS c FROM range(6) t(i)) TO '{TEST_DIR}/short_lines.pdf' (FORMAT pdf, HEADER 'Quarterly report');
+
+query I
+SELECT replace(trim(pdf_text('{TEST_DIR}/short_lines.pdf'), chr(10)), chr(10), ' / ');
+----
+Quarterly report / line 0 / line 1 / line 2 / line 3 / line 4 / line 5
+
 # NaN passes a comparison with either limit.
 foreach margin 300 -1 'NaN'
 

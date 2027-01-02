@@ -147,6 +147,9 @@ public:
 	void KeepBytes(unique_ptr<string> bytes) {
 		repaired = std::move(bytes);
 	}
+	bool IsRepaired() const {
+		return repaired != nullptr;
+	}
 
 private:
 	unique_ptr<string> repaired;

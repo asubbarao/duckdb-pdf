@@ -27,6 +27,12 @@ SELECT page_count FROM pdf_info('test/data/cut_off.pdf');
 ----
 1
 
+# It has no identifiers, and those that the repair makes up are not its own.
+query II
+SELECT permanent_id, update_id FROM pdf_info('test/data/cut_off.pdf');
+----
+NULL	NULL
+
 # The document has no form, and the fields are on the page.
 query III
 SELECT page, field_name, value FROM pdf_objects('test/data/unlisted_form.pdf', kind := 'form_fields');

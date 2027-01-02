@@ -217,6 +217,11 @@ static void PdfInfoScan(ClientContext &, TableFunctionInput &data_p, DataChunk &
 	std::string permanent_id, update_id;
 	if (st.needs_ids)
 		doc->get_pdf_id(&permanent_id, &update_id);
+	if (doc.IsRepaired()) {
+		// The repair makes up the second one, and the first one too when the file has none.
+		permanent_id = permanent_id == update_id ? std::string() : permanent_id;
+		update_id.clear();
+	}
 	bool has_features = true, javascript = false;
 	int form_type = 0;
 	if (st.needs_features) {

@@ -59,6 +59,9 @@ A breakage that no test notices is not always a gap: some change nothing that ca
 After a round of deletions, every line that the old tests reached must still be reached, and a sample of breakages that
 the old tests noticed must still be noticed.
 
+After trimming the code, `scripts/compare_builds.sh` shows each answer that differs between the old and the new build over
+any set of PDFs.
+
 ## Log
 
 Newest round first.

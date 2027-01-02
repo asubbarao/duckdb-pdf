@@ -42,6 +42,18 @@ static bool PdfIsAsciiSpace(unsigned char c) {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\0';
 }
 
+// Reads the digits from `at` on as an offset in the file, and moves `at` behind them. A number that no file reaches
+// becomes the largest one.
+static int64_t PdfTakeOffset(const string &bytes, size_t &at) {
+	constexpr int64_t LARGEST = NumericLimits<int64_t>::Maximum();
+	int64_t offset = 0;
+	for (; at < bytes.size() && std::isdigit((unsigned char)bytes[at]); at++) {
+		const int digit = bytes[at] - '0';
+		offset = offset > (LARGEST - digit) / 10 ? LARGEST : offset * 10 + digit;
+	}
+	return offset;
+}
+
 // Locate every startxref <offset> %%EOF section in document order.
 static vector<PdfStartxrefSection> PdfFindStartxrefSections(const string &bytes) {
 	vector<PdfStartxrefSection> out;
@@ -65,11 +77,7 @@ static vector<PdfStartxrefSection> PdfFindStartxrefSections(const string &bytes)
 			pos = found + 1;
 			continue;
 		}
-		int64_t xref_off = 0;
-		while (i < bytes.size() && std::isdigit((unsigned char)bytes[i])) {
-			xref_off = xref_off * 10 + (bytes[i] - '0');
-			i++;
-		}
+		const int64_t xref_off = PdfTakeOffset(bytes, i);
 		while (i < bytes.size() && PdfIsAsciiSpace((unsigned char)bytes[i])) {
 			i++;
 		}
@@ -124,12 +132,7 @@ static bool PdfDictGetPrev(const string &bytes, size_t dict_start, size_t dict_e
 			p = found + 1;
 			continue;
 		}
-		int64_t v = 0;
-		while (i < region.size() && std::isdigit((unsigned char)region[i])) {
-			v = v * 10 + (region[i] - '0');
-			i++;
-		}
-		prev_out = v;
+		prev_out = PdfTakeOffset(region, i);
 		return true;
 	}
 	return false;
