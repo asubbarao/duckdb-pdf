@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Runs tests against a build with switchable breakages (build.sh makes it). See test/GARDENING.md.
+
+mt run  X.test [number]         the test, with one breakage
+mt cov  X.test [file[:a-b]...]  the breakages that the test reaches, in src/file.cpp, lines a to b
+mt kill X.test [file[:a-b]...]  tries each of those (150 at most) and lists the ones that the test lets through
+mt at   file[:a-b]...           all breakages there"""
+import os, pathlib, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+BUILD = ROOT / 'build/mutants'
+MUTANTS = {int(line.split('\t')[0]): line.split('\t') for line in (BUILD / 'map.tsv').read_text().splitlines()}
+LIMIT = 150
+
+
+def run(test, mutant=0, coverage=None, timeout=300):
+    with tempfile.TemporaryDirectory(prefix='mt') as home:
+        env = dict(os.environ, DUCKDB_TEST_AUTOLOADING='all', QMUT=str(mutant), HOME=home, TMPDIR=home)
+        if coverage:
+            env['QMUT_COV'] = coverage
+        try:
+            p = subprocess.run([BUILD / 'unittest', f'test/sql/{pathlib.Path(test).name}'], cwd=ROOT, env=env,
+                               capture_output=True, text=True, errors='replace', timeout=timeout)
+            return p.returncode, p.stdout + p.stderr
+        except subprocess.TimeoutExpired:
+            return 124, 'timed out'
+
+
+def cover(test):
+    start = time.time()
+    with tempfile.NamedTemporaryFile() as f:
+        code, output = run(test, coverage=f.name)
+        hit = f.read()
+    if code:
+        sys.exit('The test fails without any breakage:\n' + output[-2000:])
+    return {i for i in MUTANTS if i < len(hit) and hit[i]}, time.time() - start
+
+
+def pick(ids, places):
+    if not places:
+        return sorted(ids)
+    chosen = set()
+    for place in places:
+        name, _, lines = place.partition(':')
+        first, _, last = lines.partition('-')
+        first = int(first or 0)
+        last = int(last or first or 10**9)
+        name = name.removesuffix('.cpp') + '.cpp'
+        chosen |= {i for i in ids if MUTANTS[i][1] == name and first <= int(MUTANTS[i][2]) <= last}
+    return sorted(chosen)
+
+
+def show(ids):
+    for i in ids:
+        _, name, line, kind, text = MUTANTS[i]
+        print(f'#{i} {name}:{line} {kind} | {text}')
+
+
+def main():
+    command, *args = sys.argv[1:] or ['']
+    if command == 'run':
+        code, output = run(args[0], *args[1:2])
+        print(output[-5000:] + ('PASS' if code == 0 else f'FAIL {code}'))
+        sys.exit(code)
+    elif command == 'at':
+        show(pick(MUTANTS, args))
+    elif command == 'cov':
+        show(pick(cover(args[0])[0], args[1:]))
+    elif command == 'kill':
+        reached, seconds = cover(args[0])
+        ids = pick(reached, args[1:])
+        if len(ids) > LIMIT:
+            print(f'{len(ids)} reached, trying {LIMIT} of them')
+            ids = [ids[k * len(ids) // LIMIT] for k in range(LIMIT)]
+        with ThreadPoolExecutor(os.cpu_count()) as pool:
+            codes = list(pool.map(lambda i: run(args[0], i, timeout=max(30, seconds * 6))[0], ids))
+        passed = [i for i, code in zip(ids, codes) if code == 0]
+        print(f'noticed {len(ids) - len(passed)} of {len(ids)}; let through:')
+        show(passed)
+    else:
+        sys.exit(__doc__)
+
+
+main()
