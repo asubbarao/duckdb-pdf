@@ -2902,14 +2902,22 @@ static bool MakesSense(const std::string &word) {
 	return is_number || (text.size() >= 3 && TlsTess().api.IsValidWord(text.c_str()) > 0);
 }
 
+// Whether a word can have been written in Latin letters on a page in another script. Short words and capitals come out
+// of any letters.
+static bool IsNoLookAlike(const std::string &word) {
+	const bool is_short = word.size() < 4 || word.find_first_of("abcdefghijklmnopqrstuvwxyz") == std::string::npos;
+	return MakesSense(word) && (!is_short || word.find_first_of("0123456789") != std::string::npos);
+}
+
 // The share of the letters that Tesseract read on this thread that are in such words. On handwriting, drawings and
 // other scripts it reads marks that are neither, and covers their ink all the same.
 struct Sense {
-	double known = 0, all = 0;
+	double known = 0, latin = 0, all = 0;
 	void Add(const std::string &word) {
 		const auto letters = static_cast<double>(word.size());
 		all += letters;
 		known += MakesSense(word) ? letters : 0;
+		latin += IsNoLookAlike(word) && word.find_first_of("0123456789") == std::string::npos ? letters : 0;
 	}
 	double Share() const {
 		return all > 0 ? known / all : 0;
@@ -2931,13 +2939,6 @@ static Sense SenseOf(const TextResult &read) {
 		sense.Add(word);
 	}
 	return sense;
-}
-
-// Whether a word can have been written in Latin letters on a page in another script. Short words and capitals come out
-// of any letters.
-static bool IsNoLookAlike(const std::string &word) {
-	const bool is_short = word.size() < 4 || word.find_first_of("abcdefghijklmnopqrstuvwxyz") == std::string::npos;
-	return MakesSense(word) && (!is_short || word.find_first_of("0123456789") != std::string::npos);
 }
 
 static void DropLookAlikes(WordsResult &read) {
@@ -2968,7 +2969,9 @@ static void DropLookAlikes(TextResult &read) {
 template <class READ>
 static auto ReadInItsScript(const std::function<Pix *()> &picture, const Options &opt, const READ &read_with)
     -> decltype(read_with(opt)) {
-	static constexpr double MOSTLY = 0.7, FEW = 30;
+	static constexpr double FEW = 30;
+	// Look-alikes of ten scripts made up to a tenth of such words, and the worst faxes in English a third.
+	static constexpr double HARDLY_LATIN = 0.2;
 	static constexpr int READS_BADLY = 65;
 	auto read = read_with(opt);
 	if (!opt.any_language || read.confidence >= READS_BADLY || NormalizeOutputFormat(opt.format) != "text") {
@@ -2993,7 +2996,7 @@ static auto ReadInItsScript(const std::function<Pix *()> &picture, const Options
 		auto better = read_with(other);
 		return ReadsClearlyBetter(better.confidence, read.confidence) ? better : read;
 	}
-	if (script.is_sure && sense.Share() < MOSTLY) {
+	if (script.is_sure && sense.latin < HARDLY_LATIN * sense.all) {
 		DropLookAlikes(read);
 		read.missing_language = script.model;
 	}
