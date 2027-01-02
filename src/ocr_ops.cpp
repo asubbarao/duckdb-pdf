@@ -2877,7 +2877,7 @@ static auto ReadInItsScript(const std::function<PixHolder()> &picture, const Opt
 	if (ModelExistsIn(ResolveTessdataDir(other.language, other.tessdata_dir), other.language)) {
 		auto better = read_with(other, script.quads);
 		better.language = other.language;
-		return ReadsClearlyBetter(better.confidence, read.confidence) ? better : read;
+		return better.confidence >= read.confidence + ORIENTATION_MIN_GAIN ? better : read;
 	}
 	if (script.is_sure && (sense.latin < HARDLY_LATIN * sense.all || sense.sure < NOT_LATIN * sense.all)) {
 		DropLookAlikes(read);
@@ -3096,7 +3096,7 @@ static void LevelBlock(std::vector<std::vector<Word *>> &readings) {
 }
 
 static std::vector<Region> FindDoubt(const ReadyPage &page, const std::vector<Box> &letters,
-                                     const std::vector<Word> &words) {
+                                     const std::vector<Word> &words, bool check_words) {
 	static constexpr double UNREAD = 0.1, UNSURE = 0.25, MARGIN = 40;
 	static constexpr size_t FEW = 8, MOST_REGIONS = 6;
 	const double height = page.standing.writing.height;
@@ -3112,6 +3112,17 @@ static std::vector<Region> FindDoubt(const ReadyPage &page, const std::vector<Bo
 		if (word.confidence >= GUESS) {
 			likely.push_back(word);
 		}
+	}
+	// Vision is as sure of "Effeot" as of "Effect". Words that no dictionary has tell of poor print. -1 is no such
+	// word.
+	static constexpr double STRANGE = 0.25, MANY = 30;
+	std::vector<int> is_strange;
+	for (const auto &word : words) {
+		const std::string plain = Plain(word.text);
+		const bool is_word = plain.size() >= 4 && std::all_of(plain.begin(), plain.end(), [](unsigned char c) {
+			                     return c == ' ' || (c >= 'a' && c <= 'z');
+		                     });
+		is_strange.push_back(!check_words || !is_word ? -1 : !IsKnown(plain));
 	}
 	struct Part {
 		Tile tile;
@@ -3134,7 +3145,15 @@ static std::vector<Region> FindDoubt(const ReadyPage &page, const std::vector<Bo
 				inside.push_back(letter);
 			}
 		}
-		const bool is_weak = Unread(inside, likely) > UNREAD || Unread(inside, sure) > UNSURE;
+		double written = 0, unknown = 0;
+		for (size_t i = 0; i < words.size(); i++) {
+			if (is_strange[i] >= 0 && IsInside(words[i], area)) {
+				written += static_cast<double>(words[i].text.size());
+				unknown += is_strange[i] * static_cast<double>(words[i].text.size());
+			}
+		}
+		const bool is_weak = Unread(inside, likely) > UNREAD || Unread(inside, sure) > UNSURE ||
+		                     (written >= MANY && unknown > STRANGE * written);
 		parts.push_back({tile, area, is_weak && inside.size() >= FEW, is_weak});
 	}
 	std::vector<Region> regions;
@@ -3239,7 +3258,7 @@ static void Vote(std::vector<WordsResult> &readings, const std::vector<Region> &
 			const bool is_beside = r == 0 && region == regions.end();
 			if (region == regions.end()) {
 				region = std::find_if(regions.begin(), regions.end(),
-				                      [&](const Region &near) { return IsInside(word, near.box); });
+				                      [&](const Region &beside) { return IsInside(word, beside.box); });
 			}
 			if (region != regions.end()) {
 				std::string plain = Plain(word.text);
@@ -3278,7 +3297,7 @@ static void Vote(std::vector<WordsResult> &readings, const std::vector<Region> &
 				covered += cover(one, *piece);
 				votes += votes_of(*piece) / static_cast<double>(pieces.size());
 			}
-			if (covered >= SAME && Tight(text) == Tight(one.plain)) {
+			if (covered >= 0.5 * SAME && Tight(text) == Tight(one.plain)) {
 				one.votes += votes;
 				one.readings++;
 			}
@@ -3328,7 +3347,7 @@ static void Vote(std::vector<WordsResult> &readings, const std::vector<Region> &
 			covered += overlap(*one, *other);
 		}
 		// A word that one reading has alone must not even touch the others much.
-		if (covered >= (one->readings > 1 ? FREE : 0.5 * FREE)) {
+		if (covered >= (one->readings > 1 || one->word->confidence >= 80 ? FREE : 0.5 * FREE)) {
 			const auto stands_there = [&](const Candidate *other) {
 				return overlap(*one, *other) >= 0.5 * FREE;
 			};
@@ -3447,6 +3466,41 @@ static void Vote(std::vector<WordsResult> &readings, const std::vector<Region> &
 	readings[0].words = std::move(words);
 }
 
+// The words that two readings have at the same place.
+static std::vector<Word> FindAgreed(const std::vector<WordsResult> &readings) {
+	std::vector<Word> agreed;
+	std::vector<std::vector<std::string>> plain(readings.size());
+	for (size_t r = 0; r < readings.size(); r++) {
+		for (const auto &word : readings[r].words) {
+			plain[r].push_back(Plain(word.text));
+		}
+	}
+	for (size_t r = 0; r < readings.size(); r++) {
+		for (size_t i = 0; i < plain[r].size(); i++) {
+			const auto &word = readings[r].words[i];
+			const Box box {word.x0, word.y0, word.x1, word.y1};
+			for (size_t q = r + 1; q < readings.size(); q++) {
+				for (size_t j = 0; j < plain[q].size(); j++) {
+					const auto &other = readings[q].words[j];
+					if (plain[q][j] == plain[r][i] && Covered(box, {other.x0, other.y0, other.x1, other.y1}) > 0.5) {
+						agreed.push_back(word);
+					}
+				}
+			}
+		}
+	}
+	return agreed;
+}
+
+// The letters in words that are surer than that.
+static double CountLetters(const std::vector<Word> &words, float than) {
+	double letters = 0;
+	for (const auto &word : words) {
+		letters += word.confidence > than ? static_cast<double>(word.text.size()) : 0;
+	}
+	return letters;
+}
+
 static int MeanConfidence(const std::vector<Word> &words) {
 	double sum = 0, letters = 0;
 	for (const auto &word : words) {
@@ -3482,6 +3536,7 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 	}
 	WordsResult best;
 	if (is_vision) {
+		first.find_missed = !opt.again;
 		best = ReadWithVision(grey, ReadFrame(pixGetWidth(grey), pixGetHeight(grey), Standing()), page.points, first,
 		                      CutInTiles(grey, 0, 0));
 		// Vision also reads lines that run down the page, where nothing else has shown which way up it is.
@@ -3525,7 +3580,11 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 	}
 	std::vector<Region> regions;
 	if (opt.again && !is_by_hand && best.missing_language.empty()) {
-		regions = FindDoubt(page, letters, best.words);
+		Options dictionary = first;
+		dictionary.backend = Backend::Tesseract;
+		dictionary.best_effort = true;
+		const bool check_words = is_vision && EnsureTesseract(dictionary);
+		regions = FindDoubt(page, letters, best.words, check_words);
 	}
 	if (!regions.empty()) {
 		Options tesseract = first;
@@ -3535,6 +3594,7 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 		if (is_vision) {
 			tesseract.vars.clear();
 		}
+		first.one_pass = true;
 		Options vision = first;
 		if (opt.any_language) {
 			vision.language = "auto";
@@ -3551,6 +3611,8 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 		std::vector<WordsResult> readings(KINDS);
 		readings[0] = std::move(best);
 		const int height = pixGetHeight(grey), width = pixGetWidth(grey);
+		static constexpr size_t MOST_TILES = 60;
+		size_t tiles_left = MOST_TILES;
 		double below = 0; // parts that stand another way than the page come after it
 		for (auto &region : regions) {
 			pdf_interrupt::Check();
@@ -3637,11 +3699,32 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 					readings[kind].words.push_back(std::move(word));
 				}
 			};
+			// A tile costs the same time however little is on it, so only those are read that hold enough letters that
+			// are not in one of the words `settled`.
+			const auto tiles_of = [&](int side, int share, double least, const std::vector<Word> &settled) {
+				auto tiles = CutInTiles(part.picture.get(), side, side / share);
+				const auto &written = part.standing.writing.letters;
+				const auto is_done = [&](const Tile &tile) {
+					double all = 0, open = 0;
+					for (const auto &letter : written) {
+						if (letter.x1 > tile.core.left && letter.x0 < tile.core.right && letter.y1 > tile.core.top &&
+						    letter.y0 < tile.core.bottom) {
+							const Box here = part.OnPage(letter);
+							all++;
+							open += !IsRead(
+							    {here.x0 + shift_x, here.y0 + shift_y, here.x1 + shift_x, here.y1 + shift_y}, settled);
+						}
+					}
+					return !written.empty() && open <= least * all;
+				};
+				tiles.erase(std::remove_if(tiles.begin(), tiles.end(), is_done), tiles.end());
+				tiles.resize(std::min(tiles.size(), tiles_left));
+				tiles_left -= tiles.size();
+				return tiles;
+			};
 			if (is_vision) {
 				take(PREPARED, ReadWithVision(part.picture.get(), part.frame, part.points, first,
-				                              CutInTiles(part.picture.get(), LARGE_TILE, LARGE_TILE / 10)));
-				take(SMALL_PIECES, ReadWithVision(part.picture.get(), part.frame, part.points, vision,
-				                                  CutInTiles(part.picture.get(), SMALL_TILE, SMALL_TILE / 7)));
+				                              tiles_of(LARGE_TILE, 10, 0, {})));
 			} else {
 				take(PREPARED, ReadWithTesseract(part, tesseract, cut_dpi, nullptr));
 			}
@@ -3651,6 +3734,12 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 				}
 				take(SPARSE, ReadWithTesseract(part, tesseract, cut_dpi, nullptr));
 				tesseract.psm = opt.psm;
+			}
+			if (is_vision) {
+				// Once more in small pieces where the readings so far do not agree.
+				static constexpr double AGREE = 0.2;
+				take(SMALL_PIECES, ReadWithVision(part.picture.get(), part.frame, part.points, vision,
+				                                  tiles_of(SMALL_TILE, 7, AGREE, FindAgreed(readings))));
 			}
 			below = lowest;
 			if (!is_apart) {
@@ -3669,8 +3758,13 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 		if (opt.backend == Backend::Vision) {
 			EnsureTesseract(tesseract); // for its dictionary
 		}
+		// A page that read well must not come out nearly empty, whatever the other readings say.
+		const auto first_words = readings[0].words;
 		Vote(readings, regions);
 		best = std::move(readings[0]);
+		if (CountLetters(best.words, 0) < 0.6 * CountLetters(first_words, HALF_SURE)) {
+			best.words = first_words;
+		}
 	}
 	best.unsure = Unsure(best.words);
 	best.unread = letters.size() >= FEW_LETTERS ? Unread(letters, best.words) : 0;
@@ -3783,6 +3877,25 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 	FlatPage flat;
 	if (!FindFlatPage(data, width, height, bytes_per_row, format, opt, flat)) {
 		return ReadPage(grey.get(), opt);
+	}
+	if (opt.again && opt.finer) {
+		// Small print has to be taken from the scan before the page is made flat.
+		const PixHolder paper(pixConvertTo8(flat.pix.get(), 0));
+		const double letter = paper ? FindWriting(paper.get(), opt.dpi).height : 0;
+		int finer = letter > 0 ? static_cast<int>(opt.dpi * std::min(2.0, GOOD_LETTER / letter)) : 0;
+		const double points = 72.0 / opt.dpi;
+		const PixHolder larger(
+		    letter > 0 && letter < TINY_LETTER ? opt.finer({0, 0, width * points, height * points}, finer) : nullptr);
+		if (larger) {
+			Options at = opt;
+			at.dpi = finer;
+			at.finer = nullptr;
+			const int larger_width = pixGetWidth(larger.get());
+			auto read = RecognizeWords(RgbBytes(larger.get()).data(), larger_width, pixGetHeight(larger.get()),
+			                           larger_width * 3, ImageFormat::RGB24, at);
+			read.dpi = finer;
+			return read;
+		}
 	}
 	// The flat picture and the rest of the photo are not the page as it would be rendered again.
 	Options in_photo = opt;

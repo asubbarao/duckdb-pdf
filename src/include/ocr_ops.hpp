@@ -105,6 +105,8 @@ struct Options {
 	bool preprocess = true;   // leptonica grayscale/deskew/binarize/despeckle
 	bool best_effort = false; // missing model / plugin -> empty result, don't throw
 	bool again = true;        // Auto: read a page again that is not read well
+	bool one_pass = false;    // Vision: no mending, for a part that is read several times anyway
+	bool find_missed = true;  // Vision: look for lines it did not read, where nobody does that later
 	bool any_language = true; // `language` is only the default, so another one may be tried
 	Backend backend = Backend::Tesseract;
 	// Absolute/relative path to a shared library implementing the C ABI above.

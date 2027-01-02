@@ -256,16 +256,19 @@ std::string RecognizeLinesInHelper(CGImageRef image, CGImagePropertyOrientation 
 // Vision can also wait without an end for a part of macOS that is busy or has died, and then keeps the
 // thread that asked. So it is asked on a thread of its own, and given up after this time; the helper
 // process, which can be stopped, reads the page instead, and the later ones until Vision answers.
-constexpr int64_t LONGEST_WAIT_SECONDS = 60;
+constexpr int64_t LONGEST_WAIT_SECONDS = 20;
 // What is still asked of a Vision that hung, such as a page that was already waiting.
 constexpr int64_t LONGEST_WAIT_SECONDS_WHEN_STUCK = 5;
+// For a part of a page that other readings have too.
+constexpr int64_t LONGEST_WAIT_SECONDS_FOR_PART = 10;
 std::atomic<bool> vision_is_stuck {false};
 std::mutex reading, finding_text, finding_barcodes;
 
 // Performs the request, when it is its turn. Returns an error message, or an empty string on success.
-std::string PerformInTime(VNImageRequestHandler *handler, VNRequest *request, std::mutex &one_of_its_kind) {
+std::string PerformInTime(VNImageRequestHandler *handler, VNRequest *request, std::mutex &one_of_its_kind,
+                          int64_t longest = LONGEST_WAIT_SECONDS) {
 	const std::lock_guard<std::mutex> turn(one_of_its_kind);
-	const int64_t seconds = vision_is_stuck ? LONGEST_WAIT_SECONDS_WHEN_STUCK : LONGEST_WAIT_SECONDS;
+	const int64_t seconds = vision_is_stuck ? LONGEST_WAIT_SECONDS_WHEN_STUCK : longest;
 	dispatch_semaphore_t done = dispatch_semaphore_create(0);
 	__block BOOL performed = NO;
 	__block NSError *failure = nil;
@@ -339,9 +342,10 @@ std::string ReadOnce(CGImageRef image, CGImagePropertyOrientation orientation, c
 				VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image
 				                                                                    orientation:orientation
 				                                                                        options:@{}];
-				const std::string failure = PerformInTime(handler, request, reading);
+				const std::string failure = PerformInTime(
+				    handler, request, reading, opt.one_pass ? LONGEST_WAIT_SECONDS_FOR_PART : LONGEST_WAIT_SECONDS);
 				if (!failure.empty()) {
-					if (settings.fast) {
+					if (settings.fast || opt.one_pass) {
 						return "recognition failed: " + failure;
 					}
 					in_helper = true;
@@ -758,7 +762,7 @@ void AddMissedLines(CGImageRef image, const Options &opt, std::vector<Line> &lin
 std::string RecognizeLines(CGImageRef image, const Options &opt, bool want_tokens, std::vector<Line> &lines) {
 	const std::string error = ReadOnce(image, kCGImagePropertyOrientationUp, opt, want_tokens, lines);
 	Settings settings;
-	if (!error.empty() || !ParseSettings(opt, settings).empty() || settings.fast) {
+	if (!error.empty() || opt.one_pass || !ParseSettings(opt, settings).empty() || settings.fast) {
 		return error;
 	}
 	if (@available(macOS 10.15, *)) {
@@ -766,7 +770,7 @@ std::string RecognizeLines(CGImageRef image, const Options &opt, bool want_token
 			DropSlantedDoubles(lines);
 			MendEndings(image, opt, lines);
 			// Small text that the caller wants to skip is not missing.
-			if (settings.minimum_text_height == 0) {
+			if (settings.minimum_text_height == 0 && opt.find_missed) {
 				AddMissedLines(image, opt, lines);
 			}
 		}
