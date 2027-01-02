@@ -18,6 +18,14 @@ bool VisionAvailable() {
 	return false;
 }
 
+bool VisionReads(const std::string &) {
+	return false;
+}
+
+bool AreVisionSettings(const std::vector<std::pair<std::string, std::string>> &) {
+	return false;
+}
+
 TextResult RecognizeVisionText(const unsigned char *, int, int, int, ImageFormat, const Options &opt) {
 	TextResult out;
 	out.backend_used = Backend::Vision;

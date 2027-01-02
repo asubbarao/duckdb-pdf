@@ -1,0 +1,21 @@
+# Changelog
+
+What changed for people who use the extension, newest first.
+
+## 0.12.0
+
+### Defaults that changed
+
+- **`ocr_backend` is `'auto'`**, in `read_pdf`, `read_pdf_words`, `ocr_image` and everything else that reads scans. On a Mac Apple Vision
+  reads first and Tesseract helps; on Linux and Windows Tesseract reads, as before. For the text of earlier versions on a
+  Mac, give `ocr_backend := 'tesseract'`. `ocr_confidence` then is Tesseract's again: Vision's is higher.
+- **`ocr_retry` does more.** What no word covers is read again in parts, by the other engine, and turned. `false` turns it off.
+- `read_pdf` has two more columns at the end: `ocr_engine`, and `ocr_unread`, the share of the marks on the page that were not read.
+
+### Fixed
+
+- Pages that came out empty although there is writing on them: cards on the black bed of a scanner, text on its side below
+  an upright stamp, a small stamp beside an empty sheet.
+- Apple Vision lost lines for the rest of the session once it had taken more than a minute for a page, such as the first page on a busy Mac.
+
+What else is new in this version is in the [description](packaging/description.yml).

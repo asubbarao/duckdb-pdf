@@ -11,7 +11,7 @@ require pdf
 foreach scan tilted_table_scan sideways_table_scan
 
 query I
-SELECT cells FROM read_pdf('test/data/${scan}.pdf', grain := 'table') ORDER BY table_index, row_index;
+SELECT cells FROM read_pdf('test/data/${scan}.pdf', grain := 'table', ocr_backend := 'tesseract') ORDER BY table_index, row_index;
 ----
 [Claimant, Status, Reported, Incurred]
 [Anderson, Closed, 03/14/2025, '12,500.00']
@@ -24,7 +24,7 @@ SELECT cells FROM read_pdf('test/data/${scan}.pdf', grain := 'table') ORDER BY t
 
 # The wide gap in the middle parts the cells of a row, not two columns of text.
 query III
-SELECT count(DISTINCT line), count(DISTINCT column_index), count(*) FROM read_pdf_words('test/data/${scan}.pdf');
+SELECT count(DISTINCT line), count(DISTINCT column_index), count(*) FROM read_pdf_words('test/data/${scan}.pdf', ocr_backend := 'tesseract');
 ----
 8	1	32
 
@@ -39,14 +39,14 @@ endloop
 # about 23 points from its first word to its last, and runs down the sideways page.
 query I
 SELECT l.y0 - f.y0 BETWEEN 15 AND 30 AND l.x0 - f.x0 > 400
-FROM read_pdf_words('test/data/tilted_table_scan.pdf') f, read_pdf_words('test/data/tilted_table_scan.pdf') l
+FROM read_pdf_words('test/data/tilted_table_scan.pdf', ocr_backend := 'tesseract') f, read_pdf_words('test/data/tilted_table_scan.pdf', ocr_backend := 'tesseract') l
 WHERE f.word = 'Claimant' AND l.word = 'Incurred';
 ----
 true
 
 query I
 SELECT l.y0 - f.y0 > 400 AND abs(l.x0 - f.x0) < 5
-FROM read_pdf_words('test/data/sideways_table_scan.pdf') f, read_pdf_words('test/data/sideways_table_scan.pdf') l
+FROM read_pdf_words('test/data/sideways_table_scan.pdf', ocr_backend := 'tesseract') f, read_pdf_words('test/data/sideways_table_scan.pdf', ocr_backend := 'tesseract') l
 WHERE f.word = 'Claimant' AND l.word = 'Incurred';
 ----
 true
@@ -55,13 +55,13 @@ true
 query I
 SELECT max(bbox_y1) - min(bbox_y0) > max(bbox_x1) - min(bbox_x0) + 200
    AND min(bbox_x0) >= 0 AND max(bbox_x1) <= 396.1 AND max(bbox_y1) <= 612.1
-FROM read_pdf('test/data/sideways_table_scan.pdf', grain := 'element', auto_ocr := true);
+FROM read_pdf('test/data/sideways_table_scan.pdf', grain := 'element', auto_ocr := true, ocr_backend := 'tesseract');
 ----
 true
 
 # Without preprocessing nothing is straightened.
 query I
-SELECT count(*) > 0 FROM read_pdf_words('test/data/tilted_table_scan.pdf', ocr_preprocess := false);
+SELECT count(*) > 0 FROM read_pdf_words('test/data/tilted_table_scan.pdf', ocr_preprocess := false, ocr_backend := 'tesseract');
 ----
 true
 
@@ -77,7 +77,7 @@ true	true
 
 query II
 WITH seen AS (
-  SELECT word, x0, y0, x1, y1 FROM read_pdf_words('test/data/${scan}.pdf', ocr := true, ocr_retry := false)
+  SELECT word, x0, y0, x1, y1 FROM read_pdf_words('test/data/${scan}.pdf', ocr := true, ocr_retry := false, ocr_backend := 'tesseract')
 ), layer AS (
   SELECT word, x0, y0, x1, y1 FROM read_pdf_words('{TEST_DIR}/askew_${scan}.pdf', auto_ocr := false)
 ), placed AS (

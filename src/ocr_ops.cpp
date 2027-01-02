@@ -7,6 +7,7 @@
 //===--------------------------------------------------------------------===//
 #include "ocr_ops.hpp"
 #include "ocr_renderer.hpp"
+#include "page_ink.hpp"
 #include "pdf_interrupt.hpp"
 #include "png_writer.hpp"
 #include "vision_ocr.hpp"
@@ -26,6 +27,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <stdexcept>
@@ -656,6 +658,7 @@ Pix *PreprocessPixForOcr(Pix *pixs, int dpi, double smooth, Standing &standing, 
 		return nullptr;
 	}
 
+	ClearBed(pixg, dpi);
 	pixg = EvenPaper(pixg);
 	if (turn) {
 		SetUpright(pixg, standing);
@@ -1102,6 +1105,17 @@ struct FlatPage {
 		const double depth = g * u + h * v + 1;
 		x = ((p10[0] - p00[0] + g * p10[0]) * u + (p01[0] - p00[0] + h * p01[0]) * v + p00[0]) / depth;
 		y = ((p10[1] - p00[1] + g * p10[1]) * u + (p01[1] - p00[1] + h * p01[1]) * v + p00[1]) / depth;
+	}
+
+	// Whether a point of the photo is on the page.
+	bool Holds(double x, double y) const {
+		for (int c = 0; c < 4; c++) {
+			const auto &from = corners[c], &to = corners[(c + 1) % 4];
+			if ((to[0] - from[0]) * (y - from[1]) - (to[1] - from[1]) * (x - from[0]) < 0) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	// The box around a box of the flat page, in the photo.
@@ -2722,7 +2736,10 @@ static std::string LowerAscii(const std::string &name) {
 
 Backend BackendFromString(const std::string &name, const char *function) {
 	std::string lower = LowerAscii(name);
-	if (lower.empty() || lower == "tesseract" || lower == "default") {
+	if (lower.empty() || lower == "auto" || lower == "default") {
+		return Backend::Auto;
+	}
+	if (lower == "tesseract") {
 		return Backend::Tesseract;
 	}
 	if (lower == "external" || lower == "plugin" || lower == "sota") {
@@ -2732,7 +2749,7 @@ Backend BackendFromString(const std::string &name, const char *function) {
 		return Backend::Vision;
 	}
 	throw std::runtime_error(std::string(function) +
-	                         ": ocr_backend must be 'tesseract', 'vision' or 'external' (got '" + name + "')");
+	                         ": ocr_backend must be 'auto', 'tesseract', 'vision' or 'external' (got '" + name + "')");
 }
 
 std::string NormalizeOutputFormat(const std::string &name) {
@@ -2755,6 +2772,8 @@ const char *BackendName(Backend b) {
 		return "external";
 	case Backend::Vision:
 		return "vision";
+	case Backend::Auto:
+		return "auto";
 	case Backend::Tesseract:
 	default:
 		return "tesseract";
@@ -2785,6 +2804,22 @@ static WordsResult ReadFlatPage(const FlatPage &flat, int height, const Options 
 	return read;
 }
 
+// The engine that Auto reads with first: Vision where it is and knows the language.
+static Options FirstReader(const Options &opt) {
+	Options first = opt;
+	// Settings of Tesseract mean Tesseract.
+	const bool is_tesseracts = opt.psm != 3 || opt.oem != 3 || opt.smooth > 0 || !opt.config.empty() ||
+	                           !opt.tessdata_dir.empty() || (!opt.vars.empty() && !AreVisionSettings(opt.vars));
+	if (!is_tesseracts && VisionReads(opt.language)) {
+		first.backend = Backend::Vision;
+		// When macOS fails, Tesseract reads. A wrong setting is still an error.
+		first.best_effort = opt.best_effort || opt.vars.empty();
+	} else {
+		first.backend = Backend::Tesseract;
+	}
+	return first;
+}
+
 TextResult RecognizeText(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
                          const Options &opt) {
 	FlatPage flat;
@@ -2794,17 +2829,36 @@ TextResult RecognizeText(const unsigned char *data, int width, int height, int b
 		return RecognizeText(pixels.data(), flat_width, pixGetHeight(flat.pix), flat_width * 3, ImageFormat::RGB24,
 		                     opt);
 	}
+	if (opt.backend == Backend::Auto) {
+		const Options first = FirstReader(opt);
+		auto read = RecognizeText(data, width, height, bytes_per_row, format, first);
+		if (!HasGlyphs(read.text) && opt.again && first.backend == Backend::Vision) {
+			Options second = first;
+			second.backend = Backend::Tesseract;
+			second.best_effort = true;
+			second.vars.clear();
+			read = RecognizeText(data, width, height, bytes_per_row, format, second);
+		}
+		return read;
+	}
 	if (opt.backend == Backend::External) {
 		return RecognizeExternal(data, width, height, bytes_per_row, format, opt);
 	}
-	if (opt.backend == Backend::Vision) {
-		return RecognizeVisionText(data, width, height, bytes_per_row, format, opt);
+	auto read = opt.backend == Backend::Vision
+	                ? RecognizeVisionText(data, width, height, bytes_per_row, format, opt)
+	                : RecognizeTesseractText(data, width, height, bytes_per_row, format, opt);
+	if (!HasGlyphs(read.text)) {
+		if (Pix *grey = GreyPicture(data, width, height, bytes_per_row, format)) {
+			ClearBed(grey, opt.dpi);
+			read.unread = UnreadShare(LetterMarks(grey, opt.dpi), {});
+			pixDestroy(&grey);
+		}
 	}
-	return RecognizeTesseractText(data, width, height, bytes_per_row, format, opt);
+	return read;
 }
 
-WordsResult RecognizeWords(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
-                           const Options &opt) {
+static WordsResult ReadWords(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
+                             const Options &opt) {
 	if (opt.backend == Backend::External) {
 		// External plugins currently expose page-level text only. Word boxes
 		// would require a richer ABI; return empty words with the page text
@@ -2827,10 +2881,6 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 		}
 		return wr;
 	}
-	FlatPage flat;
-	if (FindFlatPage(data, width, height, bytes_per_row, format, opt, flat)) {
-		return ReadFlatPage(flat, height, opt);
-	}
 	if (opt.backend == Backend::Vision) {
 		auto read = RecognizeVisionWords(data, width, height, bytes_per_row, format, opt);
 		for (auto &word : read.words) {
@@ -2850,6 +2900,360 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 		return read;
 	}
 	return RecognizeTesseractWords(data, width, height, bytes_per_row, format, opt);
+}
+
+static size_t CountLetters(const WordsResult &read) {
+	size_t letters = 0;
+	for (const auto &word : read.words) {
+		for (const unsigned char c : word.text) {
+			letters += (c & 0xC0) != 0x80; // not the later bytes of a character
+		}
+	}
+	return letters;
+}
+
+// The share of the letters that Tesseract read on this thread that are in numbers and in words of its dictionary. On
+// handwriting and drawings it reads marks that are neither, and covers their ink all the same.
+static double ShareInWords(const WordsResult &read) {
+	auto &api = TlsTess().api;
+	double known = 0, all = 0;
+	for (const auto &word : read.words) {
+		const auto from = word.text.find_first_not_of("\"'([{-+$.,|"),
+		           to = word.text.find_last_not_of("\"')]}.,:;!?%|-");
+		if (from == std::string::npos || to == std::string::npos || to < from) {
+			all += static_cast<double>(word.text.size());
+			continue;
+		}
+		const std::string text = word.text.substr(from, to - from + 1);
+		const bool is_number = text.find_first_of("0123456789") != std::string::npos &&
+		                       text.find_first_not_of("0123456789.,:/-+%") == std::string::npos;
+		const auto letters = static_cast<double>(text.size());
+		all += letters;
+		known += is_number || (text.size() >= 3 && api.IsValidWord(text.c_str()) > 0) ? letters : 0;
+	}
+	return all > 0 ? known / all : 0;
+}
+
+// Takes out the words that Tesseract read across the lines of the page, such as an upright stamp on a page that was
+// turned. It reads nonsense there, and such tall boxes tie lines together. Returns whether there were any.
+static bool DropWordsAcross(WordsResult &read) {
+	const auto is_across = [](const Word &word) {
+		return word.text.size() >= 3 && word.upright.y1 - word.upright.y0 > 2.5 * (word.upright.x1 - word.upright.x0);
+	};
+	std::vector<Box> strips;
+	for (const auto &word : read.words) {
+		if (is_across(word)) {
+			const double length = word.upright.y1 - word.upright.y0;
+			strips.push_back({word.upright.x0, word.upright.y0 - length, word.upright.x1, word.upright.y1 + length});
+		}
+	}
+	// The scraps beside them are of the same writing.
+	const auto is_scrap = [&](const Word &word) {
+		static constexpr size_t SHORT = 4;
+		const double x = 0.5 * (word.upright.x0 + word.upright.x1), y = 0.5 * (word.upright.y0 + word.upright.y1);
+		return is_across(word) ||
+		       (word.text.size() <= SHORT && std::any_of(strips.begin(), strips.end(), [&](const Box &strip) {
+			        return x > strip.x0 && x < strip.x1 && y > strip.y0 && y < strip.y1;
+		        }));
+	};
+	const bool any = !strips.empty();
+	read.words.erase(std::remove_if(read.words.begin(), read.words.end(), is_scrap), read.words.end());
+	return any;
+}
+
+// The letters that were read, each weighed with the confidence of its word.
+static double SureLetters(const WordsResult &read) {
+	double letters = 0;
+	for (const auto &word : read.words) {
+		letters += static_cast<double>(word.text.size()) * std::max(0.0F, word.confidence) / 100;
+	}
+	return letters;
+}
+
+static bool IsInside(const Word &word, const Box &area) {
+	const double x = 0.5 * (word.x0 + word.x1), y = 0.5 * (word.y0 + word.y1);
+	return x > area.x0 && x < area.x1 && y > area.y0 && y < area.y1;
+}
+
+// Takes out what Tesseract read where it was sure of little, and returns those words by the area they stood in.
+static std::vector<std::pair<Box, std::vector<Word>>> TakeScraps(const std::vector<Box> &marks, WordsResult &read) {
+	static constexpr float SURE = 80;
+	std::vector<Word> sure;
+	std::copy_if(read.words.begin(), read.words.end(), std::back_inserter(sure),
+	             [](const Word &word) { return word.confidence >= SURE; });
+	std::vector<std::pair<Box, std::vector<Word>>> scraps;
+	for (const auto &area : UnreadAreas(marks, sure)) {
+		const auto from = std::stable_partition(read.words.begin(), read.words.end(),
+		                                        [&](const Word &word) { return !IsInside(word, area); });
+		scraps.emplace_back(area, std::vector<Word>(from, read.words.end()));
+		read.words.erase(from, read.words.end());
+	}
+	return scraps;
+}
+
+// What one engine makes of a part of the page that was cut out, in points of the page.
+struct PartRead {
+	std::vector<Word> words;
+	double score = 0; // letters, weighed with the confidence
+};
+
+static PartRead ReadPart(Pix *part, int quads, double left, double lower, double points, const Options &opt) {
+	static constexpr int LEAST_SURE_VISION = 45, LEAST_SURE_TESSERACT = 65;
+	PartRead out;
+	Pix *turned = quads ? pixRotateOrth(part, quads) : pixClone(part);
+	if (!turned) {
+		return out;
+	}
+	const int width = pixGetWidth(turned), height = pixGetHeight(turned);
+	std::vector<unsigned char> pixels(static_cast<size_t>(width) * height * 3);
+	for (int y = 0; y < height; y++) {
+		const l_uint32 *line = pixGetData(turned) + static_cast<size_t>(y) * pixGetWpl(turned);
+		for (int x = 0; x < width; x++) {
+			std::fill_n(&pixels[(static_cast<size_t>(y) * width + x) * 3], 3,
+			            static_cast<unsigned char>(GET_DATA_BYTE(line, x)));
+		}
+	}
+	pixDestroy(&turned);
+	auto read = ReadWords(pixels.data(), width, height, width * 3, ImageFormat::RGB24, opt);
+	if (read.confidence < (read.backend_used == Backend::Vision ? LEAST_SURE_VISION : LEAST_SURE_TESSERACT)) {
+		return out;
+	}
+	out.score = static_cast<double>(CountLetters(read)) * read.confidence;
+	const double scale = (opt.dpi > 0 ? opt.dpi : 300) / 72.0;
+	for (auto &word : read.words) {
+		int x0 = static_cast<int>(word.x0 * scale), x1 = static_cast<int>(word.x1 * scale);
+		int y0 = height - static_cast<int>(word.y1 * scale), y1 = height - static_cast<int>(word.y0 * scale);
+		UnturnBox(90 * quads, pixGetWidth(part), pixGetHeight(part), x0, y0, x1, y1);
+		word.x0 = left + x0 * points;
+		word.x1 = left + x1 * points;
+		word.y0 = lower + (pixGetHeight(part) - y1) * points;
+		word.y1 = lower + (pixGetHeight(part) - y0) * points;
+		out.words.push_back(std::move(word));
+	}
+	return out;
+}
+
+// Frees a picture also when a cancelled query throws.
+using PixHolder = std::unique_ptr<Pix, void (*)(Pix *)>;
+static void FreePix(Pix *pix) {
+	pixDestroy(&pix);
+}
+
+// Reads the parts of the page again whose ink no word covers: each cut out, larger, without what was read already, and
+// turned when its lines run up or down. Adds words and changes none. With `is_apart` they come after all others.
+static void ReadLeftovers(Pix *grey, const std::vector<Box> &marks, const Options &first, bool is_apart,
+                          WordsResult &read) {
+	static constexpr size_t MOST_PARTS = 3;
+	static constexpr double MARGIN = 6;              // points
+	static constexpr int SMALL = 36, LONGEST = 6000; // pixels
+	const int dpi = first.dpi > 0 ? first.dpi : 300, width = pixGetWidth(grey), height = pixGetHeight(grey);
+	const double scale = dpi / 72.0;
+	auto areas = UnreadAreas(marks, read.words);
+	if (areas.size() > MOST_PARTS) {
+		areas.resize(MOST_PARTS);
+	}
+	if (areas.empty()) {
+		return;
+	}
+	const PixHolder page(pixCopy(nullptr, grey), FreePix);
+	if (!page) {
+		return;
+	}
+	for (const auto &word : read.words) {
+		BOX *box = boxCreate(static_cast<int>(word.x0 * scale), static_cast<int>(height - word.y1 * scale),
+		                     static_cast<int>((word.x1 - word.x0) * scale) + 1,
+		                     static_cast<int>((word.y1 - word.y0) * scale) + 1);
+		pixSetInRectArbitrary(page.get(), box, 255);
+		boxDestroy(&box);
+	}
+	int line = -1;
+	for (const auto &word : read.words) {
+		line = std::max(line, word.line);
+	}
+	double below = 0; // parts that stand another way than the page come after it
+	for (const auto &area : areas) {
+		pdf_interrupt::Check();
+		const int x0 = std::max(0, static_cast<int>((area.x0 - MARGIN) * scale)),
+		          x1 = std::min(width, static_cast<int>((area.x1 + MARGIN) * scale));
+		const int y0 = std::max(0, static_cast<int>(height - (area.y1 + MARGIN) * scale)),
+		          y1 = std::min(height, static_cast<int>(height - (area.y0 - MARGIN) * scale));
+		BOX *box = boxCreate(x0, y0, x1 - x0, y1 - y0);
+		PixHolder part(pixClipRectangle(page.get(), box, nullptr), FreePix);
+		boxDestroy(&box);
+		if (!part) {
+			continue;
+		}
+		std::vector<double> heights;
+		for (const auto &mark : marks) {
+			if (mark.x0 >= area.x0 && mark.x1 <= area.x1 && mark.y0 >= area.y0 && mark.y1 <= area.y1) {
+				heights.push_back((mark.y1 - mark.y0) * scale);
+			}
+		}
+		std::nth_element(heights.begin(), heights.begin() + heights.size() / 2, heights.end());
+		double larger = 1;
+		if (heights[heights.size() / 2] < SMALL && 2 * std::max(x1 - x0, y1 - y0) < LONGEST) {
+			if (Pix *twice = pixScaleGrayLI(part.get(), 2.0f, 2.0f)) {
+				part.reset(twice);
+				larger = 2;
+			}
+		}
+		Options opt = first;
+		opt.dpi = static_cast<int>(dpi * larger);
+		opt.best_effort = true;
+		const double points = 1.0 / (scale * larger), left = x0 / scale, lower = (height - y1) / scale;
+		PartRead best;
+		int turn = 0;
+		const auto consider = [&](int quads, const Options &options, double better) {
+			auto other = ReadPart(part.get(), quads, left, lower, points, options);
+			if (other.score > better * best.score) {
+				best = std::move(other);
+				turn = 90 * quads;
+			}
+		};
+		// The lines of a part that lies askew run neither way, so that one is read both ways.
+		const bool is_sideways = LinesRunDown(part.get());
+		if (!is_sideways || FindTilt(part.get()) != 0.0) {
+			consider(0, opt, 1.0);
+		}
+		if (is_sideways) {
+			consider(1, opt, 1.0);
+			consider(3, opt, 1.0);
+		}
+		// As any language, and with the other engine, when there are fewer letters than marks.
+		if (opt.backend == Backend::Vision && best.score < 60.0 * static_cast<double>(heights.size())) {
+			if (opt.any_language) {
+				Options any = opt;
+				any.language = "auto";
+				consider(turn / 90, any, 1.2);
+			}
+			Options other = opt;
+			other.backend = Backend::Tesseract;
+			other.vars.clear();
+			consider(turn / 90, other, 1.2);
+		}
+		// A part whose ink is still not in words is a picture or a drawing.
+		size_t inside = 0, covered = 0;
+		for (const auto &mark : marks) {
+			if (mark.x0 >= area.x0 && mark.x1 <= area.x1 && mark.y0 >= area.y0 && mark.y1 <= area.y1) {
+				inside++;
+				covered += IsRead(mark, best.words);
+			}
+		}
+		if (best.words.empty() || 3 * covered < inside) {
+			continue;
+		}
+		const double page_width = width / scale, page_height = height / scale;
+		const int base = line + 1;
+		const double top = below - 20;
+		for (auto &word : best.words) {
+			word.line = word.line < 0 ? -1 : base + word.line;
+			line = std::max(line, word.line);
+			const Box here {word.x0, word.y0, word.x1, word.y1};
+			if (turn == read.rotation && !is_apart) {
+				word.upright = TurnBox(here, turn, page_width, page_height);
+			} else {
+				const Box stands = TurnBox(here, turn, page_width, page_height);
+				const double tall = turn % 180 == 0 ? page_height : page_width;
+				word.upright = Box {stands.x0, top + stands.y0 - tall, stands.x1, top + stands.y1 - tall};
+				below = std::min(below, word.upright.y0);
+			}
+			read.words.push_back(std::move(word));
+		}
+	}
+}
+
+WordsResult RecognizeWords(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
+                           const Options &opt) {
+	if (opt.backend == Backend::External) {
+		return ReadWords(data, width, height, bytes_per_row, format, opt);
+	}
+	const PixHolder grey(
+	    data && width > 0 && height > 0 ? GreyPicture(data, width, height, bytes_per_row, format) : nullptr, FreePix);
+	std::vector<Box> marks;
+	if (grey) {
+		ClearBed(grey.get(), opt.dpi);
+		marks = LetterMarks(grey.get(), opt.dpi);
+	}
+	FlatPage flat;
+	if (FindFlatPage(data, width, height, bytes_per_row, format, opt, flat)) {
+		auto read = ReadFlatPage(flat, height, opt);
+		if (opt.backend == Backend::Auto && opt.again && grey) {
+			// What stands beside that page, such as a stamp on the black around it.
+			const double scale = (opt.dpi > 0 ? opt.dpi : 300) / 72.0;
+			marks.erase(std::remove_if(marks.begin(), marks.end(),
+			                           [&](const Box &mark) {
+				                           return flat.Holds(0.5 * (mark.x0 + mark.x1) * scale,
+				                                             height - 0.5 * (mark.y0 + mark.y1) * scale);
+			                           }),
+			            marks.end());
+			ReadLeftovers(grey.get(), read.words.empty() ? LetterMarks(grey.get(), opt.dpi, true) : marks,
+			              FirstReader(opt), true, read);
+		}
+		return read;
+	}
+	const auto read_with = [&](const Options &options) {
+		auto read = ReadWords(data, width, height, bytes_per_row, format, options);
+		read.unread = UnreadShare(marks, read.words);
+		return read;
+	};
+	if (opt.backend != Backend::Auto) {
+		return read_with(opt);
+	}
+	// What may stay unread, and how much more the other engine has to offer. Found on pages whose text is known.
+	static constexpr double LITTLE = 0.1, MORE = 1.1;
+	static constexpr int SURE_ENOUGH = 70;
+	static constexpr double MOSTLY_WORDS = 0.7;
+	const Options first = FirstReader(opt);
+	WordsResult best = read_with(first);
+	if (!opt.again || !grey) {
+		return best;
+	}
+	const bool is_read = best.unread <= LITTLE && !best.words.empty();
+	if (is_read && first.backend == Backend::Vision) {
+		return best;
+	}
+	if (first.backend == Backend::Vision && !marks.empty()) {
+		Options second = first;
+		second.backend = Backend::Tesseract;
+		second.best_effort = true;
+		second.vars.clear();
+		WordsResult other = read_with(second);
+		if ((other.confidence >= SURE_ENOUGH || ShareInWords(other) >= MOSTLY_WORDS) &&
+		    static_cast<double>(CountLetters(other)) >= MORE * static_cast<double>(CountLetters(best))) {
+			best = std::move(other);
+		}
+	}
+	const bool is_across = best.backend_used == Backend::Tesseract && DropWordsAcross(best);
+	if (best.backend_used == Backend::Tesseract && best.unread > LITTLE) {
+		// A part that lies askew on the page comes out as scraps. Without them it is cut out whole, and read straight.
+		WordsResult sure = best;
+		auto scraps = TakeScraps(marks, sure);
+		const size_t kept = sure.words.size();
+		if (kept < best.words.size()) {
+			ReadLeftovers(grey.get(), marks, first, false, sure);
+			for (auto &part : scraps) {
+				const bool is_read_again =
+				    std::any_of(sure.words.begin() + static_cast<std::ptrdiff_t>(kept), sure.words.end(),
+				                [&](const Word &word) { return IsInside(word, part.first); });
+				if (!is_read_again) {
+					std::move(part.second.begin(), part.second.end(), std::back_inserter(sure.words));
+				}
+			}
+			if (SureLetters(sure) > MORE * SureLetters(best)) {
+				sure.unread = UnreadShare(marks, sure.words);
+				return sure;
+			}
+		}
+	}
+	if (is_across || best.unread > LITTLE) {
+		ReadLeftovers(grey.get(), marks, first, false, best);
+		best.unread = UnreadShare(marks, best.words);
+	}
+	if (best.words.empty()) {
+		// Not a word so far: perhaps the only print is very small, such as a stamp at the edge.
+		ReadLeftovers(grey.get(), LetterMarks(grey.get(), opt.dpi, true), first, false, best);
+	}
+	return best;
 }
 
 PdfResult RenderSearchablePdf(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format,
@@ -2962,6 +3366,20 @@ TextResult RecognizeImageBlob(const unsigned char *data, size_t size, const Opti
 		out.backend_used = Backend::External;
 		out.text = opt.read_png(AsPng(data, size));
 		return out;
+	}
+	if (opt.backend == Backend::Auto) {
+		Options first = FirstReader(opt);
+		if (NormalizeOutputFormat(opt.format) != "text") {
+			first.backend = Backend::Tesseract;
+		}
+		auto read = RecognizeImageBlob(data, size, first);
+		if (!HasGlyphs(read.text) && opt.again && first.backend == Backend::Vision) {
+			first.backend = Backend::Tesseract;
+			first.best_effort = true;
+			first.vars.clear();
+			read = RecognizeImageBlob(data, size, first);
+		}
+		return read;
 	}
 	if (opt.backend == Backend::Vision) {
 		return RecognizeVisionImageBlob(data, size, opt);

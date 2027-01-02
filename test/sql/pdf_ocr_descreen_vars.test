@@ -15,7 +15,7 @@ PRAGMA enable_verification
 # False-first: without smoothing the first claim number remains unreadable.
 query I
 SELECT NOT contains(text, '4137337')
-FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false);
+FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_backend := 'tesseract');
 ----
 true
 
@@ -23,7 +23,7 @@ true
 query I
 SELECT contains(text, '4137337') AND contains(text, '5281049') AND contains(text, '6672091')
    AND contains(text, '7315086') AND contains(text, '8942163')
-FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_smooth:=10);
+FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_smooth:=10, ocr_backend := 'tesseract');
 ----
 true
 
@@ -47,9 +47,9 @@ true
 query I
 SELECT count(DISTINCT text) = 2
 FROM (
-    SELECT text FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_smooth:=4.9)
+    SELECT text FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_smooth:=4.9, ocr_backend := 'tesseract')
     UNION ALL
-    SELECT text FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_smooth:=5)
+    SELECT text FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_smooth:=5, ocr_backend := 'tesseract')
 );
 ----
 true
@@ -57,9 +57,9 @@ true
 # Zero is an exact opt-out: its text bytes match the default pipeline output.
 query I
 WITH defaults AS (
-    SELECT text FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false)
+    SELECT text FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_backend := 'tesseract')
 ), explicit_zero AS (
-    SELECT text FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_smooth:=0)
+    SELECT text FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_retry:=false, ocr_smooth:=0, ocr_backend := 'tesseract')
 )
 SELECT count(DISTINCT text) = 1
 FROM (
@@ -71,7 +71,7 @@ FROM (
 true
 
 statement error
-SELECT * FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_smooth:=-0.1);
+SELECT * FROM read_pdf('test/data/halftone_claims.pdf', ocr:=true, ocr_smooth:=-0.1, ocr_backend := 'tesseract');
 ----
 ocr_smooth must be between 0 and 50
 

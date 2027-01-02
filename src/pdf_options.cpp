@@ -77,6 +77,7 @@ void ParseNamed(const TableFunctionBindInput &input, PdfOptions &o) {
 			auto_ocr_explicitly_enabled = o.auto_ocr;
 		} else if (key == "ocr_language") {
 			o.ocr_language = StringValue::Get(kv.second);
+			o.ocr_language_was_given = true;
 		} else if (key == "ocr_dpi") {
 			o.ocr_dpi_was_given = true;
 			if (kv.second.type().id() == LogicalTypeId::LIST) {

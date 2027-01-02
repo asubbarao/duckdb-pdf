@@ -160,7 +160,8 @@ static void PdfOcrExecute(ClientContext &context, const string &input, const str
 	every_page.function = "pdf_ocr";
 	every_page.password = po.password;
 	PdfPageScan scan(context, bytes, input, every_page);
-	if (StringUtil::Lower(po.ocr_backend) != "tesseract") {
+	const auto backend = pdf_ocr::BackendFromString(po.ocr_backend, "pdf_ocr");
+	if (backend != pdf_ocr::Backend::Tesseract && backend != pdf_ocr::Backend::Auto) {
 		throw InvalidInputException("pdf_ocr: the searchable-PDF renderer requires ocr_backend := 'tesseract'");
 	}
 

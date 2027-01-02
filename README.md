@@ -179,7 +179,7 @@ or option gives NULL, except that `ocr_image` takes its default for a NULL optio
 
 | `grain` | One row per | Columns |
 |---|---|---|
-| `page` | page | `filename` VARCHAR, `page` INTEGER, `page_count` INTEGER, `text` VARCHAR, `width` DOUBLE, `height` DOUBLE, `has_text_layer` BOOLEAN, `used_ocr` BOOLEAN, `ocr_confidence` DOUBLE, `label` VARCHAR, `ocr_dpi_used` INTEGER, `layer_agreement` DOUBLE |
+| `page` | page | `filename` VARCHAR, `page` INTEGER, `page_count` INTEGER, `text` VARCHAR, `width` DOUBLE, `height` DOUBLE, `has_text_layer` BOOLEAN, `used_ocr` BOOLEAN, `ocr_confidence` DOUBLE, `label` VARCHAR, `ocr_dpi_used` INTEGER, `layer_agreement` DOUBLE, `ocr_engine` VARCHAR, `ocr_unread` DOUBLE |
 | `line` | line | `filename` VARCHAR, `page` INTEGER, `line` INTEGER, `text` VARCHAR, `label` VARCHAR |
 | `element` | heading, paragraph or list item | `file` VARCHAR, `page_number` INTEGER, `element_idx` INTEGER, `element_type` VARCHAR, `text` VARCHAR, `font_size` DOUBLE, `bbox_x0` DOUBLE, `bbox_y0` DOUBLE, `bbox_x1` DOUBLE, `bbox_y1` DOUBLE, `font_name` VARCHAR |
 | `chunk` | piece of text | `file` VARCHAR, `chunk_idx` INTEGER, `text` VARCHAR, `page_start` INTEGER, `page_end` INTEGER, `n_chars` INTEGER, `heading` VARCHAR |
@@ -562,7 +562,7 @@ A model that is not installed is an error that names the package to install.
 |---|---|---|
 | `ocr_language` | `'eng'` | Model, or several joined with `+`. |
 | `ocr_dpi` | 300 | Resolution for reading a page, 1 to 2400. A list of up to five tries each and keeps the best. Without it, a scan of more than 17 inches is read at its own resolution when that is lower. |
-| `ocr_retry` | true | Read a page again at twice the resolution when the confidence is under 55. |
+| `ocr_retry` | true | Read again what was not read well: see below. `false` is faster and can miss text. |
 | `ocr_psm`, `ocr_oem` | 3, 3 | Tesseract's page segmentation mode and engine mode. |
 | `ocr_preprocess` | true | Turn the page upright, straighten it, even out its light and enlarge small print first. |
 | `ocr_smooth` | 0 | 0 to 50. Smooths printed halftones, in tenths of a pixel at 300 dpi. Values under 1500 / dpi do nothing. |
@@ -571,9 +571,24 @@ A model that is not installed is an error that names the package to install.
 | `ocr_config` | | A Tesseract config file, or the name of one in the model directory. `ocr_vars` win over it. |
 | `ocr_verify_layer` | false | Page grain only: read pages with a text layer too, and replace a layer that does not match. |
 | `ocr_layer_agreement` | 0.5 | Page grain only: the share of words, 0 to 1, that has to match for the layer to stay. |
-| `ocr_backend` | `'tesseract'` | `'vision'` for Apple Vision, or `'external'` with `ocr_endpoint` or `ocr_plugin`. |
+| `ocr_backend` | `'auto'` | The best engine that is there. `'tesseract'` or `'vision'` for that one alone, or `'external'` with `ocr_endpoint` or `ocr_plugin`. |
 | `ocr_endpoint` | | The address of a server with a vision model. See [below](#a-vision-model-on-your-own-machine). |
 | `ocr_plugin` | | A shared library with the C interface in `src/include/ocr_ops.hpp`. |
+
+**`ocr := true` needs no other option.** On a Mac Apple Vision reads the page, elsewhere Tesseract does. A language that Vision
+does not know, and settings of Tesseract such as `ocr_psm`, go to Tesseract. The dark bed of a scanner around the paper
+is cleared first. Then the ink on the page is compared with the words. When more than a tenth of the letter-sized marks is in no word:
+
+- the other engine reads the page, and its reading is taken when it is sure and has clearly more;
+- the parts that are still unread are cut out, enlarged, turned when their lines run sideways, and read again. This adds
+  words. It replaces only scraps that Tesseract was not sure of.
+
+`ocr_engine` says which engine read the page. `ocr_unread` is the share of marks, 0 to 1, that is in no word at the end.
+Handwriting, maps and drawings have a high one. So this finds every page that needs another look:
+
+```sql
+SELECT filename, page, ocr_unread FROM read_pdf('scans/*.pdf', ocr := true) WHERE ocr_unread > 0.3;
+```
 
 **`ocr_image`** takes a picture as a BLOB, such as PNG, JPEG or TIFF. In `SELECT` it returns the text. In `FROM` it takes
 one constant picture and returns `text`, `confidence` and `format`. The options are those above, with or
@@ -588,7 +603,7 @@ others as they are. It returns one row per page: `page`, `had_text_layer`, `ocr_
 
 ### Apple Vision (macOS)
 
-`ocr_backend := 'vision'` uses the text recognizer of macOS. It needs no models.
+`ocr_backend := 'vision'` uses only the text recognizer of macOS. It needs no models. Without it, `'auto'` uses it first.
 
 ```sql
 SELECT page, text FROM read_pdf('scan.pdf', ocr := true, ocr_backend := 'vision');

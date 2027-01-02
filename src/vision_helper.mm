@@ -40,6 +40,18 @@ ObjC.import('Vision');
 
 const IDLE_SECONDS = 300; // it holds a few hundred megabytes; the next request starts another
 
+function places(image) {
+	const request = $.VNDetectTextRectanglesRequest.alloc.init;
+	const handler = $.VNImageRequestHandler.alloc.initWithDataOptions(image, $({}));
+	if (!handler.performRequestsError($([request]), null)) return {error: 'no reason given'};
+	const lines = [];
+	for (let i = 0; i < request.results.count; i++) {
+		const box = request.results.objectAtIndex(i).boundingBox;
+		lines.push([box.origin.x, box.origin.y, box.size.width, box.size.height]);
+	}
+	return {lines: lines};
+}
+
 function recognize(query, image) {
 	const request = $.VNRecognizeTextRequest.alloc.init;
 	request.recognitionLevel = 0;
@@ -89,7 +101,8 @@ function run() {
 		if (!query) return;
 		let reply;
 		try {
-			reply = recognize(JSON.parse(string(query)), read());
+			const asked = JSON.parse(string(query));
+			reply = asked.places ? places(read()) : recognize(asked, read());
 		} catch (error) {
 			reply = {error: String(error)};
 		}
