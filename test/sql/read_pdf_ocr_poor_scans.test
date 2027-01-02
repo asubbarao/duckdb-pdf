@@ -27,9 +27,9 @@ scan_small_blurred	[]
 scan_steep_tilt	[]
 
 # A word box marks the word on the page as it was scanned, whatever was done to read it:
-# small print is enlarged, and must not move.
+# small print is enlarged, and must not move. The ink of this one reaches from 56.2 to 59.4 points below the top.
 query I
-SELECT x0 BETWEEN 38 AND 42 AND y0 BETWEEN 54 AND 58 AND x1 < 60 AND y1 BETWEEN 59 AND 63
+SELECT x0 BETWEEN 38 AND 42 AND x1 < 60 AND y0 < 56.2 AND y1 > 59.4 AND abs((y0 + y1) / 2 - 57.8) < 1.5 AND y1 - y0 < 10
 FROM read_pdf_words('test/data/scan_small_blurred.pdf') WHERE word = 'Notice';
 ----
 true
