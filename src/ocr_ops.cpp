@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <map>
 #include <tuple>
@@ -3231,7 +3232,7 @@ static void PlaceWord(std::vector<Word> &words, Word word, int &last_line) {
 static void Vote(std::vector<WordsResult> &readings, const std::vector<Region> &regions) {
 	static constexpr double FREE = 0.5, SAME = 0.5, KNOWN = 1, FIRST = 0.5, TESSERACT = 0.7;
 	// How sure a word must be that one reading has alone, and how much of that the rest of its line can make up for.
-	static constexpr double SURE_FIRST = 40, SURE = 65, UNKNOWN = 20, SHORT = 10, IN_LINE = 50;
+	static constexpr double SURE_FIRST = GUESS, SURE = 65, UNKNOWN = 20, SHORT = 10, IN_LINE = 50;
 	struct Candidate {
 		const Word *word;
 		size_t reading, region;
@@ -3590,6 +3591,7 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 		letters.push_back(page.OnPage(letter));
 	}
 	std::vector<Region> regions;
+	bool is_latin = false; // half of the page is in known words
 	if (opt.again && !is_by_hand && best.missing_language.empty()) {
 		Options dictionary = first;
 		dictionary.backend = Backend::Tesseract;
@@ -3597,6 +3599,8 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 		// Vision reads languages that there is no model for here.
 		const bool check_words = is_vision && HasModel(dictionary) && EnsureTesseract(dictionary);
 		regions = FindDoubt(page, letters, best.words, check_words);
+		const auto sense = check_words ? SenseOf(best) : Sense();
+		is_latin = sense.latin > 0.5 * sense.all;
 	}
 	if (!regions.empty()) {
 		Options tesseract = first;
@@ -3610,7 +3614,7 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 		Options vision = first;
 		if (opt.any_language) {
 			vision.language = "auto";
-			const auto script = is_vision ? FindScript(grey) : FoundScript();
+			const auto script = is_vision && !is_latin ? FindScript(grey) : FoundScript();
 			const std::string with = script.model ? std::string(script.model) + "+" + opt.language : opt.language;
 			if (script.is_sure && ModelExistsIn(ResolveTessdataDir(with, ""), with)) {
 				tesseract.language = with;
@@ -3735,22 +3739,31 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 				tiles_left -= tiles.size();
 				return tiles;
 			};
+			const auto read_part = [&]() {
+				return ReadWithTesseract(part, tesseract, cut_dpi, nullptr);
+			};
 			if (is_vision) {
+				// Vision works outside of this thread, so Tesseract reads the part meanwhile.
+				std::future<WordsResult> meanwhile;
+				if (opt.backend != Backend::Vision && has_model) {
+					meanwhile = std::async(std::launch::async, read_part);
+				}
 				take(PREPARED, ReadWithVision(part.picture.get(), part.frame, part.points, first,
 				                              tiles_of(LARGE_TILE, 10, 0, {})));
-			} else {
-				take(PREPARED, ReadWithTesseract(part, tesseract, cut_dpi, nullptr));
-			}
-			if (opt.backend != Backend::Vision && has_model) {
-				if (!is_vision) {
-					tesseract.psm = tesseract::PSM_SPARSE_TEXT;
+				if (meanwhile.valid()) {
+					take(SPARSE, meanwhile.get());
 				}
-				take(SPARSE, ReadWithTesseract(part, tesseract, cut_dpi, nullptr));
+			} else {
+				take(PREPARED, read_part());
+			}
+			// Once more where the readings so far do not agree.
+			static constexpr double AGREE = 0.4;
+			if (!is_vision && Unread(held, FindAgreed(readings)) > AGREE) {
+				tesseract.psm = tesseract::PSM_SPARSE_TEXT;
+				take(SPARSE, read_part());
 				tesseract.psm = opt.psm;
 			}
 			if (is_vision) {
-				// Once more in small pieces where the readings so far do not agree.
-				static constexpr double AGREE = 0.2;
 				take(SMALL_PIECES, ReadWithVision(part.picture.get(), part.frame, part.points, vision,
 				                                  tiles_of(SMALL_TILE, 7, AGREE, FindAgreed(readings))));
 			}
@@ -3768,7 +3781,7 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 				LevelBlock(block);
 			}
 		}
-		if (opt.backend == Backend::Vision && has_model) {
+		if (is_vision && has_model) {
 			EnsureTesseract(tesseract); // for its dictionary
 		}
 		// A page that read well must not come out nearly empty, whatever the other readings say.
