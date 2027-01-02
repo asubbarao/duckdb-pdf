@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate tessdata_embed.cpp from third_party/tessdata/*.traineddata.gz.
+"""Generate tessdata_embed.cpp from the models in third_party/tessdata.
 
 Community-extensions ship a single .duckdb_extension with no companion data
 files. Tesseract still needs <lang>.traineddata on disk for TessBaseAPI::Init.
@@ -54,11 +54,12 @@ def main() -> int:
 
     blobs = []
     for lang, filename in BUNDLED:
-        path = data_dir / (filename + ".gz")
+        plain = data_dir / filename
+        path = plain if plain.is_file() else data_dir / (filename + ".gz")
         if not path.is_file():
             print(f"missing model file: {path}", file=sys.stderr)
             return 1
-        packed = path.read_bytes()
+        packed = gzip.compress(path.read_bytes(), mtime=0) if path == plain else path.read_bytes()
         blobs.append((lang, filename, packed, len(gzip.decompress(packed))))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)

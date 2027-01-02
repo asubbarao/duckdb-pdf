@@ -64,7 +64,7 @@ set(TESSDATA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tessdata)
 set(TESSDATA_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_tessdata.py)
 set(TESSDATA_GEN ${CMAKE_CURRENT_BINARY_DIR}/tessdata_embed.cpp)
 set(TESSDATA_FILES
-    ${TESSDATA_DIR}/eng.traineddata.gz ${TESSDATA_DIR}/rus.traineddata.gz
+    ${TESSDATA_DIR}/eng.traineddata ${TESSDATA_DIR}/rus.traineddata.gz
     ${TESSDATA_DIR}/osd.traineddata.gz)
 # cmaps_embed.cpp — generated: Adobe's Chinese, Japanese and Korean encodings,
 # which a PDF names without defining them. Read by cjk_cmaps.cpp.
