@@ -770,7 +770,7 @@ std::string RecognizeLines(CGImageRef image, const Options &opt, bool want_token
 			DropSlantedDoubles(lines);
 			MendEndings(image, opt, lines);
 			// Small text that the caller wants to skip is not missing.
-			if (settings.minimum_text_height == 0 && opt.find_missed) {
+			if (settings.minimum_text_height == 0) {
 				AddMissedLines(image, opt, lines);
 			}
 		}

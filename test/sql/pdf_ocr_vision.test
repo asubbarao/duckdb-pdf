@@ -297,3 +297,10 @@ page	24	1
 
 statement ok
 RESET threads
+
+# So it is when parts of the page are read again.
+query I
+SELECT contains(text, 'valves stay open by one quarter')
+FROM read_pdf('test/data/scan_in_parts.pdf', ocr := true, ocr_backend := 'vision', ocr_language := 'eng+fra') WHERE page = 1;
+----
+true

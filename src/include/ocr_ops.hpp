@@ -106,7 +106,6 @@ struct Options {
 	bool best_effort = false; // missing model / plugin -> empty result, don't throw
 	bool again = true;        // Auto: read a page again that is not read well
 	bool one_pass = false;    // Vision: no mending, for a part that is read several times anyway
-	bool find_missed = true;  // Vision: look for lines it did not read, where nobody does that later
 	bool any_language = true; // `language` is only the default, so another one may be tried
 	Backend backend = Backend::Tesseract;
 	// Absolute/relative path to a shared library implementing the C ABI above.
@@ -118,6 +117,9 @@ struct Options {
 	// Renders a part of the page again, as a grey picture with up to so many dots per inch. The part is in points from
 	// the top left corner. Gives the dpi it took; null when the scan has no more to show. Set by who has the page.
 	std::function<Pix *(const Box &part, int &dpi)> finer;
+	// The page as it was before `finer` gave a larger picture of it. What finds the script was made for 300 dpi and
+	// sees none in some larger pictures.
+	Pix *given = nullptr;
 	// Tess SetVariable key/value pairs applied after Init (and after config).
 	// Same surface as the Tesseract CLI `-c name=value` / config-file params
 	// (e.g. tessedit_char_whitelist, classify_bln_numeric_mode).

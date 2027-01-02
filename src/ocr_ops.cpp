@@ -3005,11 +3005,16 @@ struct Place {
 		if (std::fabs(dx) + std::fabs(dy) > 0.71 * (width + by.width + height + by.height)) {
 			return 0; // most are far apart
 		}
-		const double c = std::cos(tilt), s = std::sin(tilt);
-		const double along = std::fabs(dx * c + dy * s), across = std::fabs(dy * c - dx * s);
-		const double w = std::min({width, by.width, 0.5 * (width + by.width) - along}),
-		             h = std::min({height, by.height, 0.5 * (height + by.height) - across});
-		return w > 0 && h > 0 ? w * h / (width * height) : 0;
+		// Scraps make lines that lean any way, so the lean of either may be the right one.
+		double most = 0;
+		for (const double lean : {tilt, by.tilt}) {
+			const double c = std::cos(lean), s = std::sin(lean);
+			const double along = std::fabs(dx * c + dy * s), across = std::fabs(dy * c - dx * s);
+			const double w = std::min({width, by.width, 0.5 * (width + by.width) - along}),
+			             h = std::min({height, by.height, 0.5 * (height + by.height) - across});
+			most = w > 0 && h > 0 ? std::max(most, w * h / (width * height)) : most;
+		}
+		return most;
 	}
 };
 
@@ -3113,15 +3118,17 @@ static std::vector<Region> FindDoubt(const ReadyPage &page, const std::vector<Bo
 			likely.push_back(word);
 		}
 	}
-	// Vision is as sure of "Effeot" as of "Effect". Words that no dictionary has tell of poor print. -1 is no such
-	// word.
+	// Vision is as sure of "Effeot" as of "Effect". Words that no dictionary has tell of poor print. Names and
+	// codes stand in none either, so only words in small letters count. -1 is no such word.
 	static constexpr double STRANGE = 0.25, MANY = 30;
 	std::vector<int> is_strange;
 	for (const auto &word : words) {
 		const std::string plain = Plain(word.text);
-		const bool is_word = plain.size() >= 4 && std::all_of(plain.begin(), plain.end(), [](unsigned char c) {
-			                     return c == ' ' || (c >= 'a' && c <= 'z');
-		                     });
+		const bool is_word =
+		    plain.size() >= 4 &&
+		    std::all_of(plain.begin(), plain.end(),
+		                [](unsigned char c) { return c == ' ' || (c >= 'a' && c <= 'z'); }) &&
+		    std::none_of(word.text.begin(), word.text.end(), [](unsigned char c) { return c >= 'A' && c <= 'Z'; });
 		is_strange.push_back(!check_words || !is_word ? -1 : !IsKnown(plain));
 	}
 	struct Part {
@@ -3510,6 +3517,10 @@ static int MeanConfidence(const std::vector<Word> &words) {
 	return letters > 0 ? static_cast<int>(std::lround(sum / letters)) : 0;
 }
 
+static bool HasModel(const Options &opt) {
+	return ModelExistsIn(ResolveTessdataDir(opt.language, opt.tessdata_dir), opt.language);
+}
+
 // Reads a page. One engine reads all of it. What that leaves in doubt is cut out, prepared by itself, and read again by
 // every engine at hand, and the readings are put together.
 static WordsResult ReadPage(Pix *grey, const Options &opt) {
@@ -3529,6 +3540,7 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 			Options at = opt;
 			at.dpi = finer;
 			at.finer = nullptr;
+			at.given = grey;
 			auto read = ReadPage(larger.get(), at);
 			read.dpi = finer;
 			return read;
@@ -3536,7 +3548,6 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 	}
 	WordsResult best;
 	if (is_vision) {
-		first.find_missed = !opt.again;
 		best = ReadWithVision(grey, ReadFrame(pixGetWidth(grey), pixGetHeight(grey), Standing()), page.points, first,
 		                      CutInTiles(grey, 0, 0));
 		// Vision also reads lines that run down the page, where nothing else has shown which way up it is.
@@ -3555,7 +3566,7 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 			AddRules(page.picture.get(), page.frame, dpi, {}, best);
 		}
 	} else {
-		best = ReadInItsScript([&]() { return PixHolder(pixClone(grey)); }, first,
+		best = ReadInItsScript([&]() { return PixHolder(pixClone(opt.given ? opt.given : grey)); }, first,
 		                       [&](const Options &in, int upright) {
 			                       if (upright != 0 || in.language != first.language) {
 				                       page = Prepare(grey, in, dpi, upright, false);
@@ -3583,7 +3594,8 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 		Options dictionary = first;
 		dictionary.backend = Backend::Tesseract;
 		dictionary.best_effort = true;
-		const bool check_words = is_vision && EnsureTesseract(dictionary);
+		// Vision reads languages that there is no model for here.
+		const bool check_words = is_vision && HasModel(dictionary) && EnsureTesseract(dictionary);
 		regions = FindDoubt(page, letters, best.words, check_words);
 	}
 	if (!regions.empty()) {
@@ -3607,6 +3619,7 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 		if (!best.language.empty()) {
 			tesseract.language = best.language;
 		}
+		const bool has_model = !is_vision || HasModel(tesseract);
 		enum { PREPARED = 1, SMALL_PIECES, SPARSE, KINDS };
 		std::vector<WordsResult> readings(KINDS);
 		readings[0] = std::move(best);
@@ -3728,7 +3741,7 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 			} else {
 				take(PREPARED, ReadWithTesseract(part, tesseract, cut_dpi, nullptr));
 			}
-			if (opt.backend != Backend::Vision) {
+			if (opt.backend != Backend::Vision && has_model) {
 				if (!is_vision) {
 					tesseract.psm = tesseract::PSM_SPARSE_TEXT;
 				}
@@ -3755,7 +3768,7 @@ static WordsResult ReadPage(Pix *grey, const Options &opt) {
 				LevelBlock(block);
 			}
 		}
-		if (opt.backend == Backend::Vision) {
+		if (opt.backend == Backend::Vision && has_model) {
 			EnsureTesseract(tesseract); // for its dictionary
 		}
 		// A page that read well must not come out nearly empty, whatever the other readings say.
@@ -3890,6 +3903,7 @@ WordsResult RecognizeWords(const unsigned char *data, int width, int height, int
 			Options at = opt;
 			at.dpi = finer;
 			at.finer = nullptr;
+			at.given = paper.get();
 			const int larger_width = pixGetWidth(larger.get());
 			auto read = RecognizeWords(RgbBytes(larger.get()).data(), larger_width, pixGetHeight(larger.get()),
 			                           larger_width * 3, ImageFormat::RGB24, at);
