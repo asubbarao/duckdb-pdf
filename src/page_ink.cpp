@@ -76,11 +76,22 @@ static bool HoldsLightLetters(Pix *grey, Pix *piece, int left, int top, double s
 	return letters >= FEW;
 }
 
+// Whether something light lies on a dark page that can be a sheet or a label. Light letters on black are smaller.
+static bool HoldsPaper(Pix *grey, int dark, int dpi) {
+	const PixHolder light(pixThresholdToBinary(grey, dark));
+	if (light) {
+		pixInvert(light.get(), light.get());
+	}
+	const auto pieces = PieceBoxes(light.get());
+	return std::any_of(pieces.begin(), pieces.end(),
+	                   [&](const PixelRect &piece) { return 2 * piece.Width() > dpi && 15 * piece.Height() > dpi; });
+}
+
 void ClearBed(Pix *grey, int dpi) {
-	static constexpr int LOOK_AT = 800;     // pixels of the longer side; letters are thin then
-	static constexpr int DARK = 110;        // the bed, with its light specks
-	static constexpr double LEAST = 0.01;   // of the page
-	static constexpr double NO_PAPER = 0.7; // light writing on a dark page
+	static constexpr int LOOK_AT = 800;   // pixels of the longer side; letters are thin then
+	static constexpr int DARK = 110;      // the bed, with its light specks
+	static constexpr double LEAST = 0.01; // of the page
+	static constexpr double MOSTLY = 0.7; // a dark page, or a small sheet on the bed
 	const int width = pixGetWidth(grey), height = pixGetHeight(grey);
 	const float scale = static_cast<float>(LOOK_AT) / static_cast<float>(std::max(width, height));
 	if (scale >= 0.5f) {
@@ -104,7 +115,7 @@ void ClearBed(Pix *grey, int dpi) {
 	const PixHolder bed(pixOpenBrick(nullptr, light.get(), STROKE, STROKE));
 	l_int32 pixels = 0;
 	pixCountPixels(bed.get(), &pixels, nullptr);
-	if (pixels < LEAST * columns * rows || pixels > NO_PAPER * columns * rows) {
+	if (pixels < LEAST * columns * rows || (pixels > MOSTLY * columns * rows && !HoldsPaper(grey, DARK, dpi))) {
 		return;
 	}
 	const Pieces pieces(bed.get(), 4);
@@ -152,25 +163,22 @@ PixHolder GreyPicture(const unsigned char *data, int width, int height, int byte
 	return grey;
 }
 
-std::vector<Box> LetterMarks(Pix *grey, int dpi, bool is_fine) {
-	const int look_at = is_fine ? 300 : 150; // dpi
-	const double shortest = is_fine ? 1.6 : 3.5, thinnest = is_fine ? 0.4 : 1.5;
-	const float scale = std::min(1.0f, static_cast<float>(look_at) / static_cast<float>(dpi));
-	const PixHolder page(scale < 1.0f ? pixScaleAreaMap(grey, scale, scale) : pixClone(grey));
-	PixHolder ink;
-	if (page) {
-		// The thin strokes of small print are grey.
-		ink = is_fine ? PixHolder(pixThresholdToBinary(page.get(), 150)) : Ink(page.get());
-	}
-	const double points = 72.0 / (dpi * scale), page_height = pixGetHeight(grey) * scale;
+// The marks on a page that can be letters of 2 to 40 points, or words written in one stroke, in pixels. No rules, no
+// pictures. Dust can be among them.
+static std::vector<Box> LetterMarks(Pix *grey, double dpi) {
+	static constexpr double LOOK_AT = 300; // dpi
+	const double scale = std::min(1.0, LOOK_AT / dpi);
+	const auto factor = static_cast<l_float32>(scale);
+	const PixHolder page(scale < 1 ? pixScaleAreaMap(grey, factor, factor) : pixClone(grey));
+	// The thin strokes of small print are grey.
+	const PixHolder ink(page ? pixThresholdToBinary(page.get(), 150) : nullptr);
+	const double point = dpi * scale / 72;
 	std::vector<Box> marks;
 	for (const auto &box : PieceBoxes(ink.get())) {
-		const double wide = box.Width() * points, high = box.Height() * points, longer = std::max(wide, high),
-		             shorter = std::min(wide, high);
-		// Letters of 5 to 40 points, and words written in one stroke. No dust, no rules, no pictures.
-		if (longer >= shortest && shorter >= thinnest && shorter <= 30 && longer <= 110 && longer <= 12 * shorter) {
-			marks.push_back({box.left * points, (page_height - box.bottom) * points, box.right * points,
-			                 (page_height - box.top) * points});
+		const int longer = std::max(box.Width(), box.Height()), shorter = std::min(box.Width(), box.Height());
+		if (longer >= 1.6 * point && shorter >= 0.4 * point && shorter <= 30 * point && longer <= 110 * point &&
+		    longer <= 12 * shorter) {
+			marks.push_back({box.left / scale, box.top / scale, box.right / scale, box.bottom / scale});
 		}
 	}
 	return marks;
@@ -184,87 +192,51 @@ bool IsRead(const Box &mark, const std::vector<Word> &words) {
 	});
 }
 
-double UnreadShare(const std::vector<Box> &marks, const std::vector<Word> &words) {
-	static constexpr size_t FEW_MARKS = 15; // a page number, dust
-	if (marks.size() < FEW_MARKS) {
-		return 0;
-	}
-	const auto unread =
-	    std::count_if(marks.begin(), marks.end(), [&](const Box &mark) { return !IsRead(mark, words); });
-	return static_cast<double>(unread) / static_cast<double>(marks.size());
-}
-
-std::vector<Box> UnreadAreas(const std::vector<Box> &marks, const std::vector<Word> &words) {
-	static constexpr double NEAR_X = 20, NEAR_Y = 14; // points from one mark to the next
-	static constexpr size_t FEWEST_MARKS = 10, MOST_MARKS = 4000;
-	std::vector<Box> unread;
-	for (const auto &mark : marks) {
-		if (unread.size() < MOST_MARKS && !IsRead(mark, words)) {
-			unread.push_back(mark);
-		}
-	}
-	std::sort(unread.begin(), unread.end(), [](const Box &a, const Box &b) { return a.x0 < b.x0; });
-	std::vector<size_t> group(unread.size());
-	for (size_t i = 0; i < group.size(); i++) {
-		group[i] = i;
-	}
-	const auto root = [&](size_t i) {
-		while (group[i] != i) {
-			i = group[i] = group[group[i]];
-		}
-		return i;
-	};
-	for (size_t i = 0; i < unread.size(); i++) {
-		for (size_t j = i + 1; j < unread.size() && unread[j].x0 < unread[i].x1 + NEAR_X; j++) {
-			if (unread[j].y0 < unread[i].y1 + NEAR_Y && unread[i].y0 < unread[j].y1 + NEAR_Y) {
-				group[root(j)] = root(i);
+Writing FindWriting(Pix *grey, int dpi) {
+	static constexpr double ALIKE = 1.8, CLOSE = 0.7;
+	Writing writing;
+	auto marks = LetterMarks(grey, dpi > 0 ? dpi : 300);
+	std::sort(marks.begin(), marks.end(), [](const Box &a, const Box &b) { return a.x0 < b.x0; });
+	std::vector<double> heights, widths;
+	for (size_t i = 0; i < marks.size(); i++) {
+		const Box &mark = marks[i];
+		const double w = mark.x1 - mark.x0, h = mark.y1 - mark.y0, size = std::max(w, h);
+		double beside = 1e9, above = 1e9;
+		const auto look = [&](const Box &other) {
+			const double other_size = std::max(other.x1 - other.x0, other.y1 - other.y0);
+			if (other_size > ALIKE * size || ALIKE * other_size < size) {
+				return;
 			}
+			const double gap_x = std::max(other.x0 - mark.x1, mark.x0 - other.x1),
+			             gap_y = std::max(other.y0 - mark.y1, mark.y0 - other.y1);
+			if (gap_y < -0.4 * h && gap_x >= -1) {
+				beside = std::min(beside, gap_x);
+			}
+			if (gap_x < -0.4 * w && gap_y >= -1) {
+				above = std::min(above, gap_y);
+			}
+		};
+		for (size_t j = i; j-- > 0 && marks[j].x0 > mark.x0 - 3 * size;) {
+			look(marks[j]);
+		}
+		for (size_t j = i + 1; j < marks.size() && marks[j].x0 < mark.x1 + size; j++) {
+			look(marks[j]);
+		}
+		if (std::min(beside, above) < CLOSE * size && beside != above) {
+			(beside < above ? writing.along : writing.down)++;
+			writing.letters.push_back(mark);
+			heights.push_back(h);
+			widths.push_back(w);
 		}
 	}
-	struct Area {
-		Box box;
-		size_t marks;
-	};
-	std::vector<Area> areas(unread.size(), Area {{1e9, 1e9, -1e9, -1e9}, 0});
-	for (size_t i = 0; i < unread.size(); i++) {
-		auto &area = areas[root(i)];
-		area.marks++;
-		area.box.Add(unread[i]);
+	// On a page that lies on its side the letters are as high as they look wide.
+	auto &sizes = writing.down > writing.along ? widths : heights;
+	const auto middle = sizes.begin() + static_cast<std::ptrdiff_t>(sizes.size() / 2);
+	if (middle != sizes.end()) {
+		std::nth_element(sizes.begin(), middle, sizes.end());
+		writing.height = *middle;
 	}
-	areas.erase(std::remove_if(areas.begin(), areas.end(), [](const Area &area) { return area.marks < FEWEST_MARKS; }),
-	            areas.end());
-	std::sort(areas.begin(), areas.end(), [](const Area &a, const Area &b) { return a.marks > b.marks; });
-	std::vector<Box> boxes;
-	for (const auto &area : areas) {
-		if (std::none_of(boxes.begin(), boxes.end(), [&](const Box &other) { return other.HoldsMiddleOf(area.box); })) {
-			boxes.push_back(area.box);
-		}
-	}
-	return boxes;
-}
-
-bool LinesRunDown(Pix *grey) {
-	// Across its lines the ink of a text comes and goes. Along them it does not.
-	static constexpr double CLEARLY = 1.5;
-	const PixHolder ink(pixThresholdToBinary(grey, 150));
-	if (!ink) {
-		return false;
-	}
-	const auto changes = [](Numa *sums) {
-		double total = 0, all = 0;
-		for (int i = 1; sums && i < numaGetCount(sums); i++) {
-			l_float32 before = 0, here = 0;
-			numaGetFValue(sums, i - 1, &before);
-			numaGetFValue(sums, i, &here);
-			total += std::fabs(here - before);
-			all += here;
-		}
-		numaDestroy(&sums);
-		return all > 0 ? total / all : 0.0;
-	};
-	const double down = changes(pixCountPixelsByRow(ink.get(), nullptr)),
-	             across = changes(pixCountPixelsByColumn(ink.get()));
-	return across > CLEARLY * down;
+	return writing;
 }
 
 } // namespace pdf_ocr

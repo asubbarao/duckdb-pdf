@@ -1,6 +1,7 @@
 // OCR of one page, and when a page needs it.
 #include "pdf_page_ocr.hpp"
 #include "logical_order.hpp"
+#include "page_ink.hpp"
 #include "pdf_layout.hpp"
 #include "pdf_options.hpp"
 #include "pdf_table_grid.hpp"
@@ -32,13 +33,13 @@ pdf_ocr::Options MakeOcrOptions(const PdfOptions &po, bool best_effort) {
 	return o;
 }
 
-poppler::image RenderPageForOcr(poppler::page *page, int dpi) {
+poppler::image RenderPageForOcr(poppler::page *page, int dpi, int x, int y, int width, int height) {
 	PopplerDocGuard poppler_guard;
 	PreparePopplerForRendering();
 	poppler::page_renderer renderer;
 	renderer.set_render_hint(poppler::page_renderer::antialiasing, true);
 	renderer.set_render_hint(poppler::page_renderer::text_antialiasing, true);
-	return renderer.render_page(page, dpi, dpi);
+	return renderer.render_page(page, dpi, dpi, x, y, width, height);
 }
 
 int32_t OcrDpi(const PdfPage &page, const PdfOptions &po) {
@@ -465,6 +466,7 @@ static pdf_ocr::TextResult OcrPageLaidOut(const PdfPage &page, const PdfOptions 
 	out.backend_used = read.backend_used;
 	out.unread = read.unread;
 	out.missing_language = read.missing_language;
+	out.unsure = read.unsure;
 	std::vector<LayoutWord> words;
 	words.reserve(read.words.size());
 	for (auto &word : read.words) {
@@ -606,28 +608,48 @@ static void MarkRightToLeft(std::vector<pdf_ocr::Word> &words) {
 
 pdf_ocr::WordsResult OcrPageWords(const PdfPage &page, const PdfOptions &po, bool best_effort, int32_t *dpi_used) {
 	auto opt = MakeOcrOptions(po, best_effort);
-	auto [best, dpi] = OcrAtBestDpi<pdf_ocr::WordsResult>(page, po, [&](int32_t candidate_dpi) {
-		opt.dpi = candidate_dpi;
-		const auto image = RenderPageForOcr(page.get(), candidate_dpi);
-		auto read = OcrBitmap(image, opt, pdf_ocr::RecognizeWords);
-		// From the raster, whose y goes up, to the page, whose y goes down.
-		const double height = image.height() * 72.0 / candidate_dpi;
-		const auto flip = [&](double &y0, double &y1) {
-			const double top = height - y1;
-			y1 = height - y0;
-			y0 = top;
-		};
-		for (auto &word : read.words) {
-			flip(word.y0, word.y1);
-			flip(word.upright.y0, word.upright.y1);
-		}
-		for (auto &rule : read.rules) {
-			flip(rule.y0, rule.y1);
-		}
-		return read;
-	});
+	auto [best, dpi] = OcrAtBestDpi<pdf_ocr::WordsResult>(
+	    page, po,
+	    [&](int32_t candidate_dpi) {
+		    opt.dpi = candidate_dpi;
+		    // Small print that was scanned at a higher resolution than the page is read at.
+		    opt.finer = [&page, candidate_dpi](const pdf_ocr::Box &part, int &part_dpi) -> Pix * {
+			    part_dpi = MinValue<int>(part_dpi, static_cast<int>(page.ScanDotsPerInch()));
+			    if (part_dpi < candidate_dpi * 5 / 4) {
+				    return nullptr;
+			    }
+			    const double scale = part_dpi / 72.0;
+			    const auto image = RenderPageForOcr(
+			        page.get(), part_dpi, static_cast<int>(part.x0 * scale), static_cast<int>(part.y0 * scale),
+			        static_cast<int>((part.x1 - part.x0) * scale), static_cast<int>((part.y1 - part.y0) * scale));
+			    return image.is_valid()
+			               ? pdf_ocr::GreyPicture(reinterpret_cast<const unsigned char *>(image.const_data()),
+			                                      image.width(), image.height(), image.bytes_per_row(),
+			                                      pdf_ocr::ImageFormat::ARGB32)
+			                     .release()
+			               : nullptr;
+		    };
+		    const auto image = RenderPageForOcr(page.get(), candidate_dpi);
+		    auto read = OcrBitmap(image, opt, pdf_ocr::RecognizeWords);
+		    // From the raster, whose y goes up, to the page, whose y goes down.
+		    const double height = image.height() * 72.0 / candidate_dpi;
+		    const auto flip = [&](double &y0, double &y1) {
+			    const double top = height - y1;
+			    y1 = height - y0;
+			    y0 = top;
+		    };
+		    for (auto &word : read.words) {
+			    flip(word.y0, word.y1);
+			    flip(word.upright.y0, word.upright.y1);
+		    }
+		    for (auto &rule : read.rules) {
+			    flip(rule.y0, rule.y1);
+		    }
+		    return read;
+	    },
+	    /*may_retry=*/false);
 	if (dpi_used) {
-		*dpi_used = dpi;
+		*dpi_used = best.dpi > 0 ? best.dpi : dpi;
 	}
 	MarkRightToLeft(best.words);
 	return std::move(best);

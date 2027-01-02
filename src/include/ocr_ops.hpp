@@ -62,6 +62,8 @@
 #include <utility>
 #include <vector>
 
+struct Pix; // Leptonica
+
 namespace pdf_ocr {
 
 // Pixel layout of the buffer handed to Recognize*.
@@ -80,6 +82,19 @@ enum class Backend : int { Tesseract = 0, External = 1, Vision = 2, Auto = 3 };
 Backend BackendFromString(const std::string &name, const char *function);
 const char *BackendName(Backend b);
 
+struct Box {
+	double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+
+	// Makes it large enough for another box too.
+	void Add(const Box &other) {
+		*this = {std::min(x0, other.x0), std::min(y0, other.y0), std::max(x1, other.x1), std::max(y1, other.y1)};
+	}
+	bool HoldsMiddleOf(const Box &other) const {
+		const double x = 0.5 * (other.x0 + other.x1), y = 0.5 * (other.y0 + other.y1);
+		return x > x0 && x < x1 && y > y0 && y < y1;
+	}
+};
+
 struct Options {
 	std::string language = "eng";
 	int dpi = 300;            // used for leptonica resolution + word PDF-point conversion
@@ -90,6 +105,7 @@ struct Options {
 	bool preprocess = true;   // leptonica grayscale/deskew/binarize/despeckle
 	bool best_effort = false; // missing model / plugin -> empty result, don't throw
 	bool again = true;        // Auto: read a page again that is not read well
+	bool one_pass = false;    // Vision: no mending, for a part that is read several times anyway
 	bool any_language = true; // `language` is only the default, so another one may be tried
 	Backend backend = Backend::Tesseract;
 	// Absolute/relative path to a shared library implementing the C ABI above.
@@ -98,6 +114,12 @@ struct Options {
 	// Reads a page, given as a PNG, through a model behind an HTTP endpoint (ocr_endpoint.cpp).
 	// Consulted when backend == External and there is no plugin.
 	std::function<std::string(const std::string &png)> read_png;
+	// Renders a part of the page again, as a grey picture with up to so many dots per inch. The part is in points from
+	// the top left corner. Gives the dpi it took; null when the scan has no more to show. Set by who has the page.
+	std::function<Pix *(const Box &part, int &dpi)> finer;
+	// The page as it was before `finer` gave a larger picture of it. What finds the script was made for 300 dpi and
+	// sees none in some larger pictures.
+	Pix *given = nullptr;
 	// Tess SetVariable key/value pairs applied after Init (and after config).
 	// Same surface as the Tesseract CLI `-c name=value` / config-file params
 	// (e.g. tessedit_char_whitelist, classify_bln_numeric_mode).
@@ -128,8 +150,11 @@ struct TextResult {
 	int confidence = 0; // MeanTextConf 0..100
 	// Which backend actually produced the text (or was attempted).
 	Backend backend_used = Backend::Tesseract;
-	// The share of the letter-sized marks on the page that are in no word, 0 to 1.
+	// The share of the letters on the page that are in no word, 0 to 1.
 	double unread = 0;
+	// The share of the text that the engine was not sure of, or that only one of several readings has, 0 to 1.
+	double unsure = 0;
+	std::string language; // it was read in, when that is another one than was asked for
 	// The Tesseract model that the page needs and that is not there, such as jpn.
 	std::string missing_language;
 	// Echo of the format that filled `text` (text|hocr|tsv).
@@ -138,19 +163,6 @@ struct TextResult {
 
 // Word boxes in PDF user-space points (origin bottom-left), converted from
 // tesseract pixel coordinates using dpi and image height.
-struct Box {
-	double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-
-	// Makes it large enough for another box too.
-	void Add(const Box &other) {
-		*this = {std::min(x0, other.x0), std::min(y0, other.y0), std::max(x1, other.x1), std::max(y1, other.y1)};
-	}
-	bool HoldsMiddleOf(const Box &other) const {
-		const double x = 0.5 * (other.x0 + other.x1), y = 0.5 * (other.y0 + other.y1);
-		return x > x0 && x < x1 && y > y0 && y < y1;
-	}
-};
-
 struct Word {
 	std::string text;
 	double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -170,12 +182,14 @@ struct WordsResult {
 	std::vector<Word> words;
 	int confidence = 0; // MeanTextConf 0..100 of the whole page
 	Backend backend_used = Backend::Tesseract;
-	double unread = 0;            // as in TextResult
-	std::string missing_language; // as in TextResult
+	// As in TextResult.
+	double unread = 0, unsure = 0;
+	std::string language, missing_language;
 	// Clockwise degrees (0, 90, 180, 270) that set a sideways or upside-down scan
 	// upright, as the engine read it. Word boxes are mapped back to the image as
 	// given, so they stay in the page's frame; their `upright` boxes do not.
 	int rotation = 0;
+	int dpi = 0; // that the page was read at, when that is more than was asked for
 	// The lines drawn on the page, such as those of a table or a form, in the frame of the
 	// `upright` boxes, with no width or no height. External plugins do not give any.
 	std::vector<Box> rules;

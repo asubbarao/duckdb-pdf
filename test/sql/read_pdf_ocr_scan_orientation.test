@@ -35,8 +35,9 @@ FROM read_pdf('test/data/scan_under_page_stamp.pdf');
 ----
 true	true	true
 
+# Apple Vision reads the first letter here as a small one.
 query I
-SELECT bool_and(source = 'ocr') AND contains(string_agg(word, ' ' ORDER BY line, x0), 'WC-1001 03/14/2025 Closed')
+SELECT bool_and(source = 'ocr') AND contains(upper(string_agg(word, ' ' ORDER BY line, x0)), 'WC-1001 03/14/2025 CLOSED')
 FROM read_pdf_words('test/data/scan_under_page_stamp.pdf');
 ----
 true

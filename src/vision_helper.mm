@@ -7,6 +7,7 @@
 //===--------------------------------------------------------------------===//
 #include "vision_helper.h"
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -348,6 +349,10 @@ private:
 } // namespace
 
 bool VisionModelsMissing() {
+	static std::atomic<bool> are_there {false}; // listing the folder takes longer than some requests
+	if (are_there) {
+		return false;
+	}
 	NSString *program = NSBundle.mainBundle.bundleIdentifier;
 	if (!program) {
 		program = NSProcessInfo.processInfo.processName;
@@ -359,6 +364,7 @@ bool VisionModelsMissing() {
 	NSDirectoryEnumerator<NSString *> *entries = [NSFileManager.defaultManager enumeratorAtPath:models];
 	while ([entries nextObject]) {
 		if ([entries.fileAttributes.fileType isEqualToString:NSFileTypeRegular]) {
+			are_there = true;
 			return false;
 		}
 	}

@@ -179,7 +179,7 @@ or option gives NULL, except that `ocr_image` takes its default for a NULL optio
 
 | `grain` | One row per | Columns |
 |---|---|---|
-| `page` | page | `filename` VARCHAR, `page` INTEGER, `page_count` INTEGER, `text` VARCHAR, `width` DOUBLE, `height` DOUBLE, `has_text_layer` BOOLEAN, `used_ocr` BOOLEAN, `ocr_confidence` DOUBLE, `label` VARCHAR, `ocr_dpi_used` INTEGER, `layer_agreement` DOUBLE, `ocr_engine` VARCHAR, `ocr_unread` DOUBLE, `ocr_missing_language` VARCHAR |
+| `page` | page | `filename` VARCHAR, `page` INTEGER, `page_count` INTEGER, `text` VARCHAR, `width` DOUBLE, `height` DOUBLE, `has_text_layer` BOOLEAN, `used_ocr` BOOLEAN, `ocr_confidence` DOUBLE, `label` VARCHAR, `ocr_dpi_used` INTEGER, `layer_agreement` DOUBLE, `ocr_engine` VARCHAR, `ocr_unread` DOUBLE, `ocr_missing_language` VARCHAR, `ocr_unsure` DOUBLE |
 | `line` | line | `filename` VARCHAR, `page` INTEGER, `line` INTEGER, `text` VARCHAR, `label` VARCHAR |
 | `element` | heading, paragraph or list item | `file` VARCHAR, `page_number` INTEGER, `element_idx` INTEGER, `element_type` VARCHAR, `text` VARCHAR, `font_size` DOUBLE, `bbox_x0` DOUBLE, `bbox_y0` DOUBLE, `bbox_x1` DOUBLE, `bbox_y1` DOUBLE, `font_name` VARCHAR |
 | `chunk` | piece of text | `file` VARCHAR, `chunk_idx` INTEGER, `text` VARCHAR, `page_start` INTEGER, `page_end` INTEGER, `n_chars` INTEGER, `heading` VARCHAR |
@@ -580,17 +580,25 @@ both. A model that you name and that is not installed is an error that says whic
 
 **`ocr := true` needs no other option.** On a Mac Apple Vision reads the page, elsewhere Tesseract does. A language that Vision
 does not know, and settings of Tesseract such as `ocr_psm`, go to Tesseract. The dark bed of a scanner around the paper
-is cleared first. Then the ink on the page is compared with the words. When more than a tenth of the letter-sized marks is in no word:
+is cleared first. Where letters are in no word, or words are not sure, that part of the page is read again:
 
-- the other engine reads the page, and its reading is taken when it is sure and has clearly more;
-- the parts that are still unread are cut out, enlarged, turned when their lines run sideways, and read again. This adds
-  words. It replaces only scraps that Tesseract was not sure of.
+- it is cut out, straightened by itself, turned when its lines run sideways, and brought to the size of print that
+  the engines read best. Very small print is taken from the scan at its full resolution.
+- Every engine reads it, in several ways. Word by word, what most readings have is taken. What one reading has alone
+  has to be sure, or to stand in a line that is.
 
-`ocr_engine` says which engine read the page. `ocr_unread` is the share of marks, 0 to 1, that is in no word at the end.
-Handwriting, maps and drawings have a high one. So this finds every page that needs another look:
+A page that reads well is read once. `ocr_engine` says which engine read the page first. Two columns say what is left:
+
+- `ocr_unsure` is the share of the text on the page, 0 to 1, that may be wrong. In `read_pdf_words` these are the words with
+  a `confidence` of 50 or less.
+- `ocr_unread` is the share of the letters, 0 to 1, that are in no word.
+
+Notes by hand, maps and drawings have much of both. So this finds every page that needs another look, such as by
+[a vision model](#a-vision-model-on-your-own-machine):
 
 ```sql
-SELECT filename, page, ocr_unread FROM read_pdf('scans/*.pdf', ocr := true) WHERE ocr_unread > 0.3;
+SELECT filename, page, ocr_unsure, ocr_unread FROM read_pdf('scans/*.pdf', ocr := true)
+WHERE greatest(ocr_unsure, ocr_unread) > 0.3;
 ```
 
 **`ocr_image`** takes a picture as a BLOB, such as PNG, JPEG or TIFF. In `SELECT` it returns the text. In `FROM` it takes

@@ -1,0 +1,35 @@
+# name: test/sql/read_pdf_scan_threads.test
+# description: scans are read the same by one thread and by several
+# group: [sql]
+
+require pdf
+
+statement ok
+CREATE MACRO words_read() AS TABLE
+SELECT filename, page, string_agg(word, ' ' ORDER BY word, x0, y0) AS words
+FROM read_pdf_words(['test/data/scanner_bed.pdf', 'test/data/scan_invoice.pdf', 'test/data/scan_in_parts.pdf', 'test/data/scan_last_words.pdf'],
+                    ocr := true, ocr_backend := 'tesseract')
+GROUP BY ALL;
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE by_one AS FROM words_read();
+
+foreach threads 2 4
+
+statement ok
+SET threads = {threads};
+
+query I
+SELECT count(*) FROM (FROM by_one EXCEPT ALL FROM words_read());
+----
+0
+
+endloop
+
+query I
+SELECT count(DISTINCT filename) FROM by_one;
+----
+4
