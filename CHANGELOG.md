@@ -2,7 +2,9 @@
 
 What changed for people who use the extension, newest first.
 
-## Not released yet
+## 0.12.0
+
+### Reading scans
 
 - **Scans in other scripts are read without `ocr_language`.** Russian is built in; for others the installed Tesseract model is
   used. `read_pdf` has a new last column `ocr_missing_language`, which names the model that a page needs and that is not
@@ -12,8 +14,6 @@ What changed for people who use the extension, newest first.
   one of them has are no longer printed as text. Pages that read well take no longer than before.
 - **`read_pdf` has a new last column `ocr_unsure`**: the share of the text on the page that may be wrong. In `read_pdf_words` these
   are the words with a `confidence` of 50 or less.
-
-## 0.12.0
 
 ### Defaults that changed
 

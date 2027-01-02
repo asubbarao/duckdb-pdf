@@ -65,18 +65,20 @@ docs:
     [cookbook](https://github.com/asubbarao/duckdb-pdf/blob/RELEASE_COMMIT_SHA/COOKBOOK.md).
 
     **New in 0.12.0** — `read_pdf(file, ocr := true)` needs no other option: the best
-    engine reads (Apple Vision on a Mac, Tesseract elsewhere), what no word covers is
-    read again, and `ocr_unread` says what is left. A photo of a page is flattened before it is read, and a
-    table drawn on a scan comes row by row. Apple Vision gives more:
-    `image_document` reads a page with its tables, lists, amounts and dates
-    (macOS 26), `image_barcodes` says what a code holds (GTIN, batch and expiry of a
-    medicine, IBAN and amount of a bill), and `image_objects`, `image_embedding`
-    and `image_straighten` look at pictures. `image_quality` tells on every
-    platform whether a picture can be read. `write_pdf` makes a PDF from pictures.
-    `ocr_endpoint` sends the pages you choose to a vision model on your own
-    machine. `pdf_objects` shows what each save changed in a signed file. The
-    fonts built in are free ones (`pdf_licenses()`); 82 rare signs that
-    `write_pdf` printed before are an error now, which names them.
+    engine reads (Apple Vision on a Mac, Tesseract elsewhere). Parts that are hard to
+    read, such as small print or a note askew, are read again several ways and put
+    together word by word; `ocr_unsure` says how much of the text may be wrong,
+    `ocr_unread` how much was not read. Russian needs no `ocr_language`, and a page in
+    another script names the model it lacks. A photo of a page is flattened before it is
+    read, and a table drawn on a scan comes row by row. Apple Vision gives more:
+    `image_document` reads a page with its tables, lists, amounts and dates (macOS 26),
+    `image_barcodes` says what a code holds (GTIN, batch and expiry of a medicine, IBAN
+    and amount of a bill), and `image_objects`, `image_embedding` and `image_straighten`
+    look at pictures. `image_quality` tells on every platform whether a picture can be
+    read. `write_pdf` makes a PDF from pictures. `ocr_endpoint` sends the pages you
+    choose to a vision model on your own machine. `pdf_objects` shows what each save
+    changed in a signed file. The fonts built in are free ones (`pdf_licenses()`); 82
+    rare signs that `write_pdf` printed before are an error now, which names them.
 
     **New in 0.11.0** — `pdf_fill_form` fills form fields, `pdf_check` lists what
     breaks PDF/A, `COPY … (FORMAT pdf, LAYOUT 'table')` typesets a query result,
