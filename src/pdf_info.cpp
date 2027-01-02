@@ -58,18 +58,6 @@ static const char *FormTypeName(int t) {
 	}
 }
 
-// Trim leading/trailing ASCII whitespace from an XMP-extracted value.
-static string TrimXmpValue(const string &s) {
-	size_t a = 0, b = s.size();
-	while (a < b && isspace((unsigned char)s[a])) {
-		a++;
-	}
-	while (b > a && isspace((unsigned char)s[b - 1])) {
-		b--;
-	}
-	return s.substr(a, b - a);
-}
-
 // Detection-only scan of an XMP metadata packet for a pdfaid:<key> value.
 // Handles both the attribute form (pdfaid:part="2") and the element form
 // (<pdfaid:part>2</pdfaid:part>) that both occur in the wild. Returns the
@@ -98,7 +86,7 @@ static string ExtractPdfaId(const string &xmp, const string &key) {
 				char quote = xmp[p++];
 				size_t end = xmp.find(quote, p);
 				if (end != string::npos) {
-					return TrimXmpValue(xmp.substr(p, end - p));
+					return TrimPdfPageText(xmp.substr(p, end - p));
 				}
 			}
 		} else if (p < xmp.size() && xmp[p] == '>') {
@@ -106,7 +94,7 @@ static string ExtractPdfaId(const string &xmp, const string &key) {
 			p++;
 			size_t end = xmp.find('<', p);
 			if (end != string::npos) {
-				return TrimXmpValue(xmp.substr(p, end - p));
+				return TrimPdfPageText(xmp.substr(p, end - p));
 			}
 		}
 		pos += needle.size();
@@ -129,17 +117,16 @@ struct PdfInfoState : public GlobalTableFunctionState {
 	}
 };
 
-static unique_ptr<FunctionData> PdfInfoBind(ClientContext &context, TableFunctionBindInput &input,
-                                            vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return_types = {LogicalType::VARCHAR,   LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
-	                LogicalType::VARCHAR,   LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::TIMESTAMP,
-	                LogicalType::TIMESTAMP, LogicalType::INTEGER, LogicalType::BOOLEAN, LogicalType::BOOLEAN,
-	                LogicalType::VARCHAR,   LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::BIGINT,
-	                LogicalType::INTEGER,   LogicalType::VARCHAR, LogicalType::BOOLEAN, LogicalType::BOOLEAN,
-	                LogicalType::BOOLEAN,   LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN,
-	                LogicalType::BOOLEAN,   LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN,
-	                LogicalType::VARCHAR,   LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
-	                LogicalType::VARCHAR};
+static void PdfInfoColumns(vector<LogicalType> &types, vector<Identifier> &names) {
+	types = {LogicalType::VARCHAR,   LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
+	         LogicalType::VARCHAR,   LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::TIMESTAMP,
+	         LogicalType::TIMESTAMP, LogicalType::INTEGER, LogicalType::BOOLEAN, LogicalType::BOOLEAN,
+	         LogicalType::VARCHAR,   LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::BIGINT,
+	         LogicalType::INTEGER,   LogicalType::VARCHAR, LogicalType::BOOLEAN, LogicalType::BOOLEAN,
+	         LogicalType::BOOLEAN,   LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN,
+	         LogicalType::BOOLEAN,   LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN,
+	         LogicalType::VARCHAR,   LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
+	         LogicalType::VARCHAR};
 	names = {"file",
 	         "title",
 	         "author",
@@ -173,7 +160,6 @@ static unique_ptr<FunctionData> PdfInfoBind(ClientContext &context, TableFunctio
 	         "page_layout",
 	         "permanent_id",
 	         "update_id"};
-	return PdfInspectBindCommon(context, input);
 }
 
 static unique_ptr<GlobalTableFunctionState> PdfInfoInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -294,10 +280,7 @@ static void PdfInfoScan(ClientContext &, TableFunctionInput &data_p, DataChunk &
 			OutInt64(out, 0, static_cast<int64_t>(st.bytes->size()));
 			break;
 		case 16:
-			if (has_pdfa_part)
-				OutInt32(out, 0, pdfa_part);
-			else
-				OutInt32Null(out, 0);
+			OutInt32OrNull(out, 0, pdfa_part, has_pdfa_part);
 			break;
 		case 17:
 			OutStringOrNull(out, 0, pdfa_conformance);
@@ -312,10 +295,7 @@ static void PdfInfoScan(ClientContext &, TableFunctionInput &data_p, DataChunk &
 				FlatVector::SetNull(out, 0, true);
 			break;
 		case 28:
-			if (has_features)
-				OutString(out, 0, FormTypeName(form_type));
-			else
-				OutStringNull(out, 0);
+			OutStringOrNull(out, 0, FormTypeName(form_type), has_features);
 			break;
 		case 29:
 			OutString(out, 0, PageModeName(doc->page_mode()));
@@ -339,7 +319,8 @@ static void PdfInfoScan(ClientContext &, TableFunctionInput &data_p, DataChunk &
 }
 
 void RegisterPdfInfo(PdfRegistry &registry) {
-	TableFunction pdf_info("pdf_info", {LogicalType::VARCHAR}, PdfInfoScan, PdfInfoBind, PdfInfoInit);
+	TableFunction pdf_info("pdf_info", {LogicalType::VARCHAR}, PdfInfoScan, PdfInspectBind<PdfInfoColumns>,
+	                       PdfInfoInit);
 	pdf_info.projection_pushdown = true;
 	AddNamedParameter(pdf_info, "password", LogicalType::VARCHAR);
 	AddNamedParameter(pdf_info, "ignore_errors", LogicalType::BOOLEAN);

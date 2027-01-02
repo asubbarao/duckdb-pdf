@@ -3,6 +3,7 @@
 // MUST NOT include duckdb.hpp, for the reason given in poppler_private_ops.cpp.
 
 #include "page_reader.hpp"
+#include "box_geometry.hpp"
 #include "poppler_compat.hpp"
 #include "cjk_cmaps.hpp"
 #include "embedded_font.hpp"
@@ -29,6 +30,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <string>
@@ -43,10 +45,6 @@ namespace {
 // Fonts beyond this many decompressed bytes per document are left to Poppler, which
 // decompresses them on every page they appear on.
 constexpr size_t MAX_KEPT_STREAM_BYTES = 64 * 1024 * 1024;
-
-std::optional<GooString> OptionalPassword(const std::string &password) {
-	return password.empty() ? std::optional<GooString>() : std::optional<GooString>(GooString(password));
-}
 
 Object StreamObject(std::unique_ptr<MemStream> stream) {
 	return Holding(std::unique_ptr<Stream>(std::move(stream)));
@@ -196,10 +194,7 @@ private:
 			}
 			Dot dot {points[0].x, points[0].y, points[0].x, points[0].y};
 			for (const Point &point : points) {
-				dot.x0 = std::min(dot.x0, point.x);
-				dot.y0 = std::min(dot.y0, point.y);
-				dot.x1 = std::max(dot.x1, point.x);
-				dot.y1 = std::max(dot.y1, point.y);
+				GrowBox(dot, Dot {point.x, point.y, point.x, point.y});
 			}
 			const double width = dot.x1 - dot.x0, height = dot.y1 - dot.y0;
 			if (std::min(width, height) >= min_size && std::max(width, height) <= max_size &&
@@ -489,25 +484,7 @@ std::string FontNameText(const std::string &name) {
 // Gives a word its real type size and the box that goes with it.
 void SetTypeSize(Word &word, double size, double ascent = ASIAN_ASCENT, double descent = 1.0 - ASIAN_ASCENT) {
 	word.font_size = size;
-	const double up = ascent * size, down = descent * size;
-	switch (word.rotation & 3) {
-	case 0:
-		word.y0 = word.baseline - up;
-		word.y1 = word.baseline + down;
-		break;
-	case 1:
-		word.x0 = word.baseline - down;
-		word.x1 = word.baseline + up;
-		break;
-	case 2:
-		word.y0 = word.baseline - down;
-		word.y1 = word.baseline + up;
-		break;
-	default:
-		word.x0 = word.baseline - up;
-		word.x1 = word.baseline + down;
-		break;
-	}
+	SetHeightAroundBaseline(word, word.rotation, word.baseline, ascent * size, descent * size);
 }
 
 // Letters that are set in columns from top to bottom as well as in lines.
@@ -559,9 +536,7 @@ void FindVerticalText(std::vector<Word> &words) {
 	// A date in vertical text has its digits upright and its signs of one letter each, some of
 	// them between two that are turned.
 	std::vector<size_t> drawn(words.size());
-	for (size_t i = 0; i < drawn.size(); i++) {
-		drawn[i] = i;
-	}
+	std::iota(drawn.begin(), drawn.end(), size_t(0));
 	std::sort(drawn.begin(), drawn.end(), [&](size_t a, size_t b) { return words[a].drawn_at < words[b].drawn_at; });
 	auto join = [&](size_t i, size_t neighbour) {
 		const Word &word = words[i], &other = words[neighbour];
@@ -589,10 +564,6 @@ void FindVerticalText(std::vector<Word> &words) {
 		}
 	}
 }
-
-} // namespace
-
-namespace {
 
 // The first character of a word that is no quotation mark, comma or other sign, whose font may
 // be another. In Hebrew and Arabic the comma after a word comes first here.
@@ -909,16 +880,6 @@ double PageReader::ScanDotsPerInch(int page_index) {
 	return doc.isOk() ? pdf_page::ScanDotsPerInch(doc, page_index) : 0.0;
 }
 
-// Poppler asks this while it works through a page. An exception must not pass through it.
-static bool IsInterrupted(void *) {
-	try {
-		pdf_interrupt::Check();
-		return false;
-	} catch (...) {
-		return true;
-	}
-}
-
 std::vector<Word> PageReader::Words(int page_index) {
 	std::vector<Word> words;
 	auto &doc = Open().doc;
@@ -931,7 +892,7 @@ std::vector<Word> PageReader::Words(int page_index) {
 	// extra rotation.
 	WordOutput output;
 	doc.displayPageSlice(&output, page_index + 1, 72, 72, /*rotate=*/0, /*useMediaBox=*/false, /*crop=*/false,
-	                     /*printing=*/false, -1, -1, -1, -1, IsInterrupted);
+	                     /*printing=*/false, -1, -1, -1, -1, [](void *) { return pdf_interrupt::IsCancelled(); });
 	pdf_interrupt::Check(); // the page is not complete then
 	state->rules = output.TakeRules();
 	state->dots = output.TakeDots();

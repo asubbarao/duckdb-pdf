@@ -1,5 +1,6 @@
 // Table engine: words and ruling lines into grids of cells.
 #include "pdf_table_grid.hpp"
+#include "box_geometry.hpp"
 #include "pdf_elements.hpp"
 #include "pdf_ruled_tables.hpp"
 
@@ -20,27 +21,11 @@ std::vector<LayoutWord> TableWordsFromBoxes(const std::vector<pdf_page::Word> &b
 	for (auto &box : boxes) {
 		auto word = LayoutWordFromBox(box);
 		if (box.rotation != 0 || box.y1 - box.y0 <= MAX_BOX_HEIGHT * word.font_size || word.font_size <= 0.0) {
-			word.x0 = box.x0;
-			word.y0 = box.y0;
-			word.x1 = box.x1;
-			word.y1 = box.y1;
+			SetBox(word, box);
 		}
 		words.push_back(std::move(word));
 	}
 	return words;
-}
-
-// A box as it lies when the page is turned until text with this many quarter turns is
-// upright. `size` is at least the page's width and height, so that all positions stay positive.
-static void TurnUpright(int rotation, double size, double &x0, double &y0, double &x1, double &y1) {
-	const double left = x0, top = y0, right = x1, bottom = y1;
-	if (rotation == 1) {
-		x0 = top, y0 = size - right, x1 = bottom, y1 = size - left;
-	} else if (rotation == 2) {
-		x0 = size - right, y0 = size - bottom, x1 = size - left, y1 = size - top;
-	} else if (rotation == 3) {
-		x0 = size - bottom, y0 = left, x1 = size - top, y1 = right;
-	}
 }
 
 static double PageExtent(const std::vector<LayoutWord> &words, const std::vector<pdf_page::Rule> &rules) {
@@ -58,15 +43,9 @@ static double PageExtent(const std::vector<LayoutWord> &words, const std::vector
 static PageTable TableAround(std::vector<std::vector<string>> cells, const std::vector<LayoutWord> &words) {
 	PageTable table;
 	table.cells = std::move(cells);
-	table.x0 = words.front().x0;
-	table.y0 = words.front().y0;
-	table.x1 = words.front().x1;
-	table.y1 = words.front().y1;
+	SetBox(table, words.front());
 	for (auto &word : words) {
-		table.x0 = std::min(table.x0, word.x0);
-		table.y0 = std::min(table.y0, word.y0);
-		table.x1 = std::max(table.x1, word.x1);
-		table.y1 = std::max(table.y1, word.y1);
+		GrowBox(table, word);
 	}
 	return table;
 }
@@ -151,7 +130,6 @@ struct ProvCell {
 	double baseline = 0;
 	double font_size = 0;
 	string text;
-	size_t row = 0;
 	size_t baseline_count = 0;
 	size_t font_count = 0;
 	bool starts_with_bullet = false;
@@ -329,69 +307,50 @@ static string LineText(const std::vector<LayoutWord> &line) {
 	return text;
 }
 
+// Adds the place, the baseline and the type size of a word to those of its cell, but not its text.
+static void AddWord(ProvCell &cell, const LayoutWord &word) {
+	if (cell.baseline_count == 0) {
+		SetBox(cell, word);
+	} else {
+		GrowBox(cell, word);
+	}
+	cell.baseline = (cell.baseline * static_cast<double>(cell.baseline_count) + word.y1) /
+	                static_cast<double>(cell.baseline_count + 1);
+	cell.baseline_count++;
+	if (word.font_size > 0) {
+		cell.font_size = (cell.font_size * static_cast<double>(cell.font_count) + word.font_size) /
+		                 static_cast<double>(cell.font_count + 1);
+		cell.font_count++;
+	}
+}
+
 // Group words of one geometric row into provisional cells by small x-gaps.
-static std::vector<ProvCell> GroupRowIntoCells(std::vector<LayoutWord> row, double gap_tol, size_t row_idx,
+static std::vector<ProvCell> GroupRowIntoCells(std::vector<LayoutWord> row, double gap_tol,
                                                const std::vector<double> &gutters = {}) {
 	std::vector<ProvCell> cells;
 	if (row.empty()) {
 		return cells;
 	}
 	std::sort(row.begin(), row.end(), [](const LayoutWord &a, const LayoutWord &b) { return a.x0 < b.x0; });
-	ProvCell cur;
-	cur.x0 = row[0].x0;
-	cur.x1 = row[0].x1;
-	cur.y0 = row[0].y0;
-	cur.y1 = row[0].y1;
-	cur.baseline = row[0].y1;
-	cur.baseline_count = 1;
-	if (row[0].font_size > 0) {
-		cur.font_size = row[0].font_size;
-		cur.font_count = 1;
-	}
-	cur.row = row_idx;
-	size_t first = 0; // word of the cell
 	const bool leading_signs = HasLeadingSigns(row);
-	auto text_until = [&](size_t end) {
-		return LineText(
+	ProvCell cur;
+	size_t first = 0; // word of the cell
+	const auto finish_cell = [&](size_t end) {
+		cur.text = LineText(
 		    {row.begin() + static_cast<std::ptrdiff_t>(first), row.begin() + static_cast<std::ptrdiff_t>(end)});
+		cur.starts_with_bullet = ElemIsListMarkerLine(cur.text);
+		cells.push_back(std::move(cur));
+		cur = ProvCell {};
+		first = end;
 	};
-	for (size_t i = 1; i < row.size(); ++i) {
-		const bool starts_value = leading_signs && IsCurrencySign(row[i].text) && IsNumber(row[i - 1].text);
-		if (!starts_value && !CellEndsBetween(row[i - 1], row[i], gap_tol, gutters)) {
-			cur.x1 = std::max(cur.x1, row[i].x1);
-			cur.x0 = std::min(cur.x0, row[i].x0);
-			cur.y0 = std::min(cur.y0, row[i].y0);
-			cur.y1 = std::max(cur.y1, row[i].y1);
-			cur.baseline = (cur.baseline * static_cast<double>(cur.baseline_count) + row[i].y1) /
-			               static_cast<double>(cur.baseline_count + 1);
-			cur.baseline_count++;
-			if (row[i].font_size > 0) {
-				cur.font_size = (cur.font_size * static_cast<double>(cur.font_count) + row[i].font_size) /
-				                static_cast<double>(cur.font_count + 1);
-				cur.font_count++;
-			}
-		} else {
-			cur.text = text_until(i);
-			cur.starts_with_bullet = ElemIsListMarkerLine(cur.text);
-			cells.push_back(std::move(cur));
-			cur = ProvCell {};
-			first = i;
-			cur.x0 = row[i].x0;
-			cur.x1 = row[i].x1;
-			cur.y0 = row[i].y0;
-			cur.y1 = row[i].y1;
-			cur.baseline = row[i].y1;
-			cur.baseline_count = 1;
-			if (row[i].font_size > 0) {
-				cur.font_size = row[i].font_size;
-				cur.font_count = 1;
-			}
-			cur.row = row_idx;
+	for (size_t i = 0; i < row.size(); ++i) {
+		const bool starts_value = i > 0 && leading_signs && IsCurrencySign(row[i].text) && IsNumber(row[i - 1].text);
+		if (starts_value || (i > 0 && CellEndsBetween(row[i - 1], row[i], gap_tol, gutters))) {
+			finish_cell(i);
 		}
+		AddWord(cur, row[i]);
 	}
-	cur.text = text_until(row.size());
-	cur.starts_with_bullet = ElemIsListMarkerLine(cur.text);
-	cells.push_back(std::move(cur));
+	finish_cell(row.size());
 	return cells;
 }
 
@@ -596,10 +555,7 @@ static void AppendCell(ProvCell &cell, const ProvCell &next) {
 		return;
 	}
 	cell.text += ' ' + next.text;
-	cell.x0 = std::min(cell.x0, next.x0);
-	cell.x1 = std::max(cell.x1, next.x1);
-	cell.y0 = std::min(cell.y0, next.y0);
-	cell.y1 = std::max(cell.y1, next.y1);
+	GrowBox(cell, next);
 	cell.starts_with_bullet = cell.starts_with_bullet || next.starts_with_bullet;
 }
 
@@ -808,8 +764,7 @@ static bool MergeContinuationCells(std::vector<std::vector<ProvCell>> &grid, con
 	// The columns as the rows with several cells show them.
 	std::vector<ColumnBand> columns(grid.front().size(), {std::numeric_limits<double>::max(), 0.0});
 	for (auto &row : grid) {
-		const auto filled =
-		    std::count_if(row.begin(), row.end(), [](const ProvCell &cell) { return !cell.text.empty(); });
+		const size_t filled = FilledCells(row);
 		for (size_t c = 0; c < row.size(); c++) {
 			if (!row[c].text.empty()) {
 				right_edges[c] = std::max(right_edges[c], row[c].x1);
@@ -845,10 +800,6 @@ static bool MergeContinuationCells(std::vector<std::vector<ProvCell>> &grid, con
 	for (size_t i = 1; i < grid.size(); ++i) {
 		const auto &prev = out.back();
 		const auto &cur = grid[i];
-		if (prev.size() != cur.size() || cur.empty()) {
-			out.push_back(cur);
-			continue;
-		}
 		int filled_cur = 0, filled_prev = 0;
 		int wrapped = 0;
 		// Words without a label in the first column cannot be a row of their own. A label
@@ -883,6 +834,10 @@ static bool MergeContinuationCells(std::vector<std::vector<ProvCell>> &grid, con
 	}
 	grid = std::move(out);
 	return false;
+}
+
+static size_t FilledCells(const std::vector<string> &row) {
+	return static_cast<size_t>(std::count_if(row.begin(), row.end(), [](const string &cell) { return !cell.empty(); }));
 }
 
 // Two or three columns of prose line up like a table, but their cells are parts of
@@ -1155,16 +1110,14 @@ static bool HasWords(const std::vector<std::vector<string>> &grid) {
 
 // Column names, and rows that hold nothing but their label.
 static bool IsFormToFillIn(const std::vector<std::vector<string>> &grid) {
-	const auto filled = [](const std::vector<string> &row) {
-		return std::count_if(row.begin(), row.end(), [](const string &cell) { return !cell.empty(); });
-	};
 	const auto &names = grid.front();
-	if (grid.size() < 4 || filled(names) < 2 ||
+	if (grid.size() < 4 || FilledCells(names) < 2 ||
 	    std::any_of(names.begin() + 1, names.end(), [](const string &name) { return name.empty(); })) {
 		return false;
 	}
 	return std::all_of(grid.begin() + 1, grid.end(), [&](const std::vector<string> &row) {
-		return filled(row) == 1 && !row.front().empty() && std::count(row.front().begin(), row.front().end(), ' ') < 8;
+		return FilledCells(row) == 1 && !row.front().empty() &&
+		       std::count(row.front().begin(), row.front().end(), ' ') < 8;
 	});
 }
 
@@ -1212,24 +1165,14 @@ static bool PassesTabularGate(const std::vector<std::vector<string>> &grid,
 	filled_per_row.reserve(grid.size());
 	int total_filled = 0;
 	for (const auto &row : grid) {
-		int filled = 0;
-		for (const auto &cell : row) {
-			if (!cell.empty()) {
-				filled++;
-			}
-		}
+		const auto filled = static_cast<int>(FilledCells(row));
 		filled_per_row.push_back(filled);
 		total_filled += filled;
 	}
 	int modal_filled = 0;
 	int modal_count = 0;
 	for (size_t i = 0; i < filled_per_row.size(); ++i) {
-		int c = 0;
-		for (size_t j = 0; j < filled_per_row.size(); ++j) {
-			if (filled_per_row[j] == filled_per_row[i]) {
-				c++;
-			}
-		}
+		const auto c = static_cast<int>(std::count(filled_per_row.begin(), filled_per_row.end(), filled_per_row[i]));
 		if (c > modal_count) {
 			modal_count = c;
 			modal_filled = filled_per_row[i];
@@ -1431,11 +1374,8 @@ static void JoinSidewaysHeading(std::vector<LayoutWord> &words) {
 	LayoutWord heading = words.front();
 	const double size = PageExtent(words, {});
 	for (auto &word : words) {
-		heading.x0 = std::min(heading.x0, word.x0);
-		heading.y0 = std::min(heading.y0, word.y0);
-		heading.x1 = std::max(heading.x1, word.x1);
-		heading.y1 = std::max(heading.y1, word.y1);
-		TurnUpright(rotation, size, word.x0, word.y0, word.x1, word.y1);
+		GrowBox(heading, word);
+		TurnUpright(rotation, word, size);
 	}
 	heading.text.clear();
 	for (auto &line : WordLines(std::move(words))) {
@@ -1544,7 +1484,7 @@ static void SplitUnruledColumns(RuledGrid &ruled, const std::vector<LayoutWord> 
 		std::vector<std::vector<ProvCell>> rows;
 		size_t split_rows = 0;
 		for (auto &line : WordLines(std::move(in_column))) {
-			rows.push_back(GroupRowIntoCells(std::move(line), gap_tol, rows.size()));
+			rows.push_back(GroupRowIntoCells(std::move(line), gap_tol));
 			split_rows +=
 			    rows.back().size() >= 2 && std::all_of(rows.back().begin() + 1, rows.back().end(),
 			                                           [](const ProvCell &cell) { return IsValue(cell.text); });
@@ -1763,7 +1703,7 @@ static void SplitTightCells(const std::vector<std::vector<LayoutWord>> &rows, co
 			for (size_t i = 0; i + 1 < cuts.size(); i++) {
 				const std::vector<LayoutWord> part(words.begin() + static_cast<std::ptrdiff_t>(cuts[i]),
 				                                   words.begin() + static_cast<std::ptrdiff_t>(cuts[i + 1]));
-				cells.push_back(GroupRowIntoCells(part, std::numeric_limits<double>::max(), r).front());
+				cells.push_back(GroupRowIntoCells(part, std::numeric_limits<double>::max()).front());
 			}
 		}
 		row_cells[r] = std::move(cells);
@@ -1777,7 +1717,7 @@ static std::vector<std::vector<string>> ReconstructWhitespaceGrid(const std::vec
 	std::vector<std::vector<string>> grid;
 	std::vector<std::vector<ProvCell>> row_cells;
 	for (auto &row : rows) {
-		row_cells.push_back(GroupRowIntoCells(row, gap_tol, row_cells.size()));
+		row_cells.push_back(GroupRowIntoCells(row, gap_tol));
 	}
 	auto columns = FindColumns(row_cells);
 	CutAtSharedEdges(columns, rows);
@@ -1789,7 +1729,7 @@ static std::vector<std::vector<string>> ReconstructWhitespaceGrid(const std::vec
 		gutters.push_back(0.5 * (columns[c - 1].to + columns[c].from));
 	}
 	for (size_t r = 0; r < rows.size(); r++) {
-		row_cells[r] = GroupRowIntoCells(rows[r], gap_tol, r, gutters);
+		row_cells[r] = GroupRowIntoCells(rows[r], gap_tol, gutters);
 	}
 	SplitTightCells(rows, columns, row_cells);
 	std::vector<std::vector<ProvCell>> cell_grid;
@@ -1827,8 +1767,8 @@ static std::vector<std::vector<string>> ReconstructWhitespaceGrid(const std::vec
 static void JoinLabelsAroundValues(std::vector<std::vector<LayoutWord>> &rows, const TextMetrics &metrics) {
 	for (size_t r = 1; r + 1 < rows.size(); r++) {
 		auto &values = rows[r];
-		const auto above = GroupRowIntoCells(rows[r - 1], metrics.CellGap(), 0);
-		const auto below = GroupRowIntoCells(rows[r + 1], metrics.CellGap(), 0);
+		const auto above = GroupRowIntoCells(rows[r - 1], metrics.CellGap());
+		const auto below = GroupRowIntoCells(rows[r + 1], metrics.CellGap());
 		if (above.size() != 1 || below.size() != 1) {
 			continue;
 		}
@@ -2085,7 +2025,7 @@ static std::vector<PageTable> FindWhitespaceTables(std::vector<LayoutWord> page_
 	std::vector<std::vector<ProvCell>> row_cells;
 	row_cells.reserve(word_rows.size());
 	for (size_t r = 0; r < word_rows.size(); ++r) {
-		row_cells.push_back(GroupRowIntoCells(word_rows[r], cell_gap_tol, r));
+		row_cells.push_back(GroupRowIntoCells(word_rows[r], cell_gap_tol));
 	}
 
 	for (size_t start = 0; start < row_cells.size();) {
@@ -2167,7 +2107,7 @@ static bool AreTableRows(const std::vector<LayoutWord> &words, double width) {
 	const double gap_tol = TextMetrics(words).CellGap();
 	size_t rows = 0, long_lines = 0;
 	for (auto &line : WordLines(words)) {
-		const auto cells = GroupRowIntoCells(line, gap_tol, 0);
+		const auto cells = GroupRowIntoCells(line, gap_tol);
 		rows += IsTabularRow(cells, ClearGap(gap_tol));
 		long_lines += cells.size() == 1 && cells[0].x1 - cells[0].x0 > 0.5 * width;
 	}
@@ -2182,7 +2122,7 @@ static bool AreLabelsOnly(const std::vector<LayoutWord> &names, const std::vecto
 	if (name_lines.empty()) {
 		return false;
 	}
-	const auto name_cells = GroupRowIntoCells(name_lines.front(), metrics.CellGap(), 0);
+	const auto name_cells = GroupRowIntoCells(name_lines.front(), metrics.CellGap());
 	const auto lines = WordLines(below);
 	return name_cells.size() >= 2 && lines.size() >= 3 &&
 	       std::all_of(lines.begin(), lines.end(), [&](const std::vector<LayoutWord> &line) {
@@ -2198,8 +2138,8 @@ static bool IsRowUnderNames(const std::vector<LayoutWord> &names, const std::vec
 		return false;
 	}
 	const double gap_tol = TextMetrics(names).CellGap();
-	const size_t cells = GroupRowIntoCells(name_lines.front(), gap_tol, 0).size();
-	return cells >= 3 && GroupRowIntoCells(value_lines.front(), gap_tol, 0).size() == cells;
+	const size_t cells = GroupRowIntoCells(name_lines.front(), gap_tol).size();
+	return cells >= 3 && GroupRowIntoCells(value_lines.front(), gap_tol).size() == cells;
 }
 
 // Where a table begins whose first full rule is at `top`: some tables have only that one
@@ -2215,7 +2155,7 @@ static double TopOfHeading(const std::vector<LayoutWord> &page_words, const Rule
 	for (auto line = lines.rbegin(); line != lines.rend(); ++line) {
 		const TextMetrics metrics(*line);
 		const auto &word = line->front();
-		const auto cells = GroupRowIntoCells(*line, metrics.CellGap(), 0);
+		const auto cells = GroupRowIntoCells(*line, metrics.CellGap());
 		if (top - word.y1 > metrics.line_height || cells.size() < 3 ||
 		    !IsTabularRow(cells, ClearGap(metrics.CellGap()))) {
 			break;
@@ -2354,7 +2294,7 @@ static void AddLabelsBeside(RuledGrid &ruled, const std::vector<LayoutWord> &pag
 	size_t labels = 0;
 	std::vector<bool> has_label(rows, false);
 	for (auto &line : WordLines(std::move(before))) {
-		const auto cells = GroupRowIntoCells(line, metrics.CellGap(), 0);
+		const auto cells = GroupRowIntoCells(line, metrics.CellGap());
 		const auto &label = cells.back();
 		const size_t row = RuledGrid::Band(ruled.y, 0.5 * (label.y0 + label.y1));
 		if (row >= rows || !has_value[row] || has_label[row] || IsValue(label.text)) {
@@ -2428,14 +2368,8 @@ static std::vector<PageTable> FindUprightTables(std::vector<LayoutWord> page_wor
 		AddWhiteRows(ruled, page_words);
 		std::vector<LayoutWord> above, inside, rest;
 		for (auto &word : page_words) {
-			const double x = 0.5 * (word.x0 + word.x1), y = 0.5 * (word.y0 + word.y1);
-			if (y < ruled.y.front()) {
-				above.push_back(std::move(word));
-			} else if (y <= ruled.y.back() && x >= ruled.x.front() && x <= ruled.x.back()) {
-				inside.push_back(std::move(word));
-			} else {
-				rest.push_back(std::move(word));
-			}
+			const bool is_above = 0.5 * (word.y0 + word.y1) < ruled.y.front();
+			(is_above ? above : IsInside(ruled, word) ? inside : rest).push_back(std::move(word));
 		}
 		auto grid = FillRuledGrid(ruled, inside);
 		if (!PassesTabularGate(grid, nullptr, 0.0, /*lattice=*/true)) {
@@ -2452,10 +2386,8 @@ static std::vector<PageTable> FindUprightTables(std::vector<LayoutWord> page_wor
 	}
 	auto between_rules = TakeTablesBetweenRules(page_words, rules, force);
 	std::move(between_rules.begin(), between_rules.end(), std::back_inserter(tables));
-	if (between_rules.empty() || !page_words.empty()) {
-		for (auto &found : FindWhitespaceTables(std::move(page_words), force)) {
-			tables.push_back(std::move(found));
-		}
+	for (auto &found : FindWhitespaceTables(std::move(page_words), force)) {
+		tables.push_back(std::move(found));
 	}
 	std::stable_sort(tables.begin(), tables.end(), [](const PageTable &a, const PageTable &b) { return a.y0 < b.y0; });
 	return tables;
@@ -2487,16 +2419,16 @@ static std::vector<PageTable> TakeTurnedTables(std::vector<LayoutWord> &page_wor
 	std::vector<LayoutWord> words;
 	std::copy_if(page_words.begin(), page_words.end(), std::back_inserter(words), inside);
 	for (auto &word : words) {
-		TurnUpright(rotation, size, word.x0, word.y0, word.x1, word.y1);
+		TurnUpright(rotation, word, size);
 		word.rotation = (word.rotation - rotation + 4) % 4;
 	}
 	auto turned_rules = rules;
 	for (auto &rule : turned_rules) {
-		TurnUpright(rotation, size, rule.x0, rule.y0, rule.x1, rule.y1);
+		TurnUpright(rotation, rule, size);
 	}
 	auto tables = FindUprightTables(std::move(words), turned_rules, force);
 	for (auto &table : tables) {
-		TurnUpright((4 - rotation) % 4, size, table.x0, table.y0, table.x1, table.y1);
+		TurnUpright((4 - rotation) % 4, table, size);
 	}
 	if (!tables.empty()) {
 		page_words.erase(std::remove_if(page_words.begin(), page_words.end(), inside), page_words.end());

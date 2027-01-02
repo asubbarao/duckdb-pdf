@@ -47,70 +47,59 @@ namespace pdf_qpdf {
 // Read a PDF-string value from a dict key as UTF-8; empty string means absent
 // (the caller maps empty to SQL NULL).
 static std::string DictStringOrEmpty(QPDFObjectHandle dict, const char *key) {
-	if (!dict.isDictionary()) {
-		return std::string();
-	}
 	auto v = dict.getKey(key);
-	if (!v.isString()) {
-		return std::string();
-	}
-	return v.getUTF8Value();
+	return v.isString() ? v.getUTF8Value() : std::string();
 }
 
-// Extract CN= from an X509 subject name; empty if none.
-static std::string X509CommonName(X509 *cert) {
-	if (!cert) {
-		return std::string();
+template <class T, void (*FREE)(T *)>
+struct OpenSslFree {
+	void operator()(T *object) const {
+		FREE(object);
 	}
-	// const: OpenSSL 4 returns a const name; OpenSSL 3 accepts one below.
-	const X509_NAME *name = X509_get_subject_name(cert);
-	if (!name) {
-		return std::string();
+};
+static void FreeBio(BIO *bio) {
+	BIO_free(bio);
+}
+static void FreeCertificates(STACK_OF(X509) * certificates) {
+	sk_X509_pop_free(certificates, X509_free);
+}
+using BioPtr = std::unique_ptr<BIO, OpenSslFree<BIO, FreeBio>>;
+using CertificatePtr = std::unique_ptr<X509, OpenSslFree<X509, X509_free>>;
+using CertificatesPtr = std::unique_ptr<STACK_OF(X509), OpenSslFree<STACK_OF(X509), FreeCertificates>>;
+using KeyPtr = std::unique_ptr<EVP_PKEY, OpenSslFree<EVP_PKEY, EVP_PKEY_free>>;
+using CmsPtr = std::unique_ptr<CMS_ContentInfo, OpenSslFree<CMS_ContentInfo, CMS_ContentInfo_free>>;
+
+static BioPtr Reader(const std::string &bytes) {
+	BioPtr bio(BIO_new_mem_buf(bytes.data(), static_cast<int>(bytes.size())));
+	if (!bio) {
+		throw std::runtime_error("out of memory");
 	}
-	const int at = X509_NAME_get_index_by_NID(name, NID_commonName, -1);
-	if (at < 0) {
-		return std::string();
-	}
-	// The certificate may hold it in one of several encodings.
-	unsigned char *utf8 = nullptr;
-	const int length = ASN1_STRING_to_UTF8(&utf8, X509_NAME_ENTRY_get_data(X509_NAME_get_entry(name, at)));
-	const std::string result = length > 0 ? std::string(reinterpret_cast<char *>(utf8), length) : std::string();
-	OPENSSL_free(utf8);
-	return result;
+	return bio;
 }
 
 // Tier 2: verify a detached (or attached) CMS/PKCS#7 signature over the
 // ByteRange-covered bytes. Returns true only when CMS_verify succeeds.
 static bool CmsVerify(const std::string &message, const std::string &cms_der) {
-	if (cms_der.empty() || message.empty()) {
-		return false;
-	}
 	const unsigned char *p = reinterpret_cast<const unsigned char *>(cms_der.data());
-	CMS_ContentInfo *cms = d2i_CMS_ContentInfo(nullptr, &p, static_cast<long>(cms_der.size()));
+	const CmsPtr cms(d2i_CMS_ContentInfo(nullptr, &p, static_cast<long>(cms_der.size())));
 	if (!cms) {
 		ERR_clear_error();
 		return false;
 	}
-	BIO *data_bio = BIO_new_mem_buf(message.data(), static_cast<int>(message.size()));
-	if (!data_bio) {
-		CMS_ContentInfo_free(cms);
-		return false;
-	}
+	const auto data = Reader(message);
 	// CMS_NO_SIGNER_CERT_VERIFY: do not require a trusted CA chain — we only
 	// check that the digest over ByteRange matches the SignedData (integrity).
 	// CMS_BINARY: PDF bytes are raw, not canonicalized text.
 	// CMS_DETACHED: eContent is absent; message is the ByteRange concatenation.
 	unsigned flags = CMS_NO_SIGNER_CERT_VERIFY | CMS_BINARY | CMS_DETACHED;
-	int rc = CMS_verify(cms, nullptr, nullptr, data_bio, nullptr, flags);
+	int rc = CMS_verify(cms.get(), nullptr, nullptr, data.get(), nullptr, flags);
 	if (rc != 1) {
 		// Some writers embed content (non-detached). Retry without DETACHED.
 		ERR_clear_error();
-		BIO_reset(data_bio);
+		BIO_reset(data.get());
 		flags = CMS_NO_SIGNER_CERT_VERIFY | CMS_BINARY;
-		rc = CMS_verify(cms, nullptr, nullptr, data_bio, nullptr, flags);
+		rc = CMS_verify(cms.get(), nullptr, nullptr, data.get(), nullptr, flags);
 	}
-	BIO_free(data_bio);
-	CMS_ContentInfo_free(cms);
 	ERR_clear_error();
 	return rc == 1;
 }
@@ -118,9 +107,7 @@ static bool CmsVerify(const std::string &message, const std::string &cms_der) {
 // What the signature that certifies the document allows, by its /DocMDP rule; empty for other signatures.
 static const char *const CERTIFICATIONS[] = {"no_changes", "form_filling", "comments"};
 static std::string CertificationOf(QPDFObjectHandle signature) {
-	auto references = signature.getKey("/Reference");
-	for (int i = 0; references.isArray() && i < references.getArrayNItems(); i++) {
-		auto reference = references.getArrayItem(i);
+	for (auto &reference : ArrayItems(signature.getKey("/Reference"))) {
 		if (!reference.getKeyIfDict("/TransformMethod").isNameAndEquals("/DocMDP")) {
 			continue;
 		}
@@ -172,8 +159,7 @@ std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const st
 		// /SubFilter is a name (/adbe.pkcs7.detached); strip the leading slash.
 		auto sf = value.getKey("/SubFilter");
 		if (sf.isName()) {
-			std::string n = sf.getName();
-			out.subfilter = (!n.empty() && n[0] == '/') ? n.substr(1) : n;
+			out.subfilter = sf.getName().substr(1);
 		} else if (sf.isString()) {
 			out.subfilter = sf.getUTF8Value();
 		}
@@ -186,27 +172,14 @@ std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const st
 
 		// /ByteRange: array of integers [off0 len0 off1 len1 ...]
 		std::vector<int64_t> byte_range;
-		auto br = value.getKey("/ByteRange");
-		if (br.isArray()) {
-			int n = br.getArrayNItems();
-			for (int i = 0; i < n; i++) {
-				auto item = br.getArrayItem(i);
-				if (item.isInteger()) {
-					byte_range.push_back(item.getIntValue());
-				}
+		for (auto &item : ArrayItems(value.getKey("/ByteRange"))) {
+			if (item.isInteger()) {
+				byte_range.push_back(item.getIntValue());
 			}
 		}
 
 		std::string message; // concatenation of ByteRange spans
 		if (byte_range.size() >= 2 && byte_range.size() % 2 == 0) {
-			out.covers_whole_file = byte_range[0] == 0 && GapIsSignature(file_bytes, byte_range);
-			int64_t last_off = byte_range[byte_range.size() - 2];
-			int64_t last_len = byte_range[byte_range.size() - 1];
-			if (last_off < 0 || last_len < 0 || last_off > file_size || last_len > file_size - last_off) {
-				out.covers_whole_file = false;
-			} else if (last_off + last_len != file_size) {
-				out.covers_whole_file = false;
-			}
 			// Build the signed message; also validates each span.
 			bool spans_ok = true;
 			for (size_t i = 0; i + 1 < byte_range.size(); i += 2) {
@@ -218,11 +191,12 @@ std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const st
 				}
 				message.append(file_bytes.data() + off, static_cast<size_t>(len));
 			}
-			if (!spans_ok) {
-				out.covers_whole_file = false;
-				message.clear();
+			if (spans_ok) {
+				out.signed_until = byte_range[byte_range.size() - 2] + byte_range.back();
+				out.covers_whole_file =
+				    byte_range[0] == 0 && out.signed_until == file_size && GapIsSignature(file_bytes, byte_range);
 			} else {
-				out.signed_until = last_off + last_len;
+				message.clear();
 			}
 		}
 
@@ -242,19 +216,12 @@ std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const st
 			}
 		}
 
-		// Tier 2 cryptographic verification.
-		if (!cms_der.empty() && !message.empty()) {
-			out.has_verified = true;
-			out.verified = CmsVerify(message, cms_der);
-		} else if (!cms_der.empty() && message.empty()) {
-			// Have a signature blob but an unusable ByteRange → not verified.
-			out.has_verified = true;
-			out.verified = false;
-		}
-		// else: no Contents → leave verified NULL (empty/incomplete sig dict).
-
 		out.certification = CertificationOf(value);
+		// No Contents → leave verified NULL (empty/incomplete sig dict).
 		if (!cms_der.empty()) {
+			// Tier 2 cryptographic verification. An unusable ByteRange leaves no message → not verified.
+			out.has_verified = true;
+			out.verified = !message.empty() && CmsVerify(message, cms_der);
 			out.details = ReadSignatureDetails(cms_der, trust);
 			if (out.signer_name.empty()) {
 				out.signer_name = out.details.signer_name;
@@ -278,17 +245,9 @@ std::vector<SignatureInfo> ReadSignatures(const std::string &pdf_bytes, const st
 // reader. An empty password on an encrypted key surfaces as a decrypt failure,
 // which the caller reports as a wrong-password error.
 static int SignPemPasswordCb(char *buf, int size, int /*rwflag*/, void *user) {
-	const std::string *pw = static_cast<const std::string *>(user);
-	if (!pw) {
-		return 0;
-	}
-	int len = static_cast<int>(pw->size());
-	if (len > size) {
-		len = size;
-	}
-	if (len > 0) {
-		std::memcpy(buf, pw->data(), static_cast<size_t>(len));
-	}
+	const auto &pw = *static_cast<const std::string *>(user);
+	const int len = std::min(static_cast<int>(pw.size()), size);
+	std::memcpy(buf, pw.data(), static_cast<size_t>(len));
 	return len;
 }
 
@@ -300,32 +259,6 @@ static std::string ReadWholeFile(const std::string &path) {
 	std::ostringstream ss;
 	ss << f.rdbuf();
 	return ss.str();
-}
-
-template <class T, void (*FREE)(T *)>
-struct OpenSslFree {
-	void operator()(T *object) const {
-		FREE(object);
-	}
-};
-static void FreeBio(BIO *bio) {
-	BIO_free(bio);
-}
-static void FreeCertificates(STACK_OF(X509) * certificates) {
-	sk_X509_pop_free(certificates, X509_free);
-}
-using BioPtr = std::unique_ptr<BIO, OpenSslFree<BIO, FreeBio>>;
-using CertificatePtr = std::unique_ptr<X509, OpenSslFree<X509, X509_free>>;
-using CertificatesPtr = std::unique_ptr<STACK_OF(X509), OpenSslFree<STACK_OF(X509), FreeCertificates>>;
-using KeyPtr = std::unique_ptr<EVP_PKEY, OpenSslFree<EVP_PKEY, EVP_PKEY_free>>;
-using CmsPtr = std::unique_ptr<CMS_ContentInfo, OpenSslFree<CMS_ContentInfo, CMS_ContentInfo_free>>;
-
-static BioPtr Reader(const std::string &bytes) {
-	BioPtr bio(BIO_new_mem_buf(bytes.data(), static_cast<int>(bytes.size())));
-	if (!bio) {
-		throw std::runtime_error("out of memory");
-	}
-	return bio;
 }
 
 // A certificate and its key. The certificates after the first one in the file are the chain up to its issuer, which
@@ -376,7 +309,7 @@ public:
 	}
 
 	std::string Name() const {
-		return X509CommonName(certificate.get());
+		return CommonName(certificate.get());
 	}
 
 private:
@@ -447,9 +380,6 @@ static std::string ChooseField(FormState &form, const std::string &name) {
 
 // Throws when a signature that exists forbids another one in this field: signing would break it.
 static void CheckPermitted(QPDF &doc, const FormState &form, const std::string &field_name) {
-	auto items = [](QPDFObjectHandle array) {
-		return array.isArray() ? array.getArrayAsVector() : std::vector<QPDFObjectHandle>();
-	};
 	auto forbids_changes = [](QPDFObjectHandle rule) {
 		auto allowed = rule.getKeyIfDict("/P");
 		return allowed.isInteger() && allowed.getIntValue() == 1;
@@ -462,7 +392,7 @@ static void CheckPermitted(QPDF &doc, const FormState &form, const std::string &
 	std::vector<QPDFObjectHandle> locks;
 	bool is_final = false;
 	for (auto &signature : signatures) {
-		for (auto &reference : items(signature.getKey("/Reference"))) {
+		for (auto &reference : ArrayItems(signature.getKey("/Reference"))) {
 			auto method = reference.getKeyIfDict("/TransformMethod");
 			auto rule = reference.getKeyIfDict("/TransformParams");
 			is_final = is_final || (method.isNameAndEquals("/DocMDP") && forbids_changes(rule));
@@ -484,7 +414,7 @@ static void CheckPermitted(QPDF &doc, const FormState &form, const std::string &
 	}
 	for (auto &lock : locks) {
 		bool is_listed = false;
-		for (auto &name : items(lock.getKeyIfDict("/Fields"))) {
+		for (auto &name : ArrayItems(lock.getKeyIfDict("/Fields"))) {
 			const auto listed = name.isString() ? name.getUTF8Value() : std::string();
 			is_listed =
 			    is_listed || listed == field_name || field_name.compare(0, listed.size() + 1, listed + ".") == 0;
@@ -544,13 +474,8 @@ static void DrawSignature(QPDF &doc, QPDFObjectHandle widget, const std::vector<
 		y -= 1.2 * size;
 	}
 	fonts.Finish();
-	auto look = doc.newStream(drawing + "ET Q\n");
-	auto dict = look.getDict();
-	dict.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
-	dict.replaceKey("/Subtype", QPDFObjectHandle::newName("/Form"));
-	dict.replaceKey("/BBox", QPDFObjectHandle::newArray(QPDFObjectHandle::Rectangle(0, 0, width, height)));
-	dict.replaceKey("/Resources", QPDFObjectHandle::newDictionary());
-	dict.getKey("/Resources").replaceKey("/Font", font_resources);
+	auto look = NewForm(doc, drawing + "ET Q\n", width, height);
+	look.getDict().getKey("/Resources").replaceKey("/Font", font_resources);
 	auto appearance = QPDFObjectHandle::newDictionary();
 	appearance.replaceKey("/N", look);
 	widget.replaceKey("/AP", appearance);
@@ -560,8 +485,7 @@ static void DrawSignature(QPDF &doc, QPDFObjectHandle widget, const std::vector<
 static void AddLine(std::vector<std::string> &lines, const char *label, const std::string &text) {
 	std::string printable;
 	if (!text.empty() && pdf_text::PrintableText(text, label, printable).empty()) {
-		std::replace(printable.begin(), printable.end(), '\n', ' ');
-		lines.push_back(label + printable);
+		lines.push_back(label + pdf_text::OneLine(printable));
 	}
 }
 
@@ -592,10 +516,6 @@ std::string SignDetached(const std::string &input, const std::string &output, co
 	const auto field_name = ChooseField(form, wanted_field);
 	// A signature covers the bytes of the file, so they must stay.
 	const bool is_signed = !form.signatures.empty();
-	const auto certification = std::find(std::begin(CERTIFICATIONS), std::end(CERTIFICATIONS), certify);
-	if (!certify.empty() && certification == std::end(CERTIFICATIONS)) {
-		throw std::runtime_error("certify must be no_changes, form_filling or comments, not '" + certify + "'");
-	}
 	if (!certify.empty() && is_signed) {
 		throw std::runtime_error("only the first signature can certify a document, and this one is signed already");
 	}
@@ -640,6 +560,7 @@ std::string SignDetached(const std::string &input, const std::string &output, co
 	set_text("/Location", location);
 	signature = doc.makeIndirectObject(signature);
 	if (!certify.empty()) {
+		const auto certification = std::find(std::begin(CERTIFICATIONS), std::end(CERTIFICATIONS), certify);
 		signature.replaceKey("/Reference",
 		                     QPDFObjectHandle::parse("[<< /Type /SigRef /TransformMethod /DocMDP /TransformParams "
 		                                             "<< /Type /TransformParams /V /1.2 /P " +

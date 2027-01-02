@@ -11,19 +11,21 @@ idx_t PdfScanLanes(ClientContext &context, idx_t file_size) {
 	return MinValue<idx_t>(lanes, 1 + file_size / 1024);
 }
 
-struct PdfNativeBindData : public TableFunctionData {
+// What a decoder gives and how it is called.
+struct PdfNativeTable {
 	const PdfNativeFunctionInfo &info;
-	unique_ptr<FunctionData> decode_bind;
 	vector<LogicalType> types;
 	vector<Identifier> names;
 	bool ignore_errors;
-	PdfNativeBindData(const PdfNativeFunctionInfo &info, unique_ptr<FunctionData> bind, vector<LogicalType> types,
-	                  vector<Identifier> names, bool ignore_errors)
-	    : info(info), decode_bind(std::move(bind)), types(std::move(types)), names(std::move(names)),
-	      ignore_errors(ignore_errors) {
+};
+
+struct PdfNativeBindData : public TableFunctionData, public PdfNativeTable {
+	unique_ptr<FunctionData> decode_bind;
+	PdfNativeBindData(const PdfNativeTable &table, unique_ptr<FunctionData> bind)
+	    : PdfNativeTable(table), decode_bind(std::move(bind)) {
 	}
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<PdfNativeBindData>(info, info.clone_bind(*decode_bind, string()), types, names, ignore_errors);
+		return make_uniq<PdfNativeBindData>(*this, info.clone_bind(*decode_bind, string()));
 	}
 };
 
@@ -203,18 +205,16 @@ private:
 	std::atomic<idx_t> claimed {0};
 };
 
-class PdfNativeMultiFileInfo : public MultiFileReaderInterface {
+class PdfNativeMultiFileInfo : public MultiFileReaderInterface, public PdfNativeTable {
 public:
-	PdfNativeMultiFileInfo(const PdfNativeFunctionInfo &info, unique_ptr<FunctionData> bind, vector<LogicalType> types,
-	                       vector<Identifier> names, bool ignore_errors)
-	    : info(info), decode_bind(std::move(bind)), types(std::move(types)), names(std::move(names)),
-	      ignore_errors(ignore_errors) {
+	PdfNativeMultiFileInfo(const PdfNativeTable &table, unique_ptr<FunctionData> bind)
+	    : PdfNativeTable(table), decode_bind(std::move(bind)) {
 	}
 	static unique_ptr<MultiFileReaderInterface> CreateInterface(ClientContext &) {
 		throw InternalException("PDF multi-file binding requires its extraction descriptor");
 	}
 	unique_ptr<MultiFileReaderInterface> Copy() override {
-		return make_uniq<PdfNativeMultiFileInfo>(info, nullptr, types, names, ignore_errors);
+		return make_uniq<PdfNativeMultiFileInfo>(*this, nullptr);
 	}
 	unique_ptr<BaseFileReaderOptions> InitializeOptions(ClientContext &, optional_ptr<TableFunctionInfo>) override {
 		return make_uniq<BaseFileReaderOptions>();
@@ -228,7 +228,7 @@ public:
 		return true;
 	}
 	unique_ptr<TableFunctionData> InitializeBindData(MultiFileBindData &, unique_ptr<BaseFileReaderOptions>) override {
-		return make_uniq<PdfNativeBindData>(info, std::move(decode_bind), types, names, ignore_errors);
+		return make_uniq<PdfNativeBindData>(*this, std::move(decode_bind));
 	}
 	void BindReader(ClientContext &, vector<LogicalType> &return_types, vector<Identifier> &return_names,
 	                MultiFileBindData &) override {
@@ -259,11 +259,7 @@ public:
 	}
 
 private:
-	const PdfNativeFunctionInfo &info;
 	unique_ptr<FunctionData> decode_bind;
-	vector<LogicalType> types;
-	vector<Identifier> names;
-	bool ignore_errors;
 };
 
 TableFunction MakeNativePdfReader(shared_ptr<PdfNativeFunctionInfo> info) {
@@ -280,8 +276,8 @@ TableFunction MakeNativePdfReader(shared_ptr<PdfNativeFunctionInfo> info) {
 		for (auto &path : info.take_files(*decode_bind)) {
 			paths.emplace_back(std::move(path));
 		}
-		auto multi_file_interface =
-		    make_uniq<PdfNativeMultiFileInfo>(info, std::move(decode_bind), types, names, IgnoresErrors(input));
+		auto multi_file_interface = make_uniq<PdfNativeMultiFileInfo>(
+		    PdfNativeTable {info, types, names, IgnoresErrors(input)}, std::move(decode_bind));
 		MultiFileOptions options;
 		options.auto_detect_hive_partitioning = false;
 		return MultiFileFunction<PdfNativeMultiFileInfo>::MultiFileBindInternal(

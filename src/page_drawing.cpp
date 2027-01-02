@@ -3,6 +3,7 @@
 // MUST NOT include duckdb.hpp, for the reason given in poppler_private_ops.cpp.
 
 #include "page_drawing.hpp"
+#include "box_geometry.hpp"
 #include "poppler_compat.hpp"
 
 #include "GfxFont.h"
@@ -168,10 +169,7 @@ private:
 		double display_x, display_y;
 		state.transform(x, y, &display_x, &display_y);
 		const auto point = to_page ? Apply(*to_page, display_x, display_y) : std::make_pair(display_x, display_y);
-		area.x0 = std::min(area.x0, point.first);
-		area.x1 = std::max(area.x1, point.first);
-		area.y0 = std::min(area.y0, point.second);
-		area.y1 = std::max(area.y1, point.second);
+		GrowBox(area, Area {point.first, point.second, point.first, point.second});
 	}
 	static Area Nothing() {
 		constexpr double beyond_any_page = std::numeric_limits<double>::max();
@@ -209,8 +207,12 @@ private:
 	}
 };
 
-std::optional<GooString> OptionalPassword(const std::string &password) {
-	return password.empty() ? std::optional<GooString>() : std::optional<GooString>(GooString(password));
+// The page as it is shown, with its annotations.
+PageDrawing DrawAsShown(PDFDoc &doc, int page) {
+	DrawingOutput output;
+	doc.displayPageSlice(&output, page + 1, 72, 72, /*rotate=*/0, /*useMediaBox=*/false, /*crop=*/true,
+	                     /*printing=*/false, -1, -1, -1, -1);
+	return std::move(output.drawing);
 }
 
 } // namespace
@@ -218,11 +220,9 @@ std::optional<GooString> OptionalPassword(const std::string &password) {
 bool ShowsMoreThanText(PDFDoc &doc, int page) {
 	// Lines and boxes frame text. This many of them draw something.
 	constexpr size_t MAX_FRAMES = 100;
-	DrawingOutput output;
-	doc.displayPageSlice(&output, page + 1, 72, 72, /*rotate=*/0, /*useMediaBox=*/false, /*crop=*/true,
-	                     /*printing=*/false, -1, -1, -1, -1);
-	const auto &shapes = output.drawing.shapes;
-	const auto &strings = output.drawing.strings;
+	const PageDrawing drawing = DrawAsShown(doc, page);
+	const auto &shapes = drawing.shapes;
+	const auto &strings = drawing.strings;
 	return shapes.size() > MAX_FRAMES ||
 	       std::any_of(shapes.begin(), shapes.end(), [](const DrawnShape &shape) { return !shape.is_simple; }) ||
 	       std::any_of(strings.begin(), strings.end(), [](const DrawnString &string) {
@@ -232,17 +232,15 @@ bool ShowsMoreThanText(PDFDoc &doc, int page) {
 }
 
 double ScanDotsPerInch(PDFDoc &doc, int page) {
-	DrawingOutput output;
-	doc.displayPageSlice(&output, page + 1, 72, 72, /*rotate=*/0, /*useMediaBox=*/false, /*crop=*/true,
-	                     /*printing=*/false, -1, -1, -1, -1);
+	const PageDrawing drawing = DrawAsShown(doc, page);
 	double dots_per_inch = 0.0;
-	for (const auto &shape : output.drawing.shapes) {
+	for (const auto &shape : drawing.shapes) {
 		if (!shape.is_simple && shape.dots_per_inch <= 0) {
 			return 0.0; // a drawing has no dots
 		}
 		dots_per_inch = std::max(dots_per_inch, shape.dots_per_inch);
 	}
-	return output.drawing.has_visible_text ? 0.0 : dots_per_inch;
+	return drawing.has_visible_text ? 0.0 : dots_per_inch;
 }
 
 std::vector<PageDrawing> ReadPageDrawings(const std::string &pdf_bytes, const std::string &password,

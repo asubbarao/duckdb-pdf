@@ -96,13 +96,11 @@ QPDFObjectHandle PageChecker::Find(const Scope &scope, const std::string &catego
 		return QPDFObjectHandle::newNull();
 	}
 	const std::string name = "/" + operands.back().text;
-	auto own = scope.resources;
-	auto found = own.getKeyIfDict(category).getKeyIfDict(name);
+	auto found = scope.resources.getKeyIfDict(category).getKeyIfDict(name);
 	if (!found.isNull()) {
 		return found;
 	}
-	auto fallback = scope.inherited;
-	found = fallback.getKeyIfDict(category).getKeyIfDict(name);
+	found = scope.inherited.getKeyIfDict(category).getKeyIfDict(name);
 	if (!found.isNull()) {
 		checker.Broken(OWN_RESOURCES, category + " " + name, 0, page);
 	}
@@ -367,15 +365,13 @@ void PageChecker::CheckImage(QPDFObjectHandle image, const Scope &scope, const S
 	if (dict.hasKey("/OPI")) {
 		checker.Broken(NO_OPI, "has OPI", image, page);
 	}
-	auto interpolate = dict.getKey("/Interpolate");
-	if (interpolate.isBool() && interpolate.getBoolValue()) {
+	if (IsTrue(dict.getKey("/Interpolate"))) {
 		checker.Broken(NO_INTERPOLATE, "Interpolate true", image, page);
 	}
 	if (dict.getKey("/Intent").isName()) {
 		CheckIntent(dict.getKey("/Intent").getName().substr(1), image);
 	}
-	auto stencil = dict.getKey("/ImageMask");
-	const bool is_stencil = stencil.isBool() && stencil.getBoolValue();
+	const bool is_stencil = IsTrue(dict.getKey("/ImageMask"));
 	auto bits = dict.getKey("/BitsPerComponent");
 	if (bits.isInteger()) {
 		const long long n = bits.getIntValue();
@@ -403,13 +399,10 @@ void PageChecker::CheckImage(QPDFObjectHandle image, const Scope &scope, const S
 	for (auto &part : {mask, dict.getKey("/Mask")}) {
 		if (part.isStream() && seen.insert(part.getObjGen()).second) {
 			auto part_bits = part.getDict().getKey("/BitsPerComponent");
-			auto part_interpolate = part.getDict().getKey("/Interpolate");
-			if (part_interpolate.isBool() && part_interpolate.getBoolValue()) {
+			if (IsTrue(part.getDict().getKey("/Interpolate"))) {
 				checker.Broken(NO_INTERPOLATE, "mask with Interpolate true", part, page);
 			}
-			auto part_stencil = part.getDict().getKey("/ImageMask");
-			if (part_stencil.isBool() && part_stencil.getBoolValue() && part_bits.isInteger() &&
-			    part_bits.getIntValue() != 1) {
+			if (IsTrue(part.getDict().getKey("/ImageMask")) && part_bits.isInteger() && part_bits.getIntValue() != 1) {
 				checker.Broken(IMAGE_BITS, "mask with " + part_bits.unparse() + " bits", part, page);
 			}
 		}

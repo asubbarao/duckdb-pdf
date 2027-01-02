@@ -12,13 +12,6 @@ namespace pdf {
 // OCR bridge — poppler render (this TU) + tesseract/leptonica (ocr_ops TU)
 //===--------------------------------------------------------------------===//
 
-pdf_ocr::ImageFormat PopplerFormatToOcr(poppler::image::format_enum fmt) {
-	if (fmt == poppler::image::format_rgb24) {
-		return pdf_ocr::ImageFormat::RGB24;
-	}
-	return pdf_ocr::ImageFormat::ARGB32;
-}
-
 pdf_ocr::Options MakeOcrOptions(const PdfOptions &po, bool best_effort) {
 	pdf_ocr::Options o;
 	o.language = po.ocr_language;
@@ -105,22 +98,11 @@ bool NativeLayerIsAStampOverAScan(const PdfPage &page, const std::vector<pdf_pag
 		return false;
 	}
 	poppler::image img = RenderPageForOcr(page.get(), STAMP_PROBE_DPI);
-	if (!img.is_valid() || img.width() <= 0 || img.height() <= 0) {
+	if (!img.is_valid()) {
 		return false;
 	}
 	const int w = img.width();
 	const int h = img.height();
-	const auto format = img.format();
-	int bytes_per_pixel;
-	if (format == poppler::image::format_argb32) {
-		bytes_per_pixel = 4;
-	} else if (format == poppler::image::format_rgb24) {
-		bytes_per_pixel = 3;
-	} else if (format == poppler::image::format_gray8) {
-		bytes_per_pixel = 1;
-	} else {
-		return false;
-	}
 	std::vector<char> inside_native(static_cast<size_t>(w) * static_cast<size_t>(h), 0);
 	const double scale = STAMP_PROBE_DPI / 72.0;
 	for (auto &b : boxes) {
@@ -142,16 +124,9 @@ bool NativeLayerIsAStampOverAScan(const PdfPage &page, const std::vector<pdf_pag
 			if (inside_native[static_cast<size_t>(y) * w + x]) {
 				continue;
 			}
-			const unsigned char *px = row + static_cast<size_t>(x) * bytes_per_pixel;
-			int luminance;
-			if (bytes_per_pixel == 1) {
-				luminance = px[0];
-			} else if (bytes_per_pixel == 4) {
-				// argb32 in little-endian memory order is B,G,R,A.
-				luminance = (px[2] * 299 + px[1] * 587 + px[0] * 114) / 1000;
-			} else {
-				luminance = (px[0] * 299 + px[1] * 587 + px[2] * 114) / 1000;
-			}
+			// argb32, Poppler's default, is B,G,R,A in little-endian memory order.
+			const unsigned char *px = row + static_cast<size_t>(x) * 4;
+			const int luminance = (px[2] * 299 + px[1] * 587 + px[0] * 114) / 1000;
 			// At the probe's low dpi a type stroke is a grey pixel, not a black one.
 			if (luminance < 192) {
 				ink++;
@@ -246,6 +221,11 @@ size_t ReadableWordCount(const std::vector<pdf_page::Word> &boxes) {
 	return n;
 }
 
+static bool IsAlphanumeric(utf8proc_category_t category) {
+	return (category >= UTF8PROC_CATEGORY_LU && category <= UTF8PROC_CATEGORY_LO) ||
+	       (category >= UTF8PROC_CATEGORY_ND && category <= UTF8PROC_CATEGORY_NO);
+}
+
 // A short text layer made of dashes, rules, or other stamps is not useful page
 // content. Count only whitespace-delimited tokens that contain a Unicode letter
 // or number; punctuation-only tokens do not make a layer readable.
@@ -270,9 +250,7 @@ static size_t AlphanumericWordCount(const string &text) {
 				count++;
 				token_has_alphanumeric = false;
 			}
-		} else if ((category >= UTF8PROC_CATEGORY_LU && category <= UTF8PROC_CATEGORY_LO) ||
-		           category == UTF8PROC_CATEGORY_ND || category == UTF8PROC_CATEGORY_NL ||
-		           category == UTF8PROC_CATEGORY_NO) {
+		} else if (IsAlphanumeric(category)) {
 			token_has_alphanumeric = true;
 		}
 	}
@@ -314,40 +292,22 @@ bool AutoOcrWantsPageText(const PdfPage &page, const string &native) {
 	return NativeLayerIsAStampOverAScan(page, MergeSpacelessBoxes(page.Words()));
 }
 
-size_t GlyphCount(const string &s) {
-	size_t n = 0;
-	for (unsigned char c : s) {
-		if (!std::isspace(c)) {
-			n++;
-		}
-	}
-	return n;
+bool OcrReadMore(const string &ocr, const string &native) {
+	const auto glyphs = std::count_if(ocr.begin(), ocr.end(), [](unsigned char c) { return !std::isspace(c); });
+	return static_cast<size_t>(glyphs) > TallyGlyphs(native).readable;
 }
 
-size_t ReadableGlyphCount(const string &s) {
-	return TallyGlyphs(s).readable;
-}
-
-static pdf_ocr::TextResult OcrBitmapText(const poppler::image &img, const pdf_ocr::Options &opt) {
+// `recognize` is pdf_ocr::RecognizeText or RecognizeWords.
+template <class Result>
+static Result OcrBitmap(const poppler::image &img, const pdf_ocr::Options &opt,
+                        Result (*recognize)(const unsigned char *, int, int, int, pdf_ocr::ImageFormat,
+                                            const pdf_ocr::Options &)) {
 	if (!img.is_valid()) {
-		return pdf_ocr::TextResult();
+		return Result();
 	}
 	try {
-		return pdf_ocr::RecognizeText(reinterpret_cast<const unsigned char *>(img.const_data()), img.width(),
-		                              img.height(), img.bytes_per_row(), PopplerFormatToOcr(img.format()), opt);
-	} catch (const std::exception &e) {
-		pdf_interrupt::Check(); // a cancelled query looks like a failure
-		throw IOException("%s", string(e.what()));
-	}
-}
-
-static pdf_ocr::WordsResult OcrBitmapWords(const poppler::image &img, const pdf_ocr::Options &opt) {
-	if (!img.is_valid()) {
-		return pdf_ocr::WordsResult();
-	}
-	try {
-		return pdf_ocr::RecognizeWords(reinterpret_cast<const unsigned char *>(img.const_data()), img.width(),
-		                               img.height(), img.bytes_per_row(), PopplerFormatToOcr(img.format()), opt);
+		return recognize(reinterpret_cast<const unsigned char *>(img.const_data()), img.width(), img.height(),
+		                 img.bytes_per_row(), pdf_ocr::ImageFormat::ARGB32, opt);
 	} catch (const std::exception &e) {
 		pdf_interrupt::Check(); // a cancelled query looks like a failure
 		throw IOException("%s", string(e.what()));
@@ -356,27 +316,15 @@ static pdf_ocr::WordsResult OcrBitmapWords(const poppler::image &img, const pdf_
 
 bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<pdf_page::Word> &boxes,
                       pdf_ocr::WordsResult &ocr) {
-	boxes.clear();
 	ocr = pdf_ocr::WordsResult();
-	if (opt.force_ocr) {
-		// Probe native first so best_effort can stay false on image-only pages
-		// (loud missing-model error under explicit ocr:=true).
-		boxes = MergeSpacelessBoxes(page.Words());
-		const bool has_native = !boxes.empty();
-		ocr = OcrPageWords(page, opt, /*best_effort=*/has_native);
-		if (!ocr.words.empty()) {
-			boxes.clear();
-			return true;
-		}
-		return false;
-	}
 	boxes = MergeSpacelessBoxes(page.Words());
-	if (!opt.auto_ocr || !AutoOcrWantsPage(page, boxes)) {
+	if (!opt.force_ocr && (!opt.auto_ocr || !AutoOcrWantsPage(page, boxes))) {
 		return false;
 	}
-	ocr = OcrPageWords(page, opt, /*best_effort=*/true);
+	// Under explicit ocr:=true a missing model is an error on a page without native text.
+	ocr = OcrPageWords(page, opt, /*best_effort=*/!opt.force_ocr || !boxes.empty());
 	// Over a stamp, OCR wins only when it read more than the stamp itself.
-	if (ocr.words.size() <= ReadableWordCount(boxes)) {
+	if (ocr.words.size() <= (opt.force_ocr ? 0 : ReadableWordCount(boxes))) {
 		ocr.words.clear();
 		return false;
 	}
@@ -384,14 +332,7 @@ bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<pd
 	return true;
 }
 
-// Render a poppler page and OCR it with tesseract, honoring engine knobs plus
-// the preprocessing and confidence-retry toggles on PdfOptions. When retry is
-// on and the first pass is low-confidence at a sub-400 dpi render, we re-render
-// at 2x dpi and keep whichever pass scored higher. Returns text + MeanTextConf.
-// The 55 threshold is Tesseract's MeanTextConf scale. Vision's line confidence
-// is not comparable and Vision does not gain from a larger render, so a retry
-// there would only double the work.
-static bool RetryAtDoubleDpi(const PdfOptions &po, pdf_ocr::Backend reader, int confidence) {
+bool RetryAtDoubleDpi(const PdfOptions &po, pdf_ocr::Backend reader, int confidence) {
 	return po.ocr_retry && reader == pdf_ocr::Backend::Tesseract && confidence < 55 && po.ocr_dpi < 400;
 }
 
@@ -519,6 +460,11 @@ static string TextWithDrawnRows(const std::vector<LayoutWord> &words, const std:
 static pdf_ocr::TextResult OcrPageLaidOut(const PdfPage &page, const PdfOptions &po, bool best_effort,
                                           int32_t *dpi_used) {
 	const auto read = OcrPageWords(page, po, best_effort, dpi_used);
+	pdf_ocr::TextResult out;
+	out.confidence = read.confidence;
+	out.backend_used = read.backend_used;
+	out.unread = read.unread;
+	out.missing_language = read.missing_language;
 	std::vector<LayoutWord> words;
 	words.reserve(read.words.size());
 	for (auto &word : read.words) {
@@ -531,12 +477,7 @@ static pdf_ocr::TextResult OcrPageLaidOut(const PdfPage &page, const PdfOptions 
 		}
 	}
 	if (!words.empty() && line_of.size() == words.size() && !LayoutScanHasRows(words, line_of)) {
-		pdf_ocr::TextResult out;
 		out.text = TextWithDrawnRows(words, line_of, RulesOnScan(read));
-		out.confidence = read.confidence;
-		out.backend_used = read.backend_used;
-		out.unread = read.unread;
-		out.missing_language = read.missing_language;
 		return out;
 	}
 	// The layout looks for columns of text and would part a drawn table between its own.
@@ -554,12 +495,7 @@ static pdf_ocr::TextResult OcrPageLaidOut(const PdfPage &page, const PdfOptions 
 	if (read.rotation % 180 != 0) {
 		std::swap(size.first, size.second);
 	}
-	pdf_ocr::TextResult out;
 	out.text = LayoutPageText(words, size.first, size.second);
-	out.confidence = read.confidence;
-	out.backend_used = read.backend_used;
-	out.unread = read.unread;
-	out.missing_language = read.missing_language;
 	return out;
 }
 
@@ -574,29 +510,14 @@ pdf_ocr::TextResult OcrPageResult(const PdfPage &page, const PdfOptions &po, boo
 	if (opt.backend != pdf_ocr::Backend::External && LayoutIsAuto(po.layout) && has_spaces) {
 		return OcrPageLaidOut(page, po, best_effort, dpi_used);
 	}
-	auto [first, dpi] = OcrAtCandidateDpis<pdf_ocr::TextResult>(page, po, [&](int32_t candidate_dpi) {
-		auto dpi_opt = opt;
-		dpi_opt.dpi = candidate_dpi;
-		return OcrBitmapText(RenderPageForOcr(page.get(), candidate_dpi), dpi_opt);
+	auto [best, dpi] = OcrAtBestDpi<pdf_ocr::TextResult>(page, po, [&](int32_t candidate_dpi) {
+		opt.dpi = candidate_dpi;
+		return OcrBitmap(RenderPageForOcr(page.get(), candidate_dpi), opt, pdf_ocr::RecognizeText);
 	});
-	if (dpi_used)
+	if (dpi_used) {
 		*dpi_used = dpi;
-	if (po.ocr_dpi_was_list)
-		return first;
-	if (RetryAtDoubleDpi(po, first.backend_used, first.confidence)) {
-		auto opt2 = opt;
-		opt2.dpi = dpi * 2;
-		poppler::image img2 = RenderPageForOcr(page.get(), dpi * 2);
-		pdf_ocr::TextResult second = OcrBitmapText(img2, opt2);
-		if (second.confidence > first.confidence) {
-			if (dpi_used)
-				*dpi_used = dpi * 2;
-			return second;
-		}
 	}
-	if (dpi_used)
-		*dpi_used = dpi;
-	return first;
+	return std::move(best);
 }
 
 vector<string> AlphanumericTokens(const string &text) {
@@ -619,11 +540,7 @@ vector<string> AlphanumericTokens(const string &text) {
 			continue;
 		}
 		i += static_cast<size_t>(byte_count);
-		const auto category = utf8proc_category(codepoint);
-		const bool alphanumeric = (category >= UTF8PROC_CATEGORY_LU && category <= UTF8PROC_CATEGORY_LO) ||
-		                          category == UTF8PROC_CATEGORY_ND || category == UTF8PROC_CATEGORY_NL ||
-		                          category == UTF8PROC_CATEGORY_NO;
-		if (!alphanumeric) {
+		if (!IsAlphanumeric(utf8proc_category(codepoint))) {
 			finish_token();
 			continue;
 		}
@@ -645,10 +562,6 @@ double LayerAgreement(const string &layer, const string &ocr) {
 		matched += ocr_words.count(token);
 	}
 	return layer_tokens.empty() ? 1.0 : static_cast<double>(matched) / layer_tokens.size();
-}
-
-static string OcrPage(const PdfPage &page, const PdfOptions &po, bool best_effort) {
-	return OcrPageResult(page, po, best_effort).text;
 }
 
 // Marks the words of a Hebrew or Arabic page, whose letters OCR gives in typed order, so
@@ -693,50 +606,31 @@ static void MarkRightToLeft(std::vector<pdf_ocr::Word> &words) {
 
 pdf_ocr::WordsResult OcrPageWords(const PdfPage &page, const PdfOptions &po, bool best_effort, int32_t *dpi_used) {
 	auto opt = MakeOcrOptions(po, best_effort);
-	std::vector<std::pair<int32_t, double>> raster_heights;
-	auto [first, dpi] = OcrAtCandidateDpis<pdf_ocr::WordsResult>(page, po, [&](int32_t candidate_dpi) {
-		auto dpi_opt = opt;
-		dpi_opt.dpi = candidate_dpi;
-		auto image = RenderPageForOcr(page.get(), candidate_dpi);
-		raster_heights.emplace_back(candidate_dpi, image.height() * 72.0 / candidate_dpi);
-		return OcrBitmapWords(image, dpi_opt);
+	auto [best, dpi] = OcrAtBestDpi<pdf_ocr::WordsResult>(page, po, [&](int32_t candidate_dpi) {
+		opt.dpi = candidate_dpi;
+		const auto image = RenderPageForOcr(page.get(), candidate_dpi);
+		auto read = OcrBitmap(image, opt, pdf_ocr::RecognizeWords);
+		// From the raster, whose y goes up, to the page, whose y goes down.
+		const double height = image.height() * 72.0 / candidate_dpi;
+		const auto flip = [&](double &y0, double &y1) {
+			const double top = height - y1;
+			y1 = height - y0;
+			y0 = top;
+		};
+		for (auto &word : read.words) {
+			flip(word.y0, word.y1);
+			flip(word.upright.y0, word.upright.y1);
+		}
+		for (auto &rule : read.rules) {
+			flip(rule.y0, rule.y1);
+		}
+		return read;
 	});
-	double raster_height_points = 0;
-	for (const auto &candidate : raster_heights) {
-		if (candidate.first == dpi) {
-			raster_height_points = candidate.second;
-			break;
-		}
-	}
-	if (!po.ocr_dpi_was_list && RetryAtDoubleDpi(po, first.backend_used, first.confidence)) {
-		auto opt2 = opt;
-		opt2.dpi = dpi * 2;
-		poppler::image img2 = RenderPageForOcr(page.get(), dpi * 2);
-		pdf_ocr::WordsResult second = OcrBitmapWords(img2, opt2);
-		if (second.confidence > first.confidence) {
-			first = std::move(second);
-			dpi *= 2;
-			raster_height_points = img2.height() * 72.0 / dpi;
-		}
-	}
 	if (dpi_used) {
 		*dpi_used = dpi;
 	}
-	// From the raster, whose y goes up, to the page, whose y goes down.
-	auto flip = [&](double &y0, double &y1) {
-		const double top = raster_height_points - y1;
-		y1 = raster_height_points - y0;
-		y0 = top;
-	};
-	for (auto &word : first.words) {
-		flip(word.y0, word.y1);
-		flip(word.upright.y0, word.upright.y1);
-	}
-	for (auto &rule : first.rules) {
-		flip(rule.y0, rule.y1);
-	}
-	MarkRightToLeft(first.words);
-	return std::move(first);
+	MarkRightToLeft(best.words);
+	return std::move(best);
 }
 
 } // namespace pdf

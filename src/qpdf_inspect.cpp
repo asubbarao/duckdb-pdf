@@ -28,8 +28,7 @@ std::vector<Annotation> ReadAnnotations(const std::string &pdf_bytes, const std:
 	std::vector<Annotation> annotations;
 	QPDF doc;
 	OpenQpdfBytes(doc, pdf_bytes, password);
-	QPDFPageDocumentHelper doc_pages(doc);
-	auto pages = doc_pages.getAllPages();
+	auto pages = QPDFPageDocumentHelper(doc).getAllPages();
 	for (size_t page_idx = 0; page_idx < pages.size(); page_idx++) {
 		pdf_interrupt::Check();
 		for (auto &annot : pages[page_idx].getAnnotations()) {
@@ -61,17 +60,25 @@ std::vector<Annotation> ReadAnnotations(const std::string &pdf_bytes, const std:
 
 namespace {
 
-static void CollectOutlinePages(QPDFOutlineObjectHelper &item, const std::map<QPDFObjGen, int> &page_numbers,
-                                std::vector<int> &pages) {
-	auto dest_page = item.getDestPage();
-	int page_number = 0;
-	if (!dest_page.isNull()) {
-		auto page_it = page_numbers.find(dest_page.getObjGen());
-		if (page_it != page_numbers.end()) {
-			page_number = page_it->second;
-		}
+// The 1-based number of every page.
+std::map<QPDFObjGen, int> PageNumbers(QPDF &doc) {
+	std::map<QPDFObjGen, int> numbers;
+	for (auto &page : QPDFPageDocumentHelper(doc).getAllPages()) {
+		pdf_interrupt::Check();
+		numbers.emplace(page.getObjectHandle().getObjGen(), static_cast<int>(numbers.size()) + 1);
 	}
-	pages.push_back(page_number);
+	return numbers;
+}
+
+// Zero for what is not a page of the document.
+int NumberOf(const std::map<QPDFObjGen, int> &page_numbers, QPDFObjectHandle page) {
+	const auto found = page_numbers.find(page.getObjGen());
+	return found == page_numbers.end() ? 0 : found->second;
+}
+
+void CollectOutlinePages(QPDFOutlineObjectHelper &item, const std::map<QPDFObjGen, int> &page_numbers,
+                         std::vector<int> &pages) {
+	pages.push_back(NumberOf(page_numbers, item.getDestPage()));
 	for (auto &child : item.getKids()) {
 		CollectOutlinePages(child, page_numbers, pages);
 	}
@@ -82,14 +89,7 @@ static void CollectOutlinePages(QPDFOutlineObjectHelper &item, const std::map<QP
 std::vector<int> ReadOutlinePages(const std::string &pdf_bytes, const std::string &password) {
 	QPDF doc;
 	OpenQpdfBytes(doc, pdf_bytes, password);
-	QPDFPageDocumentHelper doc_pages(doc);
-	std::map<QPDFObjGen, int> page_numbers;
-	auto pages = doc_pages.getAllPages();
-	for (size_t page_idx = 0; page_idx < pages.size(); page_idx++) {
-		pdf_interrupt::Check();
-		page_numbers[pages[page_idx].getObjectHandle().getObjGen()] = static_cast<int>(page_idx + 1);
-	}
-
+	const auto page_numbers = PageNumbers(doc);
 	std::vector<int> outline_pages;
 	QPDFOutlineDocumentHelper outlines(doc);
 	for (auto &item : outlines.getTopLevelOutlines()) {
@@ -117,64 +117,31 @@ std::string StructureRole(QPDFObjectHandle role_map, const std::string &tag) {
 	std::string role = tag;
 	std::set<std::string> seen;
 	while (!IsStandardStructureRole(role) && seen.insert(role).second) {
-		QPDFObjectHandle mapped;
-		try {
-			mapped = role_map.getKey("/" + role);
-		} catch (const std::exception &) {
-			break;
-		}
+		auto mapped = role_map.getKeyIfDict("/" + role);
 		if (!mapped.isName()) {
 			break;
 		}
-		std::string next = mapped.getName();
-		if (!next.empty() && next[0] == '/') {
-			next.erase(0, 1);
-		}
-		if (next == role) {
-			break;
-		}
-		role = next;
+		role = mapped.getName().substr(1);
 	}
 	return role;
 }
 
-int StructurePage(QPDF &doc, const std::map<QPDFObjGen, int> &page_numbers, QPDFObjectHandle page) {
-	if (page.isNull()) {
-		return 0;
-	}
-	auto page_it = page_numbers.find(page.getObjGen());
-	if (page_it != page_numbers.end()) {
-		return page_it->second;
-	}
-	try {
-		return doc.findPage(page) + 1;
-	} catch (const std::exception &) {
-		return 0;
-	}
-}
-
-struct StructureChild {
-	QPDFObjectHandle object;
-	int inherited_page = 0;
-};
-
 // Flatten nested /K arrays while keeping structure children separate from
 // direct marked-content entries. The cap bounds malformed array cycles too.
-void CollectStructureChildren(const QPDFObjectHandle &key, int inherited_page, std::vector<StructureChild> &children,
+void CollectStructureChildren(const QPDFObjectHandle &key, std::vector<QPDFObjectHandle> &children,
                               std::vector<int> &mcids) {
 	struct Pending {
 		QPDFObjectHandle object;
-		int page;
 		int depth;
 	};
 	std::vector<Pending> pending;
-	pending.push_back({key, inherited_page, 0});
+	pending.push_back({key, 0});
 	QPDFObjGen::set seen_arrays;
 	int steps = 0;
 	while (!pending.empty() && steps++ < STRUCTURE_DEPTH_CAP * 4096) {
 		auto item = std::move(pending.back());
 		pending.pop_back();
-		if (item.depth > STRUCTURE_DEPTH_CAP || item.object.isNull()) {
+		if (item.depth > STRUCTURE_DEPTH_CAP) {
 			continue;
 		}
 		if (item.object.isArray()) {
@@ -183,7 +150,7 @@ void CollectStructureChildren(const QPDFObjectHandle &key, int inherited_page, s
 			}
 			int n = item.object.getArrayNItems();
 			for (int i = n - 1; i >= 0; i--) {
-				pending.push_back({item.object.getArrayItem(i), item.page, item.depth + 1});
+				pending.push_back({item.object.getArrayItem(i), item.depth + 1});
 			}
 			continue;
 		}
@@ -194,10 +161,9 @@ void CollectStructureChildren(const QPDFObjectHandle &key, int inherited_page, s
 		if (!item.object.isDictionary()) {
 			continue;
 		}
-		auto type = item.object.getKey("/Type");
 		if (item.object.getKey("/S").isName()) {
-			children.push_back({item.object, item.page});
-		} else if (!(type.isName() && type.isNameAndEquals("/OBJR"))) {
+			children.push_back(item.object);
+		} else if (!item.object.getKey("/Type").isNameAndEquals("/OBJR")) {
 			auto mcid = item.object.getKey("/MCID");
 			if (mcid.isInteger()) {
 				mcids.push_back(mcid.getIntValueAsInt());
@@ -217,17 +183,11 @@ std::vector<StructureElement> ReadStructure(const std::string &pdf_bytes, const 
 		return rows;
 	}
 	QPDFObjectHandle role_map = structure_root.getKey("/RoleMap");
-	QPDFPageDocumentHelper doc_pages(doc);
-	std::map<QPDFObjGen, int> page_numbers;
-	auto pages = doc_pages.getAllPages();
-	for (size_t page_idx = 0; page_idx < pages.size(); page_idx++) {
-		pdf_interrupt::Check();
-		page_numbers[pages[page_idx].getObjectHandle().getObjGen()] = static_cast<int>(page_idx + 1);
-	}
+	const auto page_numbers = PageNumbers(doc);
 
-	std::vector<StructureChild> root_children;
+	std::vector<QPDFObjectHandle> root_children;
 	std::vector<int> ignored_mcids;
-	CollectStructureChildren(structure_root.getKey("/K"), 0, root_children, ignored_mcids);
+	CollectStructureChildren(structure_root.getKey("/K"), root_children, ignored_mcids);
 	struct Pending {
 		QPDFObjectHandle object;
 		int depth;
@@ -236,55 +196,34 @@ std::vector<StructureElement> ReadStructure(const std::string &pdf_bytes, const 
 	};
 	std::vector<Pending> pending;
 	for (auto it = root_children.rbegin(); it != root_children.rend(); ++it) {
-		pending.push_back({it->object, 0, 0, it->inherited_page});
+		pending.push_back({*it, 0, 0, 0});
 	}
 	QPDFObjGen::set visited;
 	int steps = 0;
 	while (!pending.empty() && steps++ < STRUCTURE_DEPTH_CAP * 4096) {
 		auto item = std::move(pending.back());
 		pending.pop_back();
-		if (item.depth > STRUCTURE_DEPTH_CAP || !item.object.isDictionary()) {
-			continue;
-		}
 		if (!visited.add(item.object.getObjGen())) {
-			continue;
-		}
-		auto s = item.object.getKey("/S");
-		if (!s.isName()) {
 			continue;
 		}
 		StructureElement row;
 		row.depth = item.depth;
 		row.parent_ord = item.parent_ord;
-		std::string raw_tag = s.getName();
-		row.tag = !raw_tag.empty() && raw_tag[0] == '/' ? raw_tag.substr(1) : raw_tag;
+		row.tag = item.object.getKey("/S").getName().substr(1);
 		row.role = StructureRole(role_map, row.tag);
-		row.page = item.inherited_page;
-		auto page = item.object.getKey("/Pg");
-		if (!page.isNull()) {
-			int page_number = StructurePage(doc, page_numbers, page);
-			if (page_number > 0) {
-				row.page = page_number;
-			}
-		}
-		for (auto field : {std::make_pair("/Alt", &row.has_alt), std::make_pair("/ActualText", &row.has_actual_text),
-		                   std::make_pair("/Lang", &row.has_lang)}) {
-			auto value = item.object.getKey(field.first);
-			if (!value.isString()) {
-				continue;
-			}
-			std::string text = value.getUTF8Value();
-			if (field.second == &row.has_alt) {
-				row.alt = std::move(text);
-			} else if (field.second == &row.has_actual_text) {
-				row.actual_text = std::move(text);
-			} else {
-				row.lang = std::move(text);
-			}
-			*field.second = true;
-		}
-		std::vector<StructureChild> children;
-		CollectStructureChildren(item.object.getKey("/K"), row.page, children, row.mcids);
+		const int own_page = NumberOf(page_numbers, item.object.getKey("/Pg"));
+		const int page = own_page > 0 ? own_page : item.inherited_page;
+		row.page = page;
+		auto read_text = [&](const char *key, bool &has_text, std::string &text) {
+			auto value = item.object.getKey(key);
+			has_text = value.isString();
+			text = has_text ? value.getUTF8Value() : std::string();
+		};
+		read_text("/Alt", row.has_alt, row.alt);
+		read_text("/ActualText", row.has_actual_text, row.actual_text);
+		read_text("/Lang", row.has_lang, row.lang);
+		std::vector<QPDFObjectHandle> children;
+		CollectStructureChildren(item.object.getKey("/K"), children, row.mcids);
 		int ord = static_cast<int>(rows.size()) + 1;
 		row.ord = ord;
 		rows.push_back(std::move(row));
@@ -292,7 +231,7 @@ std::vector<StructureElement> ReadStructure(const std::string &pdf_bytes, const 
 			continue;
 		}
 		for (auto it = children.rbegin(); it != children.rend(); ++it) {
-			pending.push_back({it->object, item.depth + 1, ord, it->inherited_page});
+			pending.push_back({*it, item.depth + 1, ord, page});
 		}
 	}
 	return rows;
@@ -344,32 +283,23 @@ DocumentStats InspectDocument(const std::string &pdf_bytes, const std::string &p
 		}
 	}
 
-	int R = 0, P = 0, V = 0;
+	// Without encryption qpdf leaves the numbers and methods as they are, and allows everything.
 	QPDF::encryption_method_e stream_m = QPDF::e_none, string_m = QPDF::e_none, file_m = QPDF::e_none;
-	s.is_encrypted = doc.isEncrypted(R, P, V, stream_m, string_m, file_m);
-	if (s.is_encrypted) {
-		s.enc_R = R;
-		s.enc_P = P;
-		s.enc_V = V;
-		s.stream_method = EncryptionMethodName(stream_m);
-		s.string_method = EncryptionMethodName(string_m);
-		s.file_method = EncryptionMethodName(file_m);
-		s.owner_password_matched = doc.ownerPasswordMatched();
-		s.user_password_matched = doc.userPasswordMatched();
-		s.allow_accessibility = doc.allowAccessibility();
-		s.allow_extract = doc.allowExtractAll();
-		s.allow_print_low = doc.allowPrintLowRes();
-		s.allow_print_high = doc.allowPrintHighRes();
-		s.allow_modify_assembly = doc.allowModifyAssembly();
-		s.allow_modify_form = doc.allowModifyForm();
-		s.allow_modify_annotation = doc.allowModifyAnnotation();
-		s.allow_modify_other = doc.allowModifyOther();
-		s.allow_modify_all = doc.allowModifyAll();
-	} else {
-		s.stream_method = "none";
-		s.string_method = "none";
-		s.file_method = "none";
-	}
+	s.is_encrypted = doc.isEncrypted(s.enc_R, s.enc_P, s.enc_V, stream_m, string_m, file_m);
+	s.stream_method = EncryptionMethodName(stream_m);
+	s.string_method = EncryptionMethodName(string_m);
+	s.file_method = EncryptionMethodName(file_m);
+	s.owner_password_matched = doc.ownerPasswordMatched();
+	s.user_password_matched = doc.userPasswordMatched();
+	s.allow_accessibility = doc.allowAccessibility();
+	s.allow_extract = doc.allowExtractAll();
+	s.allow_print_low = doc.allowPrintLowRes();
+	s.allow_print_high = doc.allowPrintHighRes();
+	s.allow_modify_assembly = doc.allowModifyAssembly();
+	s.allow_modify_form = doc.allowModifyForm();
+	s.allow_modify_annotation = doc.allowModifyAnnotation();
+	s.allow_modify_other = doc.allowModifyOther();
+	s.allow_modify_all = doc.allowModifyAll();
 
 	// Drain any open-time warnings so they don't leak to stderr and so the
 	// caller can surface a count.

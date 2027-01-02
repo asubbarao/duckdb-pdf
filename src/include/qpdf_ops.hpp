@@ -74,17 +74,17 @@ void LimitQpdf();
 void Merge(const std::vector<std::string> &inputs, const std::string &output, const std::string &password);
 
 // Adds `degrees` (a multiple of 90, validated by the caller) to the existing
-// rotation of the selected pages. When all_pages is false, pages_spec is a
-// qpdf-style numeric range ('1-3,7' / 'z' = last / 'r2' = second-to-last);
-// malformed / out-of-range specs throw with qpdf's own descriptive message.
-void Rotate(const std::string &input, const std::string &output, int degrees, bool all_pages,
-            const std::string &pages_spec, const std::string &password);
+// rotation of the selected pages. pages_spec is a qpdf-style numeric range
+// ('1-3,7' / 'z' = last / 'r2' = second-to-last); malformed / out-of-range
+// specs throw with qpdf's own descriptive message.
+void Rotate(const std::string &input, const std::string &output, int degrees, const std::string &pages_spec,
+            const std::string &password);
 
 // Writes one single-page PDF per page as <output_dir>/<stem>_p<N>.pdf
-// (N zero-padded to the page-count width); appends (page, file) per emitted
-// file. The caller validates input/output_dir and computes the stem.
-void Split(const std::string &input, const std::string &output_dir, const std::string &stem,
-           const std::string &password, std::vector<std::pair<int, std::string>> &emitted);
+// (N zero-padded to the page-count width) and returns their paths, in page
+// order. The caller validates input/output_dir and computes the stem.
+std::vector<std::string> Split(const std::string &input, const std::string &output_dir, const std::string &stem,
+                               const std::string &password);
 
 // Structural optimization only: object streams, stream recompression, and
 // linearization ("fast web view"). Image data is carried over as-is.
@@ -117,16 +117,15 @@ void Pages(const std::string &input, const std::string &output, const std::strin
 
 // Extracts each page range in `ranges` (1-based, inclusive [first, last])
 // into its own output PDF at <output_dir>/<stem>_doc<K>.pdf (K 1-based,
-// zero-padded to ranges.size()'s digit width); appends each written path to
-// `emitted`, in range order. Used by pdf_split(mode := 'blank'): the caller (poppler
+// zero-padded to ranges.size()'s digit width); returns the written paths, in
+// range order. Used by pdf_split(mode := 'blank'): the caller (poppler
 // side, split_pdf.cpp) detects blank-page separators and computes the
 // content-page ranges; this function only does the qpdf extraction, exactly
 // like Split above but for arbitrary multi-page ranges instead of one page
 // each. The caller validates input/output_dir and computes stem/ranges; an
 // out-of-bounds or empty range throws (via the error contract).
-void SplitRanges(const std::string &input, const std::string &output_dir, const std::string &stem,
-                 const std::vector<std::pair<int, int>> &ranges, const std::string &password,
-                 std::vector<std::string> &emitted);
+std::vector<std::string> SplitRanges(const std::string &input, const std::string &output_dir, const std::string &stem,
+                                     const std::vector<std::pair<int, int>> &ranges, const std::string &password);
 
 // One entry per AcroForm field. `type` is qpdf's raw field type name
 // ('/Tx', '/Btn', ...) — the caller maps it to display text.

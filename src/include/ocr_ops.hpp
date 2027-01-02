@@ -56,6 +56,7 @@
 //===--------------------------------------------------------------------===//
 #pragma once
 
+#include <algorithm>
 #include <functional>
 #include <string>
 #include <utility>
@@ -139,6 +140,15 @@ struct TextResult {
 // tesseract pixel coordinates using dpi and image height.
 struct Box {
 	double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+
+	// Makes it large enough for another box too.
+	void Add(const Box &other) {
+		*this = {std::min(x0, other.x0), std::min(y0, other.y0), std::max(x1, other.x1), std::max(y1, other.y1)};
+	}
+	bool HoldsMiddleOf(const Box &other) const {
+		const double x = 0.5 * (other.x0 + other.x1), y = 0.5 * (other.y0 + other.y1);
+		return x > x0 && x < x1 && y > y0 && y < y1;
+	}
 };
 
 struct Word {
@@ -172,6 +182,7 @@ struct WordsResult {
 };
 
 struct PdfResult {
+	static constexpr Backend backend_used = Backend::Tesseract; // the one that writes PDF
 	int words = 0;
 	int confidence = 0;
 	// Clockwise degrees the scan was turned before it was read. The text layer is

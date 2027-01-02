@@ -3,8 +3,6 @@
 #include "qpdf_internal.hpp"
 #include "qpdf_text.hpp"
 
-#include <qpdf/Pl_Buffer.hh>
-#include <qpdf/Pl_Flate.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFWriter.hh>
 
@@ -54,18 +52,11 @@ void PageWriter::FinishPage() {
 		return;
 	}
 	auto &doc = document->doc;
-	Pl_Buffer compressed("compressed page");
-	Pl_Flate deflate("page", &compressed, Pl_Flate::a_deflate);
-	deflate.writeString(document->content);
-	deflate.finish();
-	auto content = doc.newStream();
-	content.replaceStreamData(compressed.getString(), QPDFObjectHandle::newName("/FlateDecode"),
-	                          QPDFObjectHandle::newNull());
 	auto page = QPDFObjectHandle::newDictionary();
 	page.replaceKey("/Type", QPDFObjectHandle::newName("/Page"));
 	page.replaceKey("/MediaBox", QPDFObjectHandle::newArray(QPDFObjectHandle::Rectangle(0, 0, width, height)));
 	page.replaceKey("/Resources", document->resources);
-	page.replaceKey("/Contents", content);
+	page.replaceKey("/Contents", NewDeflatedStream(doc, document->content));
 	doc.addPage(doc.makeIndirectObject(page), false);
 	document->content.clear();
 	document->page_open = false;

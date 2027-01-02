@@ -177,21 +177,14 @@ int64_t PageNumber(const string &text) {
 	return number;
 }
 
-// Titles with page numbers that go up from the first row to the last. A table would make
-// its first entry the heading of the others.
-bool IsTableOfContents(const std::vector<std::vector<string>> &cells) {
+// The page numbers of a table of contents, which go up.
+struct PageSequence {
 	size_t numbered = 0, steps = 0;
-	int64_t previous = 0;
-	bool roman = true; // the pages before the first chapter often count on their own
-	for (auto &row : cells) {
-		if (row.size() != 2 || !HasLetterOrDigit(row[0])) {
-			return false;
-		}
-		if (row[1].empty()) {
-			continue;
-		}
-		const auto number = PageNumber(row[1]);
-		const bool is_roman = !isdigit(static_cast<unsigned char>(row[1][0]));
+
+	// Takes the number of the next entry. False when it does not go on from those before.
+	bool Add(const string &text) {
+		const auto number = PageNumber(text);
+		const bool is_roman = !isdigit(static_cast<unsigned char>(text[0]));
 		if (number <= 0 || (is_roman && !roman) || (is_roman == roman && number < previous)) {
 			return false;
 		}
@@ -199,42 +192,54 @@ bool IsTableOfContents(const std::vector<std::vector<string>> &cells) {
 		roman = is_roman;
 		previous = number;
 		numbered++;
+		return true;
 	}
-	return steps >= 5 && numbered * 2 > cells.size() && !cells.front()[1].empty();
+
+private:
+	int64_t previous = 0;
+	bool roman = true; // the pages before the first chapter often count on their own
+};
+
+// Titles with page numbers that go up from the first row to the last. A table would make
+// its first entry the heading of the others.
+bool IsTableOfContents(const std::vector<std::vector<string>> &cells) {
+	PageSequence pages;
+	for (auto &row : cells) {
+		if (row.size() != 2 || !HasLetterOrDigit(row[0])) {
+			return false;
+		}
+		if (!row[1].empty() && !pages.Add(row[1])) {
+			return false;
+		}
+	}
+	return pages.steps >= 5 && pages.numbered * 2 > cells.size() && !cells.front()[1].empty();
 }
 
 // Marks the lines of a table of contents without dots: most end in the number of a page, and
 // the numbers go up. A part's title among them may have none.
 void MarkContentsEntries(std::vector<ElemLine> &lines) {
 	for (size_t begin = 0; begin < lines.size();) {
-		size_t numbered = 0, steps = 0, last = begin;
-		int64_t previous = 0;
-		bool roman = true;
-		size_t at = begin;
+		PageSequence pages;
+		size_t last = begin, at = begin;
 		for (; at < lines.size() && at - last <= 2; at++) {
 			auto &line = lines[at];
 			if (line.table >= 0 || (at > begin && line.reading_y0 <= lines[at - 1].reading_y0)) {
 				break;
 			}
-			const auto number = line.words.size() > 1 && HasLetter(line.text) ? PageNumber(line.words.back().text) : 0;
-			if (number <= 0) {
+			const auto &number = line.words.back().text;
+			if (line.words.size() < 2 || !HasLetter(line.text) || PageNumber(number) <= 0) {
 				if (at == begin) {
 					break;
 				}
 				continue;
 			}
-			const bool is_roman = !isdigit(static_cast<unsigned char>(line.words.back().text[0]));
-			if ((is_roman && !roman) || (is_roman == roman && number < previous)) {
+			if (!pages.Add(number)) {
 				break;
 			}
-			steps += number != previous;
-			roman = is_roman;
-			previous = number;
-			numbered++;
 			last = at;
 		}
 		const size_t end = last + 1;
-		if (steps < 5 || numbered * 2 <= end - begin) {
+		if (pages.steps < 5 || pages.numbered * 2 <= end - begin) {
 			begin++;
 			continue;
 		}

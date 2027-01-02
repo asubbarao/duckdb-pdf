@@ -68,11 +68,6 @@ std::string AsArtifact(const char *subtype, const std::string &drawing) {
 	return std::string("/Artifact <</Type /Pagination /Subtype /") + subtype + ">> BDC\nq\n" + drawing + "Q\nEMC\n";
 }
 
-std::string OneLine(std::string text) {
-	std::replace(text.begin(), text.end(), '\n', ' ');
-	return text;
-}
-
 double WidthOf(const std::string &text) {
 	return pdf_text::TextFont::Regular().Of(text);
 }
@@ -81,7 +76,7 @@ double WidthOf(const std::string &text) {
 
 void Watermark(const std::string &input, const std::string &output, const std::string &text, double opacity,
                const std::string &password) {
-	const auto label = OneLine(Printable(text, "watermark text"));
+	const auto label = pdf_text::OneLine(Printable(text, "watermark text"));
 	QPDF doc;
 	OpenQpdfFile(doc, input, password);
 	DocumentFonts fonts(doc);
@@ -133,7 +128,7 @@ void Watermark(const std::string &input, const std::string &output, const std::s
 
 void Bates(const std::string &input, const std::string &output, const std::string &prefix, long long start_number,
            const std::string &password) {
-	const auto printed_prefix = OneLine(Printable(prefix, "Bates prefix"));
+	const auto printed_prefix = pdf_text::OneLine(Printable(prefix, "Bates prefix"));
 	QPDF doc;
 	OpenQpdfFile(doc, input, password);
 	DocumentFonts fonts(doc);

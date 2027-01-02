@@ -6,19 +6,12 @@
 namespace duckdb {
 namespace pdf {
 
-struct ReadPdfElementsBindData : public TableFunctionData {
-	vector<string> files;
-	PdfOptions opt;
-};
-
 using ReadPdfElementsLane = PdfWholeFileLane<PdfElementRow>;
 
 static unique_ptr<FunctionData> ReadPdfElementsBind(ClientContext &context, TableFunctionBindInput &input,
                                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto result = make_uniq<ReadPdfElementsBindData>();
-	ParseNamed(input, result->opt);
-	result->files = ResolveFiles(context, input);
-	PdfCheckOcrPaths(context, result->opt);
+	auto result = make_uniq<PdfReadBindData>();
+	result->Parse(context, input);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR, LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE,
 	                LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::VARCHAR};
@@ -27,13 +20,8 @@ static unique_ptr<FunctionData> ReadPdfElementsBind(ClientContext &context, Tabl
 	return std::move(result);
 }
 
-static unique_ptr<GlobalTableFunctionState> ReadPdfElementsInit(ClientContext &context, TableFunctionInitInput &input) {
-	auto &bind = input.bind_data->Cast<ReadPdfElementsBindData>();
-	return make_uniq<PdfElementScan>(context, bind.files[0], bind.opt);
-}
-
 static void ReadPdfElementsScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &bind = data_p.bind_data->Cast<ReadPdfElementsBindData>();
+	auto &bind = data_p.bind_data->Cast<PdfReadBindData>();
 	auto &g = data_p.global_state->Cast<PdfElementScan>();
 	auto &lane = data_p.local_state->Cast<ReadPdfElementsLane>();
 	if (!lane.started) {
@@ -49,20 +37,12 @@ static void ReadPdfElementsScan(ClientContext &context, TableFunctionInput &data
 		OutInt32(output.data[2], i, row.element_idx);
 		OutString(output.data[3], i, row.element_type);
 		OutString(output.data[4], i, row.text);
-		if (row.has_font) {
-			OutDouble(output.data[5], i, row.font_size);
-		} else {
-			OutDoubleNull(output.data[5], i);
-		}
+		row.has_font ? OutDouble(output.data[5], i, row.font_size) : OutDoubleNull(output.data[5], i);
 		OutDouble(output.data[6], i, row.x0);
 		OutDouble(output.data[7], i, row.y0);
 		OutDouble(output.data[8], i, row.x1);
 		OutDouble(output.data[9], i, row.y1);
-		if (row.has_font_name) {
-			OutString(output.data[10], i, row.font_name);
-		} else {
-			OutStringNull(output.data[10], i);
-		}
+		row.has_font_name ? OutString(output.data[10], i, row.font_name) : OutStringNull(output.data[10], i);
 	});
 }
 
@@ -70,14 +50,13 @@ void RegisterReadElements(PdfRegistry &registry) {
 	// read_pdf(grain := 'element') uses the same OCR/native word source and options as
 	// read_pdf_words; layout-specific knobs are intentionally not advertised.
 	TableFunction read_pdf_elements("read_pdf_elements", {LogicalType::VARCHAR}, ReadPdfElementsScan,
-	                                ReadPdfElementsBind, ReadPdfElementsInit);
+	                                ReadPdfElementsBind, OpenPdfScan<PdfElementScan>);
 	AddOcrNamedParams(read_pdf_elements);
 	AddNamedParameter(read_pdf_elements, "ignore_errors", LogicalType::BOOLEAN);
-	registry.readers.AddReader("element",
-	                           NativePdfReader<ReadPdfElementsBindData, ReadPdfElementsLane>(read_pdf_elements));
+	registry.readers.AddReader("element", NativePdfReader<PdfReadBindData, ReadPdfElementsLane>(read_pdf_elements));
 	// Deprecated spelling retained for downstream readers during migration.
 	// Both registrations use the same native binder, scan and scheduling callbacks.
-	registry.RegisterReader(NativePdfReader<ReadPdfElementsBindData, ReadPdfElementsLane>(read_pdf_elements));
+	registry.RegisterReader(NativePdfReader<PdfReadBindData, ReadPdfElementsLane>(read_pdf_elements));
 }
 
 } // namespace pdf

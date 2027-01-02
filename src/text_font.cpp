@@ -374,6 +374,11 @@ std::string PrintableText(const std::string &text, const char *field, std::strin
 	return std::string();
 }
 
+std::string OneLine(std::string text) {
+	std::replace(text.begin(), text.end(), '\n', ' ');
+	return text;
+}
+
 std::vector<std::string> WrapLine(const LetterWidths &widths, const std::string &line, double max_width) {
 	std::vector<std::string> out;
 	if (widths.Of(line) <= max_width) {

@@ -31,17 +31,11 @@ static double PaperHeight(const string &name) {
 	return name == "a4" ? 841.89 : name == "legal" ? 1008.0 : 792.0;
 }
 
-// Headers and footers are one line.
-static string OneLine(string text) {
-	std::replace(text.begin(), text.end(), '\n', ' ');
-	return text;
-}
-
 WrittenDocument::WrittenDocument(const PdfWriteOptions &opts_p)
     : opts(opts_p), page_width(opts.landscape ? PaperHeight(opts.page_size) : PaperWidth(opts.page_size)),
       page_height(opts.landscape ? PaperWidth(opts.page_size) : PaperHeight(opts.page_size)),
-      writer(page_width, page_height), header(OneLine(PrintableOrThrow(opts.header, "header"))),
-      footer(OneLine(PrintableOrThrow(opts.footer, "footer"))) {
+      writer(page_width, page_height), header(pdf_text::OneLine(PrintableOrThrow(opts.header, "header"))),
+      footer(pdf_text::OneLine(PrintableOrThrow(opts.footer, "footer"))) {
 	SetInfo("/Title", opts.title, "title");
 	SetInfo("/Author", opts.author, "author");
 }

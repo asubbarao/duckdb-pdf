@@ -284,15 +284,13 @@ static unsigned long UnicodeOf(const std::string &encoding, unsigned code) {
 }
 
 std::string FontChecker::Font::BaseEncoding() const {
-	auto font = dict;
-	auto encoding = font.getKey("/Encoding");
+	auto encoding = dict.getKey("/Encoding");
 	return NameOf(encoding.isDictionary() ? encoding.getKey("/BaseEncoding") : encoding);
 }
 
 std::map<unsigned, std::string> FontChecker::Font::Differences() const {
 	std::map<unsigned, std::string> differences;
-	auto font = dict;
-	auto list = font.getKey("/Encoding").getKeyIfDict("/Differences");
+	auto list = dict.getKey("/Encoding").getKeyIfDict("/Differences");
 	if (!list.isArray()) {
 		return differences;
 	}
@@ -391,13 +389,11 @@ double FontChecker::Font::WidthInDictionary(unsigned code, long cid) const {
 		if (found != cid_widths.end()) {
 			return found->second;
 		}
-		auto font = program;
-		auto fallback = font.getKeyIfDict("/DW");
+		auto fallback = program.getKeyIfDict("/DW");
 		return fallback.isNumber() ? fallback.getNumericValue() : 1000;
 	}
-	auto font = dict;
-	auto widths = font.getKey("/Widths");
-	auto first = font.getKey("/FirstChar");
+	auto widths = dict.getKey("/Widths");
+	auto first = dict.getKey("/FirstChar");
 	if (!widths.isArray() || !first.isInteger()) {
 		return -1;
 	}
@@ -406,8 +402,7 @@ double FontChecker::Font::WidthInDictionary(unsigned code, long cid) const {
 		auto width = widths.getArrayItem(static_cast<int>(at));
 		return width.isNumber() ? width.getNumericValue() : -1;
 	}
-	auto descriptor_copy = descriptor;
-	auto missing = descriptor_copy.getKeyIfDict("/MissingWidth");
+	auto missing = descriptor.getKeyIfDict("/MissingWidth");
 	return missing.isNumber() ? missing.getNumericValue() : 0;
 }
 

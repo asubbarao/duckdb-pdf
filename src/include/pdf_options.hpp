@@ -38,7 +38,8 @@ struct PdfOptions {
 	bool parse_tables = false;
 	bool force_tables = false;
 	string password;
-	string trust; // a file of trusted certificates, for signatures
+	string trust;             // a file of trusted certificates, for signatures
+	string standard = "pdfa"; // what pdf_check checks against
 	int32_t first_page = 1;
 	int32_t last_page = -1; // -1 => through end
 	// OCR backend: "tesseract" (linked default) or "external" (plugin C ABI or
@@ -49,8 +50,7 @@ struct PdfOptions {
 	std::function<std::string(const std::string &png)> read_png; // asks it
 };
 
-// pdf_ocr::Options::vars uses std::string pairs (isolation TU); duckdb::string
-// is not always the same reference type — copy through std::string.
+// Replaces `out` by the entries of a MAP(VARCHAR, VARCHAR).
 void ParseStringMapValueStd(const Value &v, std::vector<std::pair<std::string, std::string>> &out,
                             const char *param_name);
 

@@ -61,22 +61,11 @@ static void OnPopplerError(ErrorCategory, Goffset pos, const char *message) {
 }
 #endif
 
-#ifdef POPPLER_HAS_INTERRUPT
-// Poppler asks this while it draws a page and unpacks a stream. An exception must not pass through it.
-static bool IsQueryCancelled() {
-	try {
-		pdf_interrupt::Check();
-		return false;
-	} catch (...) {
-		return true;
-	}
-}
-#endif
-
 void HandlePopplerMessages() {
 #ifdef POPPLER_HAS_INTERRUPT
-	// From vcpkg_ports/poppler/limit-hostile-files.patch.
-	isInterrupted = IsQueryCancelled;
+	// From vcpkg_ports/poppler/limit-hostile-files.patch. Poppler asks this while it draws a page and
+	// unpacks a stream.
+	isInterrupted = pdf_interrupt::IsCancelled;
 #endif
 	// poppler-cpp installs its own error callback whenever it opens a document
 	// while none is open, and that callback calls this function.

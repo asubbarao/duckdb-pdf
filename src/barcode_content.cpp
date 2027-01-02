@@ -97,12 +97,9 @@ int DaysInMonth(int year, int month) {
 	return month == 2 ? 28 + (year % 4 == 0) : 30 + ((month + month / 8) % 2);
 }
 
-// YYMMDD as 2027-12-31; day 00 is the last day of the month. Empty for what is no date. A year
+// Six digits, YYMMDD, as 2027-12-31; day 00 is the last day of the month. Empty for what is no date. A year
 // more than 50 ahead belongs to the century before, one 50 or more behind to the next.
 std::string Gs1Date(const std::string &digits, int this_year) {
-	if (digits.size() < 6 || !AllDigits(digits)) {
-		return std::string();
-	}
 	int year = this_year / 100 * 100 + std::atoi(digits.substr(0, 2).c_str());
 	year += year - this_year > 50 ? -100 : this_year - year >= 50 ? 100 : 0;
 	const int month = std::atoi(digits.substr(2, 2).c_str());

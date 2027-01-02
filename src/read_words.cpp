@@ -18,17 +18,10 @@ namespace pdf {
 //   page_width  — crop-box width in points for the word's page (matches
 //   page_height    read_pdf width/height; no max-bbox geometry hacks).
 //===--------------------------------------------------------------------===//
-struct ReadPdfWordsBindData : public TableFunctionData {
-	vector<string> files;
-	PdfOptions opt;
-};
-
 static unique_ptr<FunctionData> ReadPdfWordsBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto result = make_uniq<ReadPdfWordsBindData>();
-	ParseNamed(input, result->opt);
-	result->files = ResolveFiles(context, input);
-	PdfCheckOcrPaths(context, result->opt);
+	auto result = make_uniq<PdfReadBindData>();
+	result->Parse(context, input);
 	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::DOUBLE,
 	                LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::VARCHAR,
 	                LogicalType::DOUBLE,  LogicalType::VARCHAR, LogicalType::DOUBLE,  LogicalType::INTEGER,
@@ -63,61 +56,24 @@ struct ReadPdfWordsLane : public PdfPageLane {
 	}
 };
 
-// Geometric line ids for a page of word bboxes. Same vertical-overlap rule as
-// Word grouping for read_pdf_words. Both the line id and the
-// column id come from the shared layout engine, so `line` means the same thing
-// here, in the line grain and in the element grain: words that share a line of
-// a column. Grouping words by vertical overlap alone — which is what this used
-// to do — fuses the two halves of a multi-column page into one line.
-struct WordGrouping {
-	std::vector<int32_t> line;   // 1-based, reading order; 0 for blank boxes
-	std::vector<int32_t> column; // 0-based, left to right
-};
-
-// `words` and `origin` are parallel and hold only the boxes that carry glyphs;
-// the result is scattered back out to `total` entries so callers can index it
-// by their own box index.
-static WordGrouping GroupLayoutWords(const std::vector<LayoutWord> &words, const std::vector<size_t> &origin,
-                                     size_t total, double page_width, double page_height) {
-	WordGrouping out;
-	out.line.assign(total, 0);
-	out.column.assign(total, 0);
-	std::vector<std::pair<double, double>> gutters;
-	auto bands = LayoutColumnBands(words, page_width, page_height, &gutters);
-	auto lines = LayoutLineIds(words, bands, gutters);
-	for (size_t i = 0; i < origin.size(); i++) {
-		out.line[origin[i]] = lines[i];
-		out.column[origin[i]] = bands[i];
-	}
-	return out;
-}
-
-static WordGrouping GroupWordsNative(const std::vector<pdf_page::Word> &boxes, double page_width, double page_height) {
-	auto words = LayoutWordsFromBoxes(boxes);
-	std::vector<size_t> origin;
-	origin.reserve(boxes.size());
-	for (size_t i = 0; i < boxes.size(); i++) {
-		origin.push_back(i);
-	}
-	return GroupLayoutWords(words, origin, boxes.size(), page_width, page_height);
-}
-
-static WordGrouping GroupWordsOcr(const pdf_ocr::WordsResult &ocr, double page_width, double page_height) {
-	std::vector<LayoutWord> words;
-	std::vector<size_t> origin;
-	words.reserve(ocr.words.size());
-	origin.reserve(ocr.words.size());
-	for (size_t i = 0; i < ocr.words.size(); i++) {
-		if (!pdf_ocr::HasGlyphs(ocr.words[i].text)) {
-			continue;
+// Both the line id and the column id come from the shared layout engine, so `line` means the
+// same thing here, in the line grain and in the element grain: words that share a line of a
+// column. Grouping words by vertical overlap alone would fuse the two halves of a multi-column
+// page into one line.
+static void GroupWords(ReadPdfWordsLane &lane) {
+	std::vector<LayoutWord> words = LayoutWordsFromBoxes(lane.boxes);
+	double width = lane.page_width, height = lane.page_height;
+	if (lane.page_is_ocr) {
+		for (const auto &word : lane.ocr.words) {
+			words.push_back(LayoutWordFromOcr(word));
 		}
-		words.push_back(LayoutWordFromOcr(ocr.words[i]));
-		origin.push_back(i);
+		if (lane.ocr.rotation % 180 != 0) {
+			std::swap(width, height); // the lines of a sideways scan run along its height
+		}
 	}
-	if (ocr.rotation % 180 != 0) {
-		std::swap(page_width, page_height); // the lines of a sideways scan run along its height
-	}
-	return GroupLayoutWords(words, origin, ocr.words.size(), page_width, page_height);
+	std::vector<std::pair<double, double>> gutters;
+	lane.column_ids = LayoutColumnBands(words, width, height, &gutters);
+	lane.line_ids = LayoutLineIds(std::move(words), lane.column_ids, gutters);
 }
 
 static void WordsLoadPage(const ReadPdfWordsScan &g, const PdfOptions &opt, ReadPdfWordsLane &lane) {
@@ -139,27 +95,17 @@ static void WordsLoadPage(const ReadPdfWordsScan &g, const PdfOptions &opt, Read
 		    return word.right_to_left || (word.rotation == 1 && !LayoutLinesNeedSpace(word.text, word.text));
 	    })) {
 		const auto lines = LayoutLines(LayoutWordsFromBoxes(lane.boxes), lane.page_width, lane.page_height);
-		std::vector<bool> moved(lane.boxes.size(), false);
 		std::vector<pdf_page::Word> as_read;
 		as_read.reserve(lane.boxes.size());
 		for (const auto &line : lines) {
 			for (const size_t word : line.words) {
-				as_read.push_back(lane.boxes[word]);
-				moved[word] = true;
-			}
-		}
-		for (size_t i = 0; i < moved.size(); i++) { // blank boxes, which are on no line
-			if (!moved[i]) {
-				as_read.push_back(lane.boxes[i]);
+				as_read.push_back(std::move(lane.boxes[word]));
 			}
 		}
 		lane.boxes = std::move(as_read);
 	}
 	if (g.needs_grouping) {
-		auto grouping = lane.page_is_ocr ? GroupWordsOcr(lane.ocr, lane.page_width, lane.page_height)
-		                                 : GroupWordsNative(lane.boxes, lane.page_width, lane.page_height);
-		lane.line_ids = std::move(grouping.line);
-		lane.column_ids = std::move(grouping.column);
+		GroupWords(lane);
 	}
 	for (auto &word : lane.boxes) {
 		pdf_page::LimitHeight(word);
@@ -167,7 +113,7 @@ static void WordsLoadPage(const ReadPdfWordsScan &g, const PdfOptions &opt, Read
 }
 
 static unique_ptr<GlobalTableFunctionState> ReadPdfWordsInit(ClientContext &context, TableFunctionInitInput &input) {
-	auto &bind = input.bind_data->Cast<ReadPdfWordsBindData>();
+	auto &bind = input.bind_data->Cast<PdfReadBindData>();
 	auto g = make_uniq<ReadPdfWordsScan>(context, bind.files[0], bind.opt);
 	g->column_ids = input.column_ids;
 	for (auto column_id : g->column_ids) {
@@ -220,7 +166,7 @@ static void WordsWriteColumn(const ReadPdfWordsScan &g, const ReadPdfWordsLane &
 }
 
 static void ReadPdfWordsDecode(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &bind = data_p.bind_data->Cast<ReadPdfWordsBindData>();
+	auto &bind = data_p.bind_data->Cast<PdfReadBindData>();
 	auto &g = data_p.global_state->Cast<ReadPdfWordsScan>();
 	auto &lane = data_p.local_state->Cast<ReadPdfWordsLane>();
 	idx_t count = 0;
@@ -253,7 +199,7 @@ void RegisterReadWords(PdfRegistry &registry) {
 	read_pdf_words.projection_pushdown = true;
 	AddOcrNamedParams(read_pdf_words);
 	AddNamedParameter(read_pdf_words, "ignore_errors", LogicalType::BOOLEAN);
-	registry.RegisterReader(NativePdfReader<ReadPdfWordsBindData, ReadPdfWordsLane>(read_pdf_words));
+	registry.RegisterReader(NativePdfReader<PdfReadBindData, ReadPdfWordsLane>(read_pdf_words));
 }
 
 } // namespace pdf

@@ -20,6 +20,14 @@ void OpenQpdfFileOnDemand(QPDF &doc, const std::string &path, const std::string 
 // The pages of the document at `path`, of which there is at least one: else DocumentError.
 std::vector<QPDFPageObjectHelper> PagesOf(QPDF &doc, const std::string &path);
 
+// The items of an array, or none when it is something else.
+std::vector<QPDFObjectHandle> ArrayItems(QPDFObjectHandle array);
+// The same for an entry that may hold a single item without an array around it.
+std::vector<QPDFObjectHandle> Items(QPDFObjectHandle value);
+
+// A new stream with `data` compressed.
+QPDFObjectHandle NewDeflatedStream(QPDF &doc, const std::string &data);
+
 // The page numbers that a range such as '1-3,7' or 'z-1' selects, in its order. Throws when it is not a range, leads
 // past the last page or selects nothing.
 std::vector<int> PageRange(const std::string &range, int page_count);

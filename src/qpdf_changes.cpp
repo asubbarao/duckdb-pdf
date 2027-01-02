@@ -137,17 +137,14 @@ State ReadState(QPDF &doc) {
 		number++;
 		auto page = helper.getObjectHandle();
 		belongs(page, number);
-		auto contents = page.getKey("/Contents");
-		for (auto &part : contents.isArray() ? contents.getArrayAsVector() : std::vector<QPDFObjectHandle> {contents}) {
+		for (auto &part : Items(page.getKey("/Contents"))) {
 			belongs(part, number);
 			if (part.isIndirect()) {
 				page_contents.insert(part.getObjectID());
 			}
 		}
-		if (page.getKey("/Annots").isArray()) {
-			for (auto &annotation : page.getKey("/Annots").getArrayAsVector()) {
-				belongs(annotation, number);
-			}
+		for (auto &annotation : ArrayItems(page.getKey("/Annots"))) {
+			belongs(annotation, number);
 		}
 		auto resources = helper.getAttribute("/Resources", false);
 		for (const char *group : {"/XObject", "/Font"}) {

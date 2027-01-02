@@ -43,15 +43,15 @@ string PdfRotateImpl(const string &input, const string &output, const string *ra
 	if (degrees % 90 != 0) {
 		throw InvalidInputException("pdf_pages: rotate must be a multiple of 90 (got %d)", degrees);
 	}
-	const bool all_pages = StringUtil::Lower(pages_spec) == "all";
+	const string turned = StringUtil::Lower(pages_spec) == "all" ? "1-z" : pages_spec;
 	return PdfStagedOperation("pdf_pages", input, output, [&](const string &path) {
 		if (!ranges) {
-			pdf_qpdf::Rotate(input, path, degrees, all_pages, pages_spec, password);
+			pdf_qpdf::Rotate(input, path, degrees, turned, password);
 			return;
 		}
 		AtomicPdfOutput selected(output);
 		pdf_qpdf::Pages(input, selected.TempPath(), *ranges, password);
-		pdf_qpdf::Rotate(selected.TempPath(), path, degrees, all_pages, pages_spec, password);
+		pdf_qpdf::Rotate(selected.TempPath(), path, degrees, turned, password);
 	});
 }
 

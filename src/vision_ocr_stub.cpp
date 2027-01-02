@@ -9,14 +9,19 @@
 namespace pdf_ocr {
 namespace {
 
-const char *const kUnavailable = "ocr backend 'vision': Apple Vision is only available on macOS";
+template <class RESULT>
+RESULT Unavailable(const Options &opt) {
+	if (!opt.best_effort) {
+		throw std::runtime_error("ocr backend 'vision': Apple Vision is only available on macOS");
+	}
+	RESULT out;
+	out.backend_used = Backend::Vision;
+	return out;
+}
+
 const char *const kNeedsMac = "this function uses Apple Vision, which is only available on macOS";
 
 } // namespace
-
-bool VisionAvailable() {
-	return false;
-}
 
 bool VisionReads(const std::string &) {
 	return false;
@@ -27,30 +32,15 @@ bool AreVisionSettings(const std::vector<std::pair<std::string, std::string>> &)
 }
 
 TextResult RecognizeVisionText(const unsigned char *, int, int, int, ImageFormat, const Options &opt) {
-	TextResult out;
-	out.backend_used = Backend::Vision;
-	if (!opt.best_effort) {
-		throw std::runtime_error(kUnavailable);
-	}
-	return out;
+	return Unavailable<TextResult>(opt);
 }
 
 WordsResult RecognizeVisionWords(const unsigned char *, int, int, int, ImageFormat, const Options &opt) {
-	WordsResult out;
-	out.backend_used = Backend::Vision;
-	if (!opt.best_effort) {
-		throw std::runtime_error(kUnavailable);
-	}
-	return out;
+	return Unavailable<WordsResult>(opt);
 }
 
 TextResult RecognizeVisionImageBlob(const unsigned char *, size_t, const Options &opt) {
-	TextResult out;
-	out.backend_used = Backend::Vision;
-	if (!opt.best_effort) {
-		throw std::runtime_error(kUnavailable);
-	}
-	return out;
+	return Unavailable<TextResult>(opt);
 }
 
 std::vector<Barcode> DetectVisionBarcodes(const unsigned char *, size_t, const std::vector<std::string> &) {

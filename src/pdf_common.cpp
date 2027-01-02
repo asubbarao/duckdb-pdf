@@ -106,15 +106,27 @@ void OutStringNull(Vector &v, idx_t row) {
 }
 
 void OutStringOrNull(Vector &v, idx_t row, const string &s) {
-	if (s.empty()) {
-		OutStringNull(v, row);
-	} else {
+	OutStringOrNull(v, row, s, !s.empty());
+}
+
+void OutStringOrNull(Vector &v, idx_t row, const string &s, bool known) {
+	if (known) {
 		OutString(v, row, s);
+	} else {
+		OutStringNull(v, row);
 	}
 }
 
 void OutInt32(Vector &v, idx_t row, int32_t x) {
 	FlatVector::GetDataMutable<int32_t>(v)[row] = x;
+}
+
+void OutInt32OrNull(Vector &v, idx_t row, int32_t x, bool known) {
+	if (known) {
+		OutInt32(v, row, x);
+	} else {
+		OutInt32Null(v, row);
+	}
 }
 
 void OutInt64(Vector &v, idx_t row, int64_t x) {
@@ -141,14 +153,6 @@ void OutInt64Null(Vector &v, idx_t row) {
 	FlatVector::SetNull(v, row, true);
 }
 
-static void OutTimestamp(Vector &v, idx_t row, timestamp_t t) {
-	FlatVector::GetDataMutable<timestamp_t>(v)[row] = t;
-}
-
-static void OutTimestampNull(Vector &v, idx_t row) {
-	FlatVector::SetNull(v, row, true);
-}
-
 void OutBlob(Vector &v, idx_t row, const string &bytes) {
 	FlatVector::GetDataMutable<string_t>(v)[row] =
 	    StringVector::AddStringOrBlob(v, string_t(bytes.data(), static_cast<uint32_t>(bytes.size())));
@@ -156,33 +160,15 @@ void OutBlob(Vector &v, idx_t row, const string &bytes) {
 
 void OutDateOrNull(Vector &v, idx_t row, time_t t) {
 	if (t <= 0) {
-		OutTimestampNull(v, row);
+		FlatVector::SetNull(v, row, true);
 	} else {
-		OutTimestamp(v, row, Timestamp::FromEpochSeconds((int64_t)t));
+		FlatVector::GetDataMutable<timestamp_t>(v)[row] = Timestamp::FromEpochSeconds((int64_t)t);
 	}
 }
 
 string TrimPdfPageText(string s) {
-	size_t start = 0;
-	while (start < s.size()) {
-		const unsigned char c = static_cast<unsigned char>(s[start]);
-		if (c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f' && c != '\v') {
-			break;
-		}
-		start++;
-	}
-	size_t end = s.size();
-	while (end > start) {
-		const unsigned char c = static_cast<unsigned char>(s[end - 1]);
-		if (c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f' && c != '\v') {
-			break;
-		}
-		end--;
-	}
-	if (start == 0 && end == s.size()) {
-		return s;
-	}
-	return s.substr(start, end - start);
+	StringUtil::Trim(s);
+	return s;
 }
 
 double Median(std::vector<double> v) {

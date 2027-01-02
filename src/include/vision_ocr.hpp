@@ -36,9 +36,7 @@
 
 namespace pdf_ocr {
 
-// True when this build has the Vision backend and the OS supports it.
-bool VisionAvailable();
-// Whether it is there and reads the language, given as in Options.
+// Whether this build and the OS have Vision, and it reads the language, given as in Options.
 bool VisionReads(const std::string &language);
 // Whether all of these Options::vars are keys of Vision, and not variables of Tesseract.
 bool AreVisionSettings(const std::vector<std::pair<std::string, std::string>> &vars);

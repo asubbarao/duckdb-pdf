@@ -255,6 +255,16 @@ std::string AddResource(QPDFObjectHandle resources, const std::string &name, QPD
 	return key;
 }
 
+QPDFObjectHandle NewForm(QPDF &doc, const std::string &content, double width, double height) {
+	auto form = doc.newStream(content);
+	auto dict = form.getDict();
+	dict.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
+	dict.replaceKey("/Subtype", QPDFObjectHandle::newName("/Form"));
+	dict.replaceKey("/BBox", QPDFObjectHandle::newArray(QPDFObjectHandle::Rectangle(0, 0, width, height)));
+	dict.replaceKey("/Resources", QPDFObjectHandle::newDictionary());
+	return form;
+}
+
 namespace {
 
 class BalanceFilter : public QPDFObjectHandle::TokenFilter {

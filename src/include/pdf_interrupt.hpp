@@ -25,4 +25,7 @@ private:
 // other steps that can take long.
 void Check();
 
+// The same for a callback of a library that no exception may pass through.
+bool IsCancelled();
+
 } // namespace pdf_interrupt

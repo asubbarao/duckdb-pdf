@@ -7,6 +7,7 @@
 #include <string>
 
 struct CMS_ContentInfo_st;
+struct x509_st;
 
 namespace pdf_qpdf {
 
@@ -38,6 +39,9 @@ using TimestampRequest = std::function<std::string(const std::string &request)>;
 
 // Adds a time stamp of the signature to the only signer of `cms`. Throws when the reply is not a valid one.
 void AddTimestamp(CMS_ContentInfo_st *cms, const TimestampRequest &ask);
+
+// The common name of the one it was issued to; empty when it has none.
+std::string CommonName(const x509_st *certificate);
 
 // Throws unless `pem` holds a certificate.
 void CheckTrustedCertificates(const std::string &pem);

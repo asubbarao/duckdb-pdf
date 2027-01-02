@@ -34,12 +34,10 @@ void PdfQpdfRowsEmit(PdfQpdfRowsState &st, DataChunk &output) {
 
 // pdf_objects(kind := 'form_fields') -> one row per AcroForm field. page is NULL when the
 // field has no widget annotation on any page; value is NULL when /V is unset.
-static unique_ptr<FunctionData> PdfFormFieldsBind(ClientContext &context, TableFunctionBindInput &input,
-                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR,
-	                LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BOOLEAN};
+static void PdfFormFieldsColumns(vector<LogicalType> &types, vector<Identifier> &names) {
+	types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR,
+	         LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BOOLEAN};
 	names = {"file", "page", "field_name", "field_type", "value", "is_required"};
-	return PdfInspectBindCommon(context, input);
 }
 
 static string PdfFormFieldTypeText(const string &raw_type) {
@@ -60,18 +58,10 @@ static string PdfFormFieldTypeText(const string &raw_type) {
 
 static void WriteFormField(DataChunk &output, idx_t i, const string &path, const pdf_qpdf::FormField &row) {
 	OutString(output.data[0], i, path);
-	if (row.has_page) {
-		OutInt32(output.data[1], i, row.page);
-	} else {
-		OutInt32Null(output.data[1], i);
-	}
+	OutInt32OrNull(output.data[1], i, row.page, row.has_page);
 	OutString(output.data[2], i, row.name);
 	OutString(output.data[3], i, PdfFormFieldTypeText(row.type));
-	if (row.has_value) {
-		OutString(output.data[4], i, row.value);
-	} else {
-		OutStringNull(output.data[4], i);
-	}
+	OutStringOrNull(output.data[4], i, row.value, row.has_value);
 	OutBool(output.data[5], i, row.is_required);
 }
 
@@ -79,29 +69,19 @@ static void WriteFormField(DataChunk &output, idx_t i, const string &path, const
 // Link annotations with an /A /URI action; contents is NULL when absent. This
 // one function covers both "extract comments/highlights" and "extract
 // hyperlinks" (WHERE subtype = 'Link').
-static unique_ptr<FunctionData> PdfAnnotationsBind(ClientContext &context, TableFunctionBindInput &input,
-                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR,
-	                LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::DOUBLE,
-	                LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE};
+static void PdfAnnotationsColumns(vector<LogicalType> &types, vector<Identifier> &names) {
+	types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::VARCHAR,
+	         LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::DOUBLE,
+	         LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::DOUBLE};
 	names = {"file", "page", "subtype", "contents", "uri", "rect_x0", "rect_y0", "rect_x1", "rect_y1"};
-	return PdfInspectBindCommon(context, input);
 }
 
 static void WriteAnnotation(DataChunk &output, idx_t i, const string &path, const pdf_qpdf::Annotation &row) {
 	OutString(output.data[0], i, path);
 	OutInt32(output.data[1], i, row.page);
 	OutString(output.data[2], i, PdfNameToText(row.subtype));
-	if (row.has_contents) {
-		OutString(output.data[3], i, row.contents);
-	} else {
-		OutStringNull(output.data[3], i);
-	}
-	if (row.has_uri) {
-		OutString(output.data[4], i, row.uri);
-	} else {
-		OutStringNull(output.data[4], i);
-	}
+	OutStringOrNull(output.data[3], i, row.contents, row.has_contents);
+	OutStringOrNull(output.data[4], i, row.uri, row.has_uri);
 	OutDouble(output.data[5], i, row.rect_x0);
 	OutDouble(output.data[6], i, row.rect_y0);
 	OutDouble(output.data[7], i, row.rect_x1);
@@ -109,14 +89,12 @@ static void WriteAnnotation(DataChunk &output, idx_t i, const string &path, cons
 }
 
 // pdf_objects(kind := 'images') -> one row per embedded raster image XObject per page.
-static unique_ptr<FunctionData> PdfImagesBind(ClientContext &context, TableFunctionBindInput &input,
-                                              vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return_types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
-	                LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
-	                LogicalType::VARCHAR, LogicalType::BLOB};
+static void PdfImagesColumns(vector<LogicalType> &types, vector<Identifier> &names) {
+	types = {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
+	         LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR,
+	         LogicalType::VARCHAR, LogicalType::BLOB};
 	names = {"file",       "page",   "image_index", "name", "width", "height", "bits_per_component",
 	         "colorspace", "format", "data"};
-	return PdfInspectBindCommon(context, input);
 }
 
 struct PdfImagesState : public GlobalTableFunctionState {
@@ -204,15 +182,14 @@ static void PdfImagesScan(ClientContext &, TableFunctionInput &data_p, DataChunk
 }
 
 //---- pdf_info(detail := 'qpdf') --------------------------------------------------------
-static unique_ptr<FunctionData> PdfQpdfInfoBind(ClientContext &context, TableFunctionBindInput &input,
-                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return_types = {LogicalType::VARCHAR, LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::INTEGER,
-	                LogicalType::BIGINT,  LogicalType::BIGINT,  LogicalType::BIGINT,  LogicalType::BIGINT,
-	                LogicalType::BIGINT,  LogicalType::BOOLEAN, LogicalType::INTEGER, LogicalType::INTEGER,
-	                LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
-	                LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN,
-	                LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN,
-	                LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BIGINT};
+static void PdfQpdfInfoColumns(vector<LogicalType> &types, vector<Identifier> &names) {
+	types = {LogicalType::VARCHAR, LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::INTEGER,
+	         LogicalType::BIGINT,  LogicalType::BIGINT,  LogicalType::BIGINT,  LogicalType::BIGINT,
+	         LogicalType::BIGINT,  LogicalType::BOOLEAN, LogicalType::INTEGER, LogicalType::INTEGER,
+	         LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
+	         LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN,
+	         LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN,
+	         LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::BIGINT};
 	names = {"file",
 	         "is_linearized",
 	         "linearized_ok",
@@ -241,7 +218,6 @@ static unique_ptr<FunctionData> PdfQpdfInfoBind(ClientContext &context, TableFun
 	         "allow_modify_other",
 	         "allow_modify_all",
 	         "warning_count"};
-	return PdfInspectBindCommon(context, input);
 }
 
 static std::vector<pdf_qpdf::DocumentStats> ReadStats(const std::string &bytes, const std::string &password) {
@@ -283,19 +259,20 @@ void RegisterInspectObjects(PdfRegistry &registry) {
 	registry.objects.AddReader(
 	    "form_fields",
 	    PdfRowsReader<pdf_qpdf::FormField, ReadQpdfRows<pdf_qpdf::FormField, pdf_qpdf::ReadFormFields>, WriteFormField>(
-	        "pdf_form_fields", PdfFormFieldsBind));
+	        "pdf_form_fields", PdfInspectBind<PdfFormFieldsColumns>));
 	registry.objects.AddReader(
 	    "annotations",
 	    PdfRowsReader<pdf_qpdf::Annotation, ReadQpdfRows<pdf_qpdf::Annotation, pdf_qpdf::ReadAnnotations>,
-	                  WriteAnnotation>("pdf_annotations", PdfAnnotationsBind));
-	TableFunction pdf_images("pdf_images", {LogicalType::VARCHAR}, PdfImagesScan, PdfImagesBind, PdfImagesInit);
+	                  WriteAnnotation>("pdf_annotations", PdfInspectBind<PdfAnnotationsColumns>));
+	TableFunction pdf_images("pdf_images", {LogicalType::VARCHAR}, PdfImagesScan, PdfInspectBind<PdfImagesColumns>,
+	                         PdfImagesInit);
 	pdf_images.projection_pushdown = true;
 	AddNamedParameter(pdf_images, "password", LogicalType::VARCHAR);
 	AddNamedParameter(pdf_images, "ignore_errors", LogicalType::BOOLEAN);
 	registry.objects.AddReader("images", NativePdfReader<PdfInspectBindData>(std::move(pdf_images)));
 	registry.census.AddReader(
 	    "qpdf", PdfRowsReader<pdf_qpdf::DocumentStats, ReadQpdfRows<pdf_qpdf::DocumentStats, ReadStats>, WriteStats>(
-	                "pdf_qpdf_info", PdfQpdfInfoBind));
+	                "pdf_qpdf_info", PdfInspectBind<PdfQpdfInfoColumns>));
 }
 
 } // namespace pdf

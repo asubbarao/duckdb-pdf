@@ -169,9 +169,13 @@ void OutString(Vector &v, idx_t row, const string &s);
 
 void OutStringNull(Vector &v, idx_t row);
 
+// NULL for an empty string, or for one that is not `known`.
 void OutStringOrNull(Vector &v, idx_t row, const string &s);
+void OutStringOrNull(Vector &v, idx_t row, const string &s, bool known);
 
 void OutInt32(Vector &v, idx_t row, int32_t x);
+
+void OutInt32OrNull(Vector &v, idx_t row, int32_t x, bool known);
 
 void OutInt64(Vector &v, idx_t row, int64_t x);
 

@@ -9,8 +9,6 @@
 namespace duckdb {
 namespace pdf {
 
-pdf_ocr::ImageFormat PopplerFormatToOcr(poppler::image::format_enum fmt);
-
 pdf_ocr::Options MakeOcrOptions(const PdfOptions &po, bool best_effort);
 
 // Render a poppler page. POSIX workers render their private documents in parallel;
@@ -41,10 +39,8 @@ bool AutoOcrWantsPage(const PdfPage &page, const std::vector<pdf_page::Word> &bo
 // be a stamp, so the word boxes are fetched again only then.
 bool AutoOcrWantsPageText(const PdfPage &page, const string &native);
 
-size_t GlyphCount(const string &s);
-
-// What a native layer offers a reader: its glyphs, less any unreadable ones.
-size_t ReadableGlyphCount(const string &s);
+// Whether OCR read more than the native text offers a reader: its glyphs, less any unreadable ones.
+bool OcrReadMore(const string &ocr, const string &native);
 
 // Word-level OCR result shape used by read_pdf_words / read_pdf(grain := 'table').
 // read_pdf_words and read_pdf(grain := 'element') must make the same OCR/native choice
@@ -56,23 +52,30 @@ bool LoadWordsForPage(const PdfPage &page, const PdfOptions &opt, std::vector<pd
 // that has less itself, such as a photo that was made a page of 66 inches.
 int32_t OcrDpi(const PdfPage &page, const PdfOptions &po);
 
-template <class Result, class Recognize>
-std::pair<Result, int32_t> OcrAtCandidateDpis(const PdfPage &page, const PdfOptions &po, Recognize recognize) {
-	if (!po.ocr_dpi_was_list) {
-		const int32_t dpi = OcrDpi(page, po);
-		return {recognize(dpi), dpi};
-	}
+// Whether to read a page again at twice the resolution. The 55 threshold is Tesseract's
+// MeanTextConf scale. Vision's line confidence is not comparable and Vision does not gain from
+// a larger render, so a retry there would only double the work.
+bool RetryAtDoubleDpi(const PdfOptions &po, pdf_ocr::Backend reader, int confidence);
 
-	Result best;
-	int best_confidence = -1;
-	int32_t best_dpi = po.ocr_dpis.front();
-	for (auto dpi : po.ocr_dpis) {
+// The reading that `recognize` is surest of: at each of the resolutions the options list, or at
+// the one for the page and, where that reads badly, at twice as many dots too.
+template <class Result, class Recognize>
+std::pair<Result, int32_t> OcrAtBestDpi(const PdfPage &page, const PdfOptions &po, Recognize recognize) {
+	int32_t best_dpi = po.ocr_dpi_was_list ? po.ocr_dpis.front() : OcrDpi(page, po);
+	Result best = recognize(best_dpi);
+	const auto consider = [&](int32_t dpi) {
 		auto result = recognize(dpi);
-		if (result.confidence > best_confidence) {
+		if (result.confidence > best.confidence) {
 			best = std::move(result);
-			best_confidence = best.confidence;
 			best_dpi = dpi;
 		}
+	};
+	if (po.ocr_dpi_was_list) {
+		for (size_t i = 1; i < po.ocr_dpis.size(); i++) {
+			consider(po.ocr_dpis[i]);
+		}
+	} else if (RetryAtDoubleDpi(po, best.backend_used, best.confidence)) {
+		consider(best_dpi * 2);
 	}
 	return {std::move(best), best_dpi};
 }
