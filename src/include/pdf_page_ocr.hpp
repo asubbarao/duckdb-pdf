@@ -13,7 +13,8 @@ pdf_ocr::Options MakeOcrOptions(const PdfOptions &po, bool best_effort);
 
 // Render a poppler page. POSIX workers render their private documents in parallel;
 // Windows retains the global guard. Caller owns the returned poppler::image.
-poppler::image RenderPageForOcr(poppler::page *page, int dpi);
+// All of a page, or the part of it that `x`, `y`, `width` and `height` say, in pixels.
+poppler::image RenderPageForOcr(poppler::page *page, int dpi, int x = -1, int y = -1, int width = -1, int height = -1);
 
 bool NativeLayerIsAStampOverAScan(const PdfPage &page, const std::vector<pdf_page::Word> &boxes);
 
@@ -58,9 +59,10 @@ int32_t OcrDpi(const PdfPage &page, const PdfOptions &po);
 bool RetryAtDoubleDpi(const PdfOptions &po, pdf_ocr::Backend reader, int confidence);
 
 // The reading that `recognize` is surest of: at each of the resolutions the options list, or at
-// the one for the page and, where that reads badly, at twice as many dots too.
+// the one for the page and, where that reads badly and `may_retry`, at twice as many dots too.
 template <class Result, class Recognize>
-std::pair<Result, int32_t> OcrAtBestDpi(const PdfPage &page, const PdfOptions &po, Recognize recognize) {
+std::pair<Result, int32_t> OcrAtBestDpi(const PdfPage &page, const PdfOptions &po, Recognize recognize,
+                                        bool may_retry = true) {
 	int32_t best_dpi = po.ocr_dpi_was_list ? po.ocr_dpis.front() : OcrDpi(page, po);
 	Result best = recognize(best_dpi);
 	const auto consider = [&](int32_t dpi) {
@@ -74,7 +76,7 @@ std::pair<Result, int32_t> OcrAtBestDpi(const PdfPage &page, const PdfOptions &p
 		for (size_t i = 1; i < po.ocr_dpis.size(); i++) {
 			consider(po.ocr_dpis[i]);
 		}
-	} else if (RetryAtDoubleDpi(po, best.backend_used, best.confidence)) {
+	} else if (may_retry && RetryAtDoubleDpi(po, best.backend_used, best.confidence)) {
 		consider(best_dpi * 2);
 	}
 	return {std::move(best), best_dpi};

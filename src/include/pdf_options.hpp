@@ -28,7 +28,7 @@ struct PdfOptions {
 	int32_t ocr_psm = 3;        // PSM_AUTO
 	int32_t ocr_oem = 3;        // OEM_DEFAULT
 	bool ocr_preprocess = true; // leptonica grayscale/deskew/binarize/despeckle before OCR
-	bool ocr_retry = true;      // re-render low-confidence sub-400dpi pages at 2x and keep the better result
+	bool ocr_retry = true;      // read again what the first reading leaves in doubt
 	string tessdata_dir;        // optional: directory containing <lang>.traineddata
 	// Tess SetVariable map (post-Init) + optional ReadConfigFile path — shared by
 	// read_pdf* and ocr_image (see ocr_ops Options::vars / ::config).

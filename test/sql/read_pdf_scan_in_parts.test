@@ -1,0 +1,49 @@
+# name: test/sql/read_pdf_scan_in_parts.test
+# description: the parts of a scan that are hard to read are read again by themselves, and the row says what is unsure
+# group: [sql]
+
+require pdf
+
+statement ok
+CREATE TABLE pages AS SELECT page, regexp_replace(text, '\s+', ' ', 'g') AS text, ocr_unsure, ocr_unread
+FROM read_pdf('test/data/scan_in_parts.pdf', ocr := true, ocr_backend := 'tesseract');
+
+# The note is in print of 3.6 points.
+query III
+SELECT contains(text, 'valves stay open by one quarter'), contains(text, 'under number 20586'), contains(text, 'above 8.45 bar')
+FROM pages WHERE page = 1;
+----
+true	true	true
+
+# The card lies askew below straight text.
+query IIII
+SELECT contains(text, 'Hartford workshop'), contains(lower(text), 'for pump three'),
+       contains(text, 'Ordered 20586, paid in advance'), contains(text, 'Deliver to the northern station')
+FROM pages WHERE page = 2;
+----
+true	true	true	true
+
+# What read well the first time stays as it was.
+query I
+SELECT bool_and(contains(text, 'Two of the five pumps lose pressure above 1450 turns a minute')) FROM pages WHERE page < 3;
+----
+true
+
+# Scribbles are no text, and the row says so.
+query II
+SELECT max(greatest(ocr_unsure, ocr_unread)) FILTER (page < 3) < 0.1, max(greatest(ocr_unsure, ocr_unread)) FILTER (page = 3) > 0.3
+FROM pages;
+----
+true	true
+
+query I
+SELECT count(*) FILTER (confidence <= 50) > 0.5 * count(*)
+FROM read_pdf_words('test/data/scan_in_parts.pdf', ocr := true, ocr_backend := 'tesseract') WHERE page = 3;
+----
+true
+
+# A page with a text layer was not read from a picture.
+query I
+SELECT ocr_unsure FROM read_pdf('test/data/three_column_scan.pdf', ocr := false) LIMIT 1;
+----
+NULL

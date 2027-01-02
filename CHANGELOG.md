@@ -7,6 +7,11 @@ What changed for people who use the extension, newest first.
 - **Scans in other scripts are read without `ocr_language`.** Russian is built in; for others the installed Tesseract model is
   used. `read_pdf` has a new last column `ocr_missing_language`, which names the model that a page needs and that is not
   there. Such a page no longer comes back as Latin letters that look alike. The download is about 6 MB larger.
+- **Small print, notes askew and stained parts of a scan are read better.** What the first reading leaves in doubt is cut out, set
+  straight, and read by every engine several times, and the readings are put together word by word. Scraps that only
+  one of them has are no longer printed as text. Pages that read well take no longer than before.
+- **`read_pdf` has a new last column `ocr_unsure`**: the share of the text on the page that may be wrong. In `read_pdf_words` these
+  are the words with a `confidence` of 50 or less.
 
 ## 0.12.0
 

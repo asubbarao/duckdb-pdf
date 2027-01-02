@@ -67,20 +67,15 @@ void ClearBed(Pix *grey, int dpi);
 // The picture in grey, 8 bits. Null when there is no memory.
 PixHolder GreyPicture(const unsigned char *data, int width, int height, int bytes_per_row, ImageFormat format);
 
-// The letter-sized marks on the page, in the units of Word. Takes a grey page whose bed is cleared. With `is_fine`
-// those of print below 5 points too, which dust looks like.
-std::vector<Box> LetterMarks(Pix *grey, int dpi, bool is_fine = false);
-
 // Whether the mark is in one of the words.
 bool IsRead(const Box &mark, const std::vector<Word> &words);
 
-// The share, 0 to 1, of the marks that are in none of the words. 0 when there are hardly any marks.
-double UnreadShare(const std::vector<Box> &marks, const std::vector<Word> &words);
-
-// The areas where several unread marks stand together, the one with the most first.
-std::vector<Box> UnreadAreas(const std::vector<Box> &marks, const std::vector<Word> &words);
-
-// Whether the lines of text in the picture run up and down.
-bool LinesRunDown(Pix *grey);
+// The marks on a page that are writing: each stands close beside one of its own size.
+struct Writing {
+	std::vector<Box> letters;   // pixels, y goes down
+	size_t along = 0, down = 0; // how many have that neighbour beside them, and how many above or below
+	double height = 0;          // the usual letter's
+};
+Writing FindWriting(Pix *grey, int dpi);
 
 } // namespace pdf_ocr
